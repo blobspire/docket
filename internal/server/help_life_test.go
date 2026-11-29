@@ -1328,3 +1328,135 @@ func TestTryAgainCountsOnce(t *testing.T) {
 		t.Errorf("two presses at once were both accepted in %d of 100 tries", both)
 	}
 }
+
+// A machine docket knows it can't reach isn't even tried.
+func TestADownMachineIsntTried(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st, got := e.s.st, e.captureStarts()
+	st.SetDir("lab", "/lab/site", "site")
+	st.SetDir("box", t.TempDir(), "site")
+	st.UpsertItem(store.Item{ID: "dk-down0001", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
+	st.MachineError("lab", "ssh: connect to host lab-host port 22: Operation timed out")
+	mustAsk(t, e, "dk-down0001", "Q1", "")
+	e.s.helpTick(e.ctx)
+	if len(*got) != 1 || (*got)[0].machine != "box" {
+		t.Fatalf("lab is down: %+v", *got)
+	}
+}
+
+// When docket can't tell whether a session started, it doesn't start
+// another: the first could be at work. If it is, it carries on.
+func TestAnUnsureStartIsntTriedElsewhere(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	var tried []string
+	e.s.startFn = func(_ context.Context, m Machine, _ string, _ []string) error {
+		tried = append(tried, m.Name)
+		return errors.New("lab: exit status 255: Connection to lab-host closed by remote host.")
+	}
+	st.SetDir("lab", "/lab/site", "site")
+	st.SetDir("box", t.TempDir(), "site")
+	st.UpsertItem(store.Item{ID: "dk-unsure01", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
+	mustAsk(t, e, "dk-unsure01", "Q1", "")
+	for i := 0; i < 3; i++ {
+		e.s.helpTick(e.ctx)
+	}
+	h, q := onlyHelper(t, e, "dk-unsure01"), lastTalk(t, e, "dk-unsure01")
+	if len(tried) != 1 || tried[0] != "lab" || h.Status != store.HelpFailed || q.Status != store.AskFailed || !strings.Contains(q.Error, "can't tell") {
+		t.Fatalf("tried %v: helper %s, question %s (%q)", tried, h.Status, q.Status, q.Error)
+	}
+	e.reportIn(t, h, "sid-unsure01")
+	if q = lastTalk(t, e, "dk-unsure01"); q.Status != store.AskSent || onlyHelper(t, e, "dk-unsure01").Status != store.HelpRunning {
+		t.Fatalf("it had started: %+v", q)
+	}
+	e.says(t, "lab", "sid-unsure01", "dk-unsure01", "Here's why.", nil)
+	if q = qByText(t, e, "dk-unsure01", "Q1"); q.Status != store.AskAnswered {
+		t.Fatalf("its answer: %+v", q)
+	}
+}
+
+// docket doesn't start sessions without end for one question.
+func TestAHelpersStartsAreLimited(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st, got := e.s.st, e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	st.UpsertItem(store.Item{ID: "dk-limit001", Kind: "issue", Source: "cli", Title: "x", Project: "site"})
+	mustAsk(t, e, "dk-limit001", "Q1", "")
+	st.DB.Exec(`UPDATE helpers SET tries=?`, helpTries)
+	e.s.helpTick(e.ctx)
+	h, q := onlyHelper(t, e, "dk-limit001"), lastTalk(t, e, "dk-limit001")
+	if len(*got) != 0 || h.Status != store.HelpFailed || q.Status != store.AskFailed {
+		t.Fatalf("after %d tries it started %d more: helper %s, question %s", helpTries, len(*got), h.Status, q.Status)
+	}
+	// Trying again yourself is a fresh start.
+	if err := e.s.Decide("dk-limit001", Action{Kind: "ask-retry", To: q.ID}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.helpTick(e.ctx)
+	if len(*got) != 1 {
+		t.Fatal("Try again didn't start one")
+	}
+}
+
+// A session docket can't stop yet is tried every minute until it can, and
+// then never again.
+func TestStopsAreTriedOnceAMinute(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	h := siteHelper(t, e, "dk-stops001", "sid-stops001")
+	tries, fail := 0, true
+	e.s.stopFn = func(m Machine, name string) error {
+		if name != h.Run || m.Name != "box" {
+			t.Errorf("stopped %s on %s", name, m.Name)
+		}
+		tries++
+		if fail {
+			return errors.New("not now")
+		}
+		return nil
+	}
+	st.StopRun(h.Run)
+	for i := 0; i < 3; i++ {
+		e.s.helpTick(e.ctx)
+	}
+	if tries != 1 {
+		t.Fatalf("%d tries in a minute", tries)
+	}
+	ageAll(e, 61)
+	fail = false
+	for i := 0; i < 3; i++ {
+		e.s.helpTick(e.ctx)
+		ageAll(e, 61)
+	}
+	if r, _ := st.GetRun(h.Run); tries != 2 || r.State != store.RunStopped {
+		t.Fatalf("%d tries, and it's %q", tries, r.State)
+	}
+}
+
+// The filing agent's late answer settles a question docket gave up on, for
+// three days. After that, what it adds is news.
+func TestAFilingAgentsLateAnswer(t *testing.T) {
+	for _, c := range []struct {
+		days    int
+		settles bool
+	}{{2, true}, {4, false}} {
+		e := newEnv(t, askCfg)
+		st := e.s.st
+		st.PatchSession("s-late0001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+		e.file(t, "s-late0001", record.Item{ID: "dk-late0001", Kind: "review", Title: "Result", Project: "site"})
+		mustAsk(t, e, "dk-late0001", "Which seed?", "")
+		e.got(t, "dk-late0001", "s-late0001")
+		ageAll(e, c.days*24*3600)
+		e.s.helpTick(e.ctx)
+		if q := qByText(t, e, "dk-late0001", "Which seed?"); q.Status != store.AskFailed {
+			t.Fatalf("after %d days: %+v", c.days, q)
+		}
+		e.says(t, "box", "s-late0001", "dk-late0001", "Seed 1004.", nil)
+		q, it := qByText(t, e, "dk-late0001", "Which seed?"), mustItem(t, e, "dk-late0001")
+		if (q.Status == store.AskAnswered) != c.settles || strings.Contains(it.Body, "Seed 1004.") == c.settles {
+			t.Errorf("after %d days: question %s, item text %q", c.days, q.Status, it.Body)
+		}
+	}
+}
