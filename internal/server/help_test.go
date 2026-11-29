@@ -170,6 +170,12 @@ func TestAnAlertGetsANewAgentThatCantCloseIt(t *testing.T) {
 	if h = onlyHelper(t, e, "dk-alert001"); h.Status != store.HelpRunning || h.SessionID != "sid-helper01" {
 		t.Fatalf("after it reported in: %+v", h)
 	}
+	// The open sheet hears when it needs you in its session.
+	v := st.Version()
+	st.PatchSession("sid-helper01", store.SessionPatch{State: store.Str("waiting"), WaitingFor: store.Str("permission: systemctl restart")})
+	if st.Version() == v || !strings.Contains(getOK(t, e, "/item/dk-alert001"), "waiting for you in its session (permission: systemctl restart)") {
+		t.Fatal("the sheet doesn't say the agent needs you")
+	}
 	// Its answer comes as a done: an answer, but the alert stays open.
 	e.sendFrom(t, "box", record.Record{Event: "cli.done", SessionID: "sid-helper01", Done: &record.Done{ItemID: "dk-alert001", Note: "It's back since 15:50."}})
 	if it, _, _ := st.GetItem("dk-alert001"); it.Status != "open" {

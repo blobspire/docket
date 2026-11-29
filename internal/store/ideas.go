@@ -383,7 +383,7 @@ func (s *Store) bumpIdeas() {
 // Version changes whenever the queue or the ideas do: the web pages poll it
 // to refresh in place.
 func (s *Store) Version() string {
-	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.Get("talk:version") + "." + s.progressDigest()
+	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.talkDigest() + "." + s.progressDigest()
 }
 
 // ---- where a project's code lives -----------------------------------------

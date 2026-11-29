@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -121,6 +122,25 @@ func (s *Store) talk(where string, args ...any) ([]Talk, error) {
 
 func (s *Store) bumpTalk() {
 	s.DB.Exec(`INSERT INTO kv(k, v) VALUES ('talk:version', '1') ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT)`)
+}
+
+// talkDigest changes when a conversation does, or when the session of a
+// helper that's working on a question does (it starts waiting for the
+// human, say, or its link arrives): open sheets refresh to show it.
+func (s *Store) talkDigest() string {
+	h := sha256.New()
+	rows, err := s.DB.Query(`SELECT h.id, COALESCE(se.state,''), COALESCE(se.waiting_for,''), COALESCE(se.bridge_id,'') FROM helpers h JOIN sessions se ON se.id=h.session_id
+		WHERE EXISTS (SELECT 1 FROM talk t WHERE t.via=h.id AND t.who='you' AND t.status IN ('waiting','sent')) ORDER BY h.id`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, state, waiting, bridge string
+			rows.Scan(&id, &state, &waiting, &bridge)
+			fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\n", id, state, waiting, bridge)
+		}
+		rows.Close()
+	}
+	return s.Get("talk:version") + "-" + fmt.Sprintf("%x", h.Sum(nil)[:4])
 }
 
 // AddTalk adds a message to its item's conversation.
