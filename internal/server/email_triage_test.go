@@ -24,8 +24,9 @@ func newFakeModel(t *testing.T) *fakeModel {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "claude")
-	os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \""+dir+"/args\"\ncat > \""+dir+"/prompt\"\npwd > \""+dir+"/cwd\"\n"+
+	os.WriteFile(bin, []byte("#!/bin/sh\nif [ \"$1\" = auth ]; then cat \""+dir+"/auth\" 2>/dev/null; exit 0; fi\nprintf '%s\\n' \"$@\" > \""+dir+"/args\"\ncat > \""+dir+"/prompt\"\npwd > \""+dir+"/cwd\"\n"+
 		"n=$(( $(cat \""+dir+"/calls\" 2>/dev/null || echo 0) + 1 )); echo $n > \""+dir+"/calls\"\n"+
+		"if [ -s \""+dir+"/login-error\" ]; then cat \""+dir+"/login-error\"; exit 1; fi\n"+
 		"if [ -s \""+dir+"/down-from\" ] && [ $n -ge $(cat \""+dir+"/down-from\") ]; then echo '{\"is_error\":true,\"result\":\"overloaded\"}'; exit 0; fi\n"+
 		"if [ -s \""+dir+"/fail-on\" ] && grep -qF -f \""+dir+"/fail-on\" \""+dir+"/prompt\"; then echo '{\"is_error\":true,\"result\":\"refused\"}'; exit 0; fi\n"+
 		"if [ -s \""+dir+"/prose-on\" ] && grep -qF -f \""+dir+"/prose-on\" \""+dir+"/prompt\"; then echo '{\"is_error\":false,\"result\":\"I would rather not sort these.\"}'; exit 0; fi\n"+

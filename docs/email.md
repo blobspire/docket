@@ -144,6 +144,15 @@ Per account (`[[email.account]]`): `folders` (default `["INBOX"]`), `sent_folder
 4. **Draft.** Each reply gets a drafting session ([SECURITY.md](../SECURITY.md#email) lists what it can and can't do). docket cleans what comes back, chooses the recipients from the thread, and stores each version. Every version, revisions too, is written from a full prompt (the whole thread as stored then, the version it builds on, your words); no session or transcript is kept.
 5. **Send.** Your tap holds the shown version for the Undo window, then docket builds the message (styled HTML and a matching plain-text part, your signature, the quoted original, threading headers) and sends it over the account's SMTP. Gmail and DavMail put it in your Sent folder.
 
+## When something's wrong
+
+The Email section says what's wrong, with **Check now** and a link to the item that says what to do. That item shows when docket last tried and when it tries again. Both clear themselves once it works.
+
+- **Claude is signed out on the server.** docket files this at the first failure, then tries again every 10 minutes, so signing in (`claude auth login` on the server) is all it takes. A retry sorts what's already been read; it doesn't read your mail. Trying costs nothing while Claude is signed out. If a retry fails in a way that costs money, the rest waits for the schedule.
+- **A login about to expire.** Once an hour docket asks Claude when its login expires (no model runs), and it warns you three days ahead.
+- **Anything else** (an outage, a usage limit) becomes an item after two failed checks, and docket tries again at the next check.
+- **A mailbox docket can't read** becomes an item straight away.
+
 ## Known gaps
 
 Narrow cases left as they are, written down so they aren't rediscovered as new bugs:

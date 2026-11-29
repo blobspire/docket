@@ -522,6 +522,7 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 		one.Email = s.emailItem(it)
 		one.Projects = nil // an email reply stays in Email
 	}
+	one.Check = s.emailCheckFor(it)
 	one.LastAction = s.st.LastDecision(it.ID)
 	var atts []attachment
 	images := 0

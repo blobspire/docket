@@ -85,8 +85,9 @@ type itemView struct {
 	LastAction  string           // the human's latest logged action on it
 	Projects    []string         // where it can be moved
 	Person      string
-	Idea        string     // the idea it proposes a plan for (docket propose)
-	Email       *emailItem // an email reply: its thread
+	Idea        string      // the idea it proposes a plan for (docket propose)
+	Email       *emailItem  // an email reply: its thread
+	Check       *emailCheck // an alert about email: when docket tries again
 }
 
 // AnswerVerb and AnswerWhat split Answered for templates.

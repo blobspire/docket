@@ -985,12 +985,13 @@
     } catch (_) {}
   }, 1000);
 
-  // A question to the agent: the open item reloads when its answer arrives.
+  // A question to the agent, or an email alert: the open item reloads when
+  // its answer arrives, or when a check finishes.
   // The baseline is the version the sheet was drawn at, so an answer that
   // lands before the first check still counts; the sheet keeps its scroll.
   setInterval(async () => {
     const sh = solo ? document : sheetEl();
-    const w = sh && $("[data-asking]", sh);
+    const w = sh && $("[data-asking], [data-live]", sh);
     if (!w || document.hidden) return;
     const f = $("[data-reply] textarea", sh);
     if (f && f.value.trim()) return; // don't swap the sheet under a question being typed

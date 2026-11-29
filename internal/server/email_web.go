@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mail"
 	"github.com/blobspire/docket/internal/store"
 )
@@ -28,9 +29,13 @@ type emailSection struct {
 	HasPass    bool
 	Running    bool
 	Next       string // when the next pass runs
-	Problems   []string
+	Problems   []emailProblem
 	DigestDays int
 }
+
+// emailProblem is something wrong with reading or sorting mail, shown above
+// the replies. It links to its item, when there is one on the docket.
+type emailProblem struct{ Text, ItemID string }
 
 // digestLine is one line of the digest.
 type digestLine struct {
@@ -73,29 +78,50 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 			e.Digest = append(e.Digest, d)
 		}
 	}
-	if last, err := parseUnix(s.st.Get("email:last_pass")); err == nil {
-		var next time.Time
-		for _, sch := range s.cfg.Email.Schedule {
-			if sc, err := parseSchedule(sch); err == nil {
-				if n := sc.next(time.Unix(last, 0).In(s.cfg.loc)); next.IsZero() || n.Before(next) {
-					next = n
-				}
-			}
-		}
-		if !next.IsZero() {
-			e.Next = shortWhen(now, next)
-		}
+	if next := s.emailNextTry(); !next.IsZero() {
+		e.Next = shortWhen(now, next)
 	}
 	for _, a := range s.cfg.Email.Accounts {
 		if st := s.st.EmailAccountState(a.Name); st.Error != "" {
-			e.Problems = append(e.Problems, "Can't read "+a.Label+" mail")
+			e.Problems = append(e.Problems, emailProblem{"Can't read " + a.Label + " mail.", s.openKey("email-account:" + a.Name)})
 		}
 	}
-	if e.HasPass && strings.Contains(e.Pass.Error, "triage: ") {
-		e.Problems = append(e.Problems, "The last check couldn't sort new mail")
+	if failing := s.st.Get("email:triage-failing"); failing == failingLogin {
+		e.Problems = append(e.Problems, emailProblem{"Claude is signed out on " + s.serverName() + ", so new mail isn't being sorted. docket keeps retrying, and this clears once you sign in.", s.openKey("email-triage")})
+	} else if failing != "" {
+		e.Problems = append(e.Problems, emailProblem{"The last check couldn't sort new mail.", s.openKey("email-triage")})
 	}
 	e.DigestDays = s.cfg.Email.DigestDays
 	return e
+}
+
+// emailCheck is the line on an email alert's sheet: when docket last tried,
+// when it tries again, and a Check now button.
+type emailCheck struct {
+	Last, Next string
+	Running    bool
+}
+
+// emailCheckFor is that line for an alert about reading or sorting mail
+// that's still on the docket, or nil for any other item.
+func (s *Server) emailCheckFor(it store.Item) *emailCheck {
+	if !s.cfg.Email.On() || it.Source != ingest.SrcWatchdog || closedStatus(it.Status) ||
+		(it.DedupeKey != "email-triage" && !strings.HasPrefix(it.DedupeKey, "email-account:")) {
+		return nil
+	}
+	now := s.cfg.Now()
+	c := &emailCheck{Running: s.st.RunningPass()}
+	if p, ok := s.st.LastPass(); ok {
+		c.Last = shortWhen(now, time.Unix(p.EndedAt, 0).In(s.cfg.loc))
+	}
+	next := s.emailNextTry()
+	if it.DedupeKey != "email-triage" {
+		next = s.emailNextCheck() // a retry doesn't read mail
+	}
+	if !next.IsZero() {
+		c.Next = shortWhen(now, next)
+	}
+	return c
 }
 
 // shortWhen is "14:05" today, "Mon 14:05" this week, else "Nov 3".

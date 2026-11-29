@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,21 @@ type modelResult struct {
 	Out     json.RawMessage
 	Session string
 	Cost    float64
+}
+
+// loginError is a call that failed because Claude is signed out on this
+// server. claude reports that itself, before any model runs, so its text
+// can't hold anything from an email.
+type loginError struct{ msg string }
+
+func (e *loginError) Error() string { return "claude: " + e.msg }
+
+var loginRE = regexp.MustCompile(`(?i)^(failed to authenticate|not logged in|invalid api key|oauth token (has |was )?(expired|revoked|been revoked)|api error: 401\b)|please run /login|authentication_error`)
+
+// isLoginFailure reports whether claude's error result says it's signed
+// out. Only a call that cost nothing counts: no model wrote that text.
+func isLoginFailure(result, apiStatus string, cost float64) bool {
+	return cost == 0 && (apiStatus == "401" || loginRE.MatchString(strings.TrimSpace(result)))
 }
 
 // allowedTools is every tool list a model call may get. Anything else is a
@@ -91,6 +107,7 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 		Structured json.RawMessage `json:"structured_output"`
 		Cost       float64         `json:"total_cost_usd"`
 		Session    string          `json:"session_id"`
+		APIStatus  json.RawMessage `json:"api_error_status"` // a number, or null
 	}
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 		if runErr != nil {
@@ -100,6 +117,9 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 	}
 	r := modelResult{Session: res.Session, Cost: res.Cost}
 	if res.IsError {
+		if isLoginFailure(res.Result, string(res.APIStatus), res.Cost) {
+			return r, &loginError{clipErr(res.Result)}
+		}
 		return r, errors.New("claude: " + clipErr(res.Result))
 	}
 	if runErr != nil {

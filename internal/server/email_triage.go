@@ -26,14 +26,24 @@ const emailProject = "email"
 // SrcEmail marks items docket filed from email triage.
 const SrcEmail = "email"
 
-// emailTick runs a pass when one is due, or when "Check now" kicked it. A
-// pass missed while the server was down runs once when it comes back. The
-// first start with email set up waits for the next scheduled time.
+// triggerRetry is a pass that only sorts what's already been read: the last
+// one couldn't, because Claude was signed out. It runs every
+// emailRetryEvery until sorting works, so signing in is all it takes.
+const (
+	triggerRetry    = "retry"
+	emailRetryEvery = 10 * time.Minute
+)
+
+// emailTick runs a pass when one is due, when "Check now" kicked it, or when
+// it's time to retry sorting. A pass missed while the server was down runs
+// once when it comes back. The first start with email set up waits for the
+// next scheduled time.
 func (s *Server) emailTick(ctx context.Context) {
 	if !s.cfg.Email.On() {
 		return
 	}
 	now := s.cfg.Now()
+	s.watchLogin(ctx, now)
 	forced := s.st.Get("email:check-now") != ""
 	last, err := strconv.ParseInt(s.st.Get("email:last_pass"), 10, 64)
 	if err != nil || last == 0 {
@@ -48,6 +58,11 @@ func (s *Server) emailTick(ctx context.Context) {
 		}
 	}
 	if !due && !forced {
+		// A retry isn't a check: it doesn't read mail, and the schedule
+		// carries on as if it hadn't run.
+		if at := s.emailRetryAt(); !at.IsZero() && !now.Before(at) {
+			s.emailPass(ctx, triggerRetry)
+		}
 		s.emailHousekeeping(now)
 		return
 	}
@@ -68,6 +83,41 @@ func (s *Server) CheckEmailNow() {
 	kick(s.emailKick)
 }
 
+// emailRetryAt is when docket next retries sorting, or zero if it isn't
+// waiting to.
+func (s *Server) emailRetryAt() time.Time {
+	at, err := parseUnix(s.st.Get("email:retry_at"))
+	if err != nil || at == 0 {
+		return time.Time{}
+	}
+	return time.Unix(at, 0).In(s.cfg.loc)
+}
+
+// emailNextCheck is the next scheduled check (zero before the first tick).
+func (s *Server) emailNextCheck() time.Time {
+	var next time.Time
+	if last, err := parseUnix(s.st.Get("email:last_pass")); err == nil {
+		for _, sch := range s.cfg.Email.Schedule {
+			if sc, err := parseSchedule(sch); err == nil {
+				if n := sc.next(time.Unix(last, 0).In(s.cfg.loc)); next.IsZero() || n.Before(next) {
+					next = n
+				}
+			}
+		}
+	}
+	return next
+}
+
+// emailNextTry is when docket next tries to sort mail: the retry, if one is
+// waiting and comes first, else the next check.
+func (s *Server) emailNextTry() time.Time {
+	next := s.emailNextCheck()
+	if at := s.emailRetryAt(); !at.IsZero() && (next.IsZero() || at.Before(next)) {
+		next = at
+	}
+	return next
+}
+
 // emailHousekeeping prunes old message bodies once a day.
 func (s *Server) emailHousekeeping(now time.Time) {
 	day := now.Format("2006-01-02")
@@ -81,7 +131,7 @@ func (s *Server) emailHousekeeping(now time.Time) {
 }
 
 // emailPass reads every account, closes what you've already answered,
-// triages what's new and files reply items.
+// triages what's new and files reply items. A retry skips the reading.
 func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass {
 	p := store.EmailPass{ID: ulid.New(time.Now()), Trigger: trigger}
 	s.st.StartPass(p.ID, trigger)
@@ -91,7 +141,11 @@ func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass 
 		s.bumpEmail()
 	}()
 	var errs []string
-	for _, a := range s.cfg.Email.Accounts {
+	accounts := s.cfg.Email.Accounts
+	if trigger == triggerRetry {
+		accounts = nil
+	}
+	for _, a := range accounts {
 		// On an error, what the other folders gave is still stored and must
 		// be triaged now: it won't be new next time.
 		r, err := s.readAccount(ctx, a)
@@ -115,6 +169,7 @@ func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass 
 			}
 		}
 	}
+	var triageErr error
 	failedNow := map[string]bool{} // never retried, or counted twice, in one pass
 	for {
 		all, err := s.st.ThreadsToTriage(200)
@@ -133,35 +188,80 @@ func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass 
 		n, cost, err := s.triage(ctx, todo, &p, failedNow)
 		p.Cost += cost
 		if err != nil {
-			errs = append(errs, "triage: "+err.Error())
-			s.log.Printf("email triage: %v", err)
+			triageErr = err
 			break
 		}
 		if n == 0 {
 			break
 		}
 	}
+	if ctx.Err() != nil { // docket is stopping: this pass shows nothing about the model
+		p.Error = strings.Join(errs, "; ")
+		return p
+	}
+	failing := s.st.Get("email:triage-failing")
+	if triageErr == nil && failing != "" && p.Triaged == 0 {
+		// Nothing was sorted, so nothing shows that sorting works again.
+		c, err := s.testModel(ctx)
+		p.Cost += c
+		triageErr = err
+	}
+	if triageErr != nil {
+		errs = append(errs, "triage: "+triageErr.Error())
+		s.log.Printf("email triage: %v", triageErr)
+	}
 	p.Error = strings.Join(errs, "; ")
-	// Sorting that keeps failing (claude logged out, out of quota) is
-	// something only the human can fix: one item, closed when it works.
-	triageErr := ""
-	for _, e := range errs {
-		if strings.HasPrefix(e, "triage: ") {
-			triageErr = e
-		}
-	}
-	if triageErr != "" {
-		if s.st.Get("email:triage-failing") != "" {
-			s.watch(store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "issue", Source: ingest.SrcWatchdog, DedupeKey: "email-triage",
-				Project: s.cfg.SystemProject, Urgency: "normal", Title: "Email isn't being sorted",
-				Body: "The last two checks couldn't sort your new mail, so nothing new reaches Email. " + clipErr(triageErr)})
-		}
-		s.st.Set("email:triage-failing", "1")
-	} else {
-		s.st.Set("email:triage-failing", "")
-		s.resolveKey("email-triage", "email is being sorted again")
-	}
+	s.triageWatch(triageErr, failing, trigger, p.Cost)
 	return p
+}
+
+// Values of "email:triage-failing": sorting isn't working, and whether the
+// last time it failed was because Claude is signed out.
+const (
+	failingOther = "1"
+	failingLogin = "login"
+)
+
+// triageWatch files one item when only the human can get sorting going
+// again, and closes it when sorting works. Claude being signed out never
+// fixes itself, so that's filed at once; anything else (an outage, a usage
+// limit) only when it has failed twice in a row.
+func (s *Server) triageWatch(err error, failing, trigger string, cost float64) {
+	if err == nil {
+		s.st.Set("email:triage-failing", "")
+		s.st.Set("email:retry_at", "")
+		s.resolveKey("email-triage", "email is being sorted again")
+		return
+	}
+	it := store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "issue", Source: ingest.SrcWatchdog, DedupeKey: "email-triage",
+		Project: s.cfg.SystemProject, Urgency: "normal", Machine: s.serverName()}
+	var login *loginError
+	signedOut := errors.As(err, &login)
+	switch {
+	case signedOut:
+		where := s.serverName()
+		it.Title = "Email isn't being sorted: sign in to Claude on " + where
+		it.Body = fmt.Sprintf("Claude is signed out on %s, so docket can't sort new mail. To fix it, run `claude auth login` on %s. docket tries again every %d minutes, and this closes itself once sorting works.\n\nWhat Claude said: %s",
+			where, where, int(emailRetryEvery.Minutes()), login.msg)
+		s.resolveKey(loginKey, "Claude is signed out now; the email item says what to do")
+		s.watch(it)
+		s.st.Set("email:triage-failing", failingLogin)
+	case failing != "":
+		it.Title = "Email isn't being sorted"
+		it.Body = "The last two checks couldn't sort your new mail, so nothing new reaches Email. " + clipErr("triage: "+err.Error())
+		s.watch(it)
+		s.st.Set("email:triage-failing", failingOther)
+	default:
+		s.st.Set("email:triage-failing", failingOther)
+	}
+	// Retry soon only when it's free: a signed-out claude never reaches a
+	// model. A retry that then meets an outage (free too) keeps going, but
+	// one that cost something leaves it to the schedule.
+	if signedOut || (trigger == triggerRetry && cost == 0) {
+		s.st.Set("email:retry_at", strconv.FormatInt(time.Now().Add(emailRetryEvery).Unix(), 10))
+	} else {
+		s.st.Set("email:retry_at", "")
+	}
 }
 
 // closeAnswered closes a thread's reply item once you've replied from your
@@ -302,13 +402,19 @@ func (s *Server) sortBatch(ctx context.Context, batch []triageThread, budget flo
 	return byKey, res.Cost, nil
 }
 
-// modelWorks asks the model to sort one harmless built-in email: whether
-// a failed batch was the model's fault or its emails'.
+// modelWorks reports whether a failed batch was the model's fault or its
+// emails'.
 func (s *Server) modelWorks(ctx context.Context) (bool, float64) {
+	c, err := s.testModel(ctx)
+	return err == nil, c
+}
+
+// testModel asks the model to sort one harmless built-in email.
+func (s *Server) testModel(ctx context.Context) (float64, error) {
 	canary := triageThread{key: "T1", text: "=== T1 · test mail · 1 message ===\nSubject: Lunch on Friday?\nLatest from: Sam Rivera <sam@example.org> (a first-time sender: " +
 		s.cfg.Person + " has never written to them)\n\n--- Sam Rivera · Mon Jan 5 10:00 ---\nTo: you\nWould you like to get lunch on Friday?\n"}
 	_, c, err := s.sortBatch(ctx, []triageThread{canary}, 0.5, 2*time.Minute)
-	return err == nil, c
+	return c, err
 }
 
 type triageThread struct {
