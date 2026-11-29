@@ -27,6 +27,7 @@ docket gives your agents one place to bring you what really needs you: results y
   - one section per project, ordered by what's most pressing, with answers still waiting on agents folded away
   - views by place, so one trip to the lab covers everything there
   - sorting by priority, deadline or newest
+  - **Ask an agent** on every item: type or dictate a question, or what you want done. It goes to the agent that filed the item, or to a new one docket starts with the item's whole context, and the answer comes back onto the item. See [docs/ask.md](docs/ask.md)
   - each item opens in a sheet with its rendered markdown, images, reports and the session it came from
   - an **answer dock** pinned under every item: the agent's options (the recommended one filled in), a reply box, and the same actions in the same places (Done, Not worth it, Dismiss, Stash, Snooze), so you never scroll back up to answer
   - one-tap Done, "Not worth my time" and Dismiss on every row that needs you, so you can clear the list while scrolling it, with Undo
@@ -34,7 +35,7 @@ docket gives your agents one place to bring you what really needs you: results y
 - **"Have the agent do it."** A task or issue an agent filed that it could do itself, given your go-ahead, goes back to it in one tap (on the item or its row). The agent does it and closes the item, and files just the step that truly needs you, if one does.
 - **The message, not the record.** Agents are told docket is how they reach you, not where work is kept: results stay in the project, the way it keeps its records, and the summary they file says where the full version lives (`--record`). docket keeps every item after Done, and backs its database up every night.
 - **Progress, without the noise.** When an agent finishes a major stage it posts a sentence or two (`docket progress`): what it did and what it's starting. It never notifies you or counts as something to do; it sits in a folded Progress list under your action items.
-- **A timeline per project:** results, progress, problems, your decisions and what shipped, by day. **Results** is one of its filters, so the result you remember from a month ago is two taps away, and **Ask the agent** on it sends your question to the agent that filed it, whose answer appears on the item.
+- **A timeline per project:** results, progress, problems, your decisions and what shipped, by day. **Results** is one of its filters, so the result you remember from a month ago is two taps away, and **Ask an agent** on it gets you an answer, there on the item.
 - **Stash** keeps what you've dealt with but want close at hand (results to share, a quote to act on) off your docket for 30 days.
 - **"Not worth my time" with a note.** It closes the item, tells the agent that filed it, and joins a short list every agent reads, so the bar calibrates itself.
 - **Delivers your answer immediately:**
@@ -95,6 +96,7 @@ docket init --server --person Sam --install-service   # the always-on machine
 More:
 - [Design](docs/design.md)
 - [Security model](SECURITY.md)
+- [Ask an agent](docs/ask.md)
 - [Email triage](docs/email.md)
 - [Other agent CLIs](docs/adapters.md)
 - [Contributing](CONTRIBUTING.md)

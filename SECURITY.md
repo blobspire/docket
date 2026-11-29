@@ -16,6 +16,13 @@ docket relays decisions between you and agents that can run commands on your mac
 - **docket doesn't guard physical actions.** Your answer reaches the agent as you gave it. If a robot or other hardware must only move with someone present, enforce that where it binds every path to the hardware (the robot's own safety layer, the agent's instructions), not in docket. The old `physical_keywords` setting is ignored.
 - **Every answer is logged** with its delivery method and receipt.
 
+## Asking an agent
+
+- **You start it.** docket starts an agent for an item only when you ask, or when you press Try again. One that couldn't be reached is replaced a few times at most. It runs in the `[ideas]` permission mode with your user's access, like any session you'd start yourself. Asking never answers the item.
+- **What it's told comes from your agents and docket**: the item, its conversation and where things are. An item's text is fenced as data, but any agent could have written it, so treat a new agent as trusting your other agents' items.
+- **Email stays out of it.** Anything written from an email goes only to the locked-down email agent, whose answers are shown as plain text and never reach another agent. Alerts about email are written out again without the error. Once a model has run, what it wrote is never put in an error message, so it can't reach an alert or docket's log.
+- **What's still on you.** A new agent on the server could read docket's database, and so your email, because it runs as your user. It's told not to, and nothing docket gives it points there, but that isn't a barrier. The same is true of any other agent you run there.
+
 ## What docket reads and stores
 
 - **On each agent machine**, hooks append Claude Code's hook payloads to `~/.docket/spool/` (mode 0700): session ids, folders, prompts, the assistant's last message, and the commands of tool calls that needed permission. Long strings are truncated. Environment variables whose names look like secrets (`TOKEN`, `KEY`, `SECRET`, `AUTH`, …) are never recorded.

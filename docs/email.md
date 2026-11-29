@@ -144,6 +144,10 @@ Per account (`[[email.account]]`): `folders` (default `["INBOX"]`), `sent_folder
 4. **Draft.** Each reply gets a drafting session ([SECURITY.md](../SECURITY.md#email) lists what it can and can't do). docket cleans what comes back, chooses the recipients from the thread, and stores each version. Every version, revisions too, is written from a full prompt (the whole thread as stored then, the version it builds on, your words); no session or transcript is kept.
 5. **Send.** Your tap holds the shown version for the Undo window, then docket builds the message (styled HTML and a matching plain-text part, your signature, the quoted original, threading headers) and sends it over the account's SMTP. Gmail and DavMail put it in your Sent folder.
 
+## Asking about an email
+
+**Ask an agent** on a reply, or on work an email proposes, goes to a read-only agent like the one that drafts replies. It can answer questions about the conversation and the project's code, and can't do anything else. Its answers are plain text. [ask.md](ask.md#email) says more.
+
 ## When something's wrong
 
 The Email section says what's wrong, with **Check now** and a link to the item that says what to do. That item shows when docket last tried and when it tries again. Both clear themselves once it works.
