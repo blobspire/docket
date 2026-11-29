@@ -639,9 +639,12 @@ func (s *Server) replyAct(w http.ResponseWriter, r *http.Request, t store.EmailT
 		s.st.TouchItem(t.ItemID)
 		return map[string]any{"version": v}, nil
 	case "save-draft":
-		d, ok := s.st.DraftVersion(t.ID, version)
+		d, ok := s.st.LatestDraft(t.ID)
 		if !ok {
-			return nil, errors.New("no such draft")
+			return nil, errors.New("there's no draft to save yet")
+		}
+		if d.Version != version { // as with sending: only what the human was shown
+			return nil, fmt.Errorf("the draft changed since you opened it (now version %d); look it over again before saving it", d.Version)
 		}
 		a, _ := s.cfg.Email.Account(t.Account)
 		sig, err := a.LoadSignature(false)

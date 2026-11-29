@@ -49,19 +49,19 @@ func sheetParts(t *testing.T, page string) map[string]string {
 		piece := false
 		switch {
 		case n.Type != html.ElementNode:
-		case n.Parent != nil && n.Parent.Type == html.ElementNode && attr(n.Parent, "class") == "sh-in", n.Data == "footer" && attr(n, "class") == "dock":
+		case n.Parent != nil && (attr(n.Parent, "class") == "sh-in" || attr(n.Parent, "class") == "dock"):
 			add(n)
 			piece = true
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.TextNode && attr(n, "class") == "sh-in" && strings.TrimSpace(c.Data) != "" {
+			if c.Type == html.TextNode && (attr(n, "class") == "sh-in" || attr(n, "class") == "dock") && strings.TrimSpace(c.Data) != "" {
 				t.Errorf("text outside any piece: %q", c.Data)
 			}
 			walk(c, inside || piece)
 		}
 	}
 	walk(doc, false)
-	if parts["dock"] == "" || parts["title"] == "" || parts["kick"] == "" {
+	if parts["dk-actions"] == "" || parts["title"] == "" || parts["kick"] == "" {
 		t.Fatalf("not an item's sheet: %v", parts)
 	}
 	return parts
@@ -78,7 +78,7 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 	}
 	for _, it := range []store.Item{
 		full("dk-part0001", "ask", "open"), full("dk-part0002", "approval", "open"), full("dk-part0003", "human_task", "open"),
-		full("dk-part0004", "review", "done"), full("dk-part0005", "ask", "delivered"), full("dk-part0006", "rule", "open"),
+		full("dk-part0004", "review", "done"), full("dk-part0005", "ask", "delivered"), full("dk-part0006", "rule", "open"), full("dk-part0008", "ask", "open"),
 		{ID: "dk-part0007", Kind: "issue", Title: "Bare", Source: "cli", Project: "admin"},
 	} {
 		if _, _, err := st.UpsertItem(it); err != nil {
@@ -117,10 +117,57 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 	if err := e.s.Decide("dk-part0007", Action{Kind: "stash"}); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"dk-part0003": "Snoozed until", "dk-part0007": "On your Stash", "dk-part0004": "Closed", "dk-part0005": "Waiting on the agent"} {
+	if err := e.s.Decide("dk-part0008", Action{Kind: "answer", Text: "Yes."}); err != nil {
+		t.Fatal(err)
+	}
+	st.DB.Exec(`UPDATE deliveries SET status='pending', error='gone' WHERE item_id='dk-part0008'`)
+	for id, want := range map[string]string{"dk-part0008": "hasn&#39;t reached the agent", "dk-part0003": "Snoozed until", "dk-part0007": "On your Stash", "dk-part0004": "Closed", "dk-part0005": "Waiting on the agent"} {
 		if p := sheetParts(t, getOK(t, e, "/item/"+id)); !strings.Contains(p["state"], want) {
 			t.Errorf("%s should say %q: %q", id, want, p["state"])
 		}
+	}
+}
+
+// Saving a reply to Drafts, like sending it, only takes the version shown.
+func TestOnlyTheLatestDraftIsSaved(t *testing.T) {
+	e, f, _, th := replyEnv(t)
+	if p := sheetParts(t, getOK(t, e, "/item/"+th.ItemID)); p["em-none"] == "" && p["em-writing"] == "" {
+		t.Fatalf("before the first draft: %v", p)
+	}
+	e.s.st.DB.Exec(`DELETE FROM email_jobs`)
+	if p := sheetParts(t, getOK(t, e, "/item/"+th.ItemID)); !strings.Contains(p["em-none"], "No draft yet") {
+		t.Fatalf("with no draft: %v", p)
+	}
+	for v := 1; v <= 2; v++ {
+		f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+		if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
+			t.Fatal(err)
+		}
+		e.runDrafts()
+	}
+	if rec := postForm(e, "/email/"+th.ID+"/save-draft", url.Values{"version": {"1"}}); rec.Code != 409 || !strings.Contains(rec.Body.String(), "the draft changed since you opened it") {
+		t.Fatalf("an older draft was saved: %d %s", rec.Code, rec.Body.String())
+	}
+	if it, _, _ := e.s.st.GetItem(th.ItemID); strings.Contains(it.Body, "Saved draft") {
+		t.Fatalf("refused, but noted as saved: %q", it.Body)
+	}
+	// The page's own check compares the buttons with the draft it shows.
+	parts := sheetParts(t, getOK(t, e, "/item/"+th.ItemID))
+	if strings.Count(parts["dk-options"], `data-version="2"`) < 2 || !strings.Contains(parts["em-draft"], `data-version="2"`) {
+		t.Fatalf("the draft and its buttons should say version 2:\n%s\n%.300s", parts["dk-options"], parts["em-draft"])
+	}
+
+	// On its way, then failed.
+	e.s.cfg.Email.SendHold.Duration = time.Hour
+	if _, err := e.s.QueueSend(th.ID, 2, "reply"); err != nil {
+		t.Fatal(err)
+	}
+	if p := sheetParts(t, getOK(t, e, "/item/"+th.ItemID)); !strings.Contains(p["em-out"], "data-email-pending") {
+		t.Fatalf("on its way: %v", p["em-out"])
+	}
+	e.s.st.DB.Exec(`UPDATE email_outbox SET status='failed', error='no route'`)
+	if p := sheetParts(t, getOK(t, e, "/item/"+th.ItemID)); !strings.Contains(p["em-failed"], "no route") {
+		t.Fatalf("after it failed: %v", p)
 	}
 }
 
