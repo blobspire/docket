@@ -273,6 +273,35 @@ func TestSignedOutLastsUntilSomethingShowsOtherwise(t *testing.T) {
 	}
 }
 
+// A model that ran shows Claude is signed in, even if the pass then fails
+// for free. One that sorted something needs no test email to prove it.
+func TestAModelRunningShowsClaudeIsSignedIn(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, triageBatch+1) // two batches
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	f.reset()
+	f.say("1", sortedOne)
+	f.say("default", freeOutage)
+	e.s.emailPass(e.ctx, triggerRetry)
+	if it, _ := itemByKey(t, e, "email-triage"); it.Title != "Email isn't being sorted" || e.s.st.Get("email:triage-failing") != failingOther || !e.s.emailRetryAt().IsZero() {
+		t.Fatalf("a batch was sorted, so Claude is signed in: %q, retry %s", it.Title, e.s.emailRetryAt())
+	}
+
+	e, addr, _ = triageEnv(t)
+	f = newScripted(t, e)
+	inbox(t, addr, 1)
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	f.reset()
+	f.say("default", sortedOne)
+	e.s.emailPass(e.ctx, triggerRetry)
+	if _, ok := itemByKey(t, e, "email-triage"); ok || f.n() != 1 {
+		t.Fatalf("sorting it was the proof: %d calls, item still open: %v", f.n(), ok)
+	}
+}
+
 // The login can go at any point in a pass. docket says so, retries, closes
 // nothing, and blames no email.
 func TestLosingTheLoginPartwayBlamesNoEmail(t *testing.T) {
