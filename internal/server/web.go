@@ -794,6 +794,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 	a.Decision, _ = strconv.ParseInt(r.FormValue("decision"), 10, 64)
 	if o := r.FormValue("option"); o != "" {
 		a.Option, _ = strconv.Atoi(o)
+		a.Label = r.FormValue("label")
 	}
 	switch r.FormValue("until") {
 	case "tomorrow":

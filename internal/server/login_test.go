@@ -331,8 +331,8 @@ func TestASnoozedAlertDoesntHideTheSignIn(t *testing.T) {
 	if _, ok := itemByKey(t, e, loginKey); ok {
 		t.Fatal("two alerts for one sign-in")
 	}
-	// Dismissed again, now that it says so: it stays away, and the login
-	// alert can say it instead.
+	// Dismissed again, now that it says so: it stays away, and no login
+	// alert says it again.
 	if err := e.s.Decide(it.ID, Action{Kind: "dismiss"}); err != nil {
 		t.Fatal(err)
 	}
@@ -340,9 +340,31 @@ func TestASnoozedAlertDoesntHideTheSignIn(t *testing.T) {
 	if it, _, _ = e.s.st.GetItem(it.ID); it.Status != "snoozed" {
 		t.Fatalf("dismissed for the sign-in, it came back: %s", it.Status)
 	}
-	status(24 * time.Hour)
-	if _, ok := itemByKey(t, e, loginKey); !ok {
-		t.Fatal("nothing on the docket says the login is ending")
+	for _, left := range []time.Duration{24 * time.Hour, -time.Hour} {
+		status(left)
+		if la, ok := itemByKey(t, e, loginKey); ok {
+			t.Fatalf("put off, then said again: %q", la.Title)
+		}
+	}
+}
+
+// Only becoming signed out brings back an alert the human put off.
+func TestAnotherOutageDoesntWakeASnoozedAlert(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, 1)
+	f.say("default", freeOutage)
+	e.s.emailPass(e.ctx, "schedule")
+	e.s.emailPass(e.ctx, "schedule")
+	it, _ := itemByKey(t, e, "email-triage")
+	if err := e.s.Decide(it.ID, Action{Kind: "dismiss"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{"schedule", "check now"} {
+		e.s.emailPass(e.ctx, trigger)
+		if it, _, _ = e.s.st.GetItem(it.ID); it.Status != "snoozed" {
+			t.Fatalf("after another outage (%s) it's %s", trigger, it.Status)
+		}
 	}
 }
 
@@ -525,7 +547,10 @@ func TestOnlyClaudeItselfCanReportALoginFailure(t *testing.T) {
 		`echo EVIL >&2; exit 3`: "claude: exit status 3",
 		`echo '{"is_error":false,"total_cost_usd":0.2,"result":"x"}'; echo EVIL >&2; exit 1`: "claude: exit status 1",
 		`echo EVIL`: "claude: its output wasn't the JSON it was asked for",
-		`echo "error: unknown option '--restricted'" >&2; echo EVIL >&2; exit 1`: "claude: exit status 1 (error: unknown option '--restricted')",
+		`echo "error: unknown option '--json-schema'" >&2; echo EVIL >&2; exit 1`:                "claude: exit status 1 (claude didn't accept --json-schema)",
+		`echo "error: option '--tools <tools...>' argument missing" >&2; exit 1`:                 "claude: exit status 1 (claude didn't accept --tools)",
+		`echo "error: please call this number to unlock your account now '--tools'" >&2; exit 1`: "claude: exit status 1",
+		`echo "error: unknown option '--call-this-number-now'" >&2; exit 1`:                      "claude: exit status 1",
 	} {
 		e, _, _ := triageEnv(t)
 		newScripted(t, e).on("default", sh)

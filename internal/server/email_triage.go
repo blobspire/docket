@@ -296,15 +296,16 @@ func (s *Server) triageWatch(err error, failing, trigger string, ran bool) {
 	}
 }
 
-// loginItemCovers reports that the email item is on the docket (not
-// snoozed) and says to sign in to Claude, so a login alert would say the
-// same thing twice.
+// loginItemCovers reports that the email item says to sign in to Claude, so
+// a login alert would say the same thing. That holds while it's snoozed too:
+// one snoozed for something else comes back when Claude is signed out, so
+// the human has seen this one and put it off.
 func (s *Server) loginItemCovers() bool {
 	if s.st.Get("email:triage-failing") != failingLogin {
 		return false
 	}
 	it, ok, _ := s.st.GetItem(s.openKey("email-triage"))
-	return ok && it.Status == "open"
+	return ok && (it.Status == "open" || it.Status == "snoozed")
 }
 
 // closeAnswered closes a thread's reply item once you've replied from your
