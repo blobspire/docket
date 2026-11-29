@@ -49,7 +49,7 @@ func onlyHelper(t *testing.T, e *env, item string) store.Helper {
 // reportIn is a helper's session sending its first hook event.
 func (e *env) reportIn(t *testing.T, h store.Helper, sid string) {
 	t.Helper()
-	e.sendFrom(t, h.Machine, record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.SessionName}})
+	e.sendFrom(t, h.Machine, record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run}})
 }
 
 // says is an agent's `docket add` on an item.
@@ -57,6 +57,20 @@ func (e *env) says(t *testing.T, machine, sid, item, text string, env map[string
 	t.Helper()
 	p, _ := json.Marshal(map[string]any{"item_id": item, "text": text})
 	e.sendFrom(t, machine, record.Record{Event: "cli.add", SessionID: sid, Payload: p, Env: env})
+}
+
+// got is a session receiving everything docket sent about an item, as its
+// receipts report it.
+func (e *env) got(t *testing.T, item, sid string) {
+	t.Helper()
+	ds, _ := e.s.st.ItemDeliveries(item)
+	for _, d := range ds {
+		if d.Kind == "ask" && d.Status != "confirmed" && d.Status != "dropped" {
+			if _, err := e.s.st.ConfirmDeliveryBy(d.Nonce, sid); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func lastTalk(t *testing.T, e *env, item string) store.Talk {
@@ -87,8 +101,11 @@ func TestAskingAboutAnOpenItemLeavesItOpen(t *testing.T) {
 	st.PatchSession("s-own00001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w/vlm")})
 	e.file(t, "s-own00001", record.Item{ID: "dk-open0001", Kind: "ask", Title: "Retrain?", Project: "vlm", Key: "retrain", Options: []string{"yes", "no"}, Recommend: "yes"})
 	before, _, _ := st.GetItem("dk-open0001")
-	mustAsk(t, e, "dk-open0001", "How long would it take?", "")
-	mustAsk(t, e, "dk-open0001", "How long would it take?", "") // a double tap is one question
+	for i := 0; i < 2; i++ { // sent again because its reply got lost: one question
+		if err := e.s.Decide("dk-open0001", Action{Kind: "ask", Text: "How long would it take?", ID: "ask-aaaaaaaaaaaaaaaa"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	after, _, _ := st.GetItem("dk-open0001")
 	if after.Status != "open" || after.Answer != "" || after.UpdatedAt != before.UpdatedAt {
 		t.Fatalf("asking changed the item: %+v", after)
@@ -98,10 +115,10 @@ func TestAskingAboutAnOpenItemLeavesItOpen(t *testing.T) {
 		!strings.Contains(ds[0].Text, "docket add dk-open0001") {
 		t.Fatalf("deliveries: %+v", ds)
 	}
-	if body := getOK(t, e, "/"); !strings.Contains(body, "Asked</span>") || strings.Contains(body, "New answer") {
+	if body := getOK(t, e, "/"); !strings.Contains(body, "</svg>Asked</span>") || strings.Contains(body, "New answer") {
 		t.Fatal("the row should say an agent is on it")
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed'`)
+	e.got(t, "dk-open0001", "s-own00001")
 	e.says(t, "box", "s-own00001", "dk-open0001", "About **six hours**.", nil)
 	after, _, _ = st.GetItem("dk-open0001")
 	if after.Status != "open" || after.Body != before.Body {
@@ -149,7 +166,7 @@ func TestAnAlertGetsANewAgentThatCantCloseIt(t *testing.T) {
 		t.Fatalf("started %+v, helper %+v", *got, h)
 	}
 	args := strings.Join((*got)[0].args, " ")
-	if !strings.HasPrefix(args, "session start --name "+h.SessionName+" --cwd /srv/docket --idea "+h.ID+" -- ") {
+	if !strings.HasPrefix(args, "session start --name "+h.Run+" --cwd /srv/docket --idea "+h.ID+" -- ") {
 		t.Fatalf("args: %s", args)
 	}
 	prompt := (*got)[0].prompt
@@ -286,7 +303,7 @@ func TestEmailQuestionsStayWithTheLockedDownAgent(t *testing.T) {
 	if err := e.s.Decide(it.ID, Action{Kind: "ask-retry", To: q.ID}); err != nil {
 		t.Fatal(err)
 	}
-	st.ClaimQuestion(q.ID, store.AskWaiting, store.AskSent, "", "") // docket stopped while it was being answered
+	st.TakeQuestion(q.ID) // docket stopped while it was being answered
 	e.s.requeueEmailAsks()
 	e.s.emailAskTick(e.ctx)
 	if a := lastTalk(t, e, it.ID); a.Text != "The cafe." {
@@ -319,9 +336,20 @@ func TestProposedEmailWorkIsLockedUntilItsBuildRuns(t *testing.T) {
 	}
 	st.PatchSession("sid-build001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
 	st.EditIdea("idea-mailwork", func(i *store.Idea) error { i.SessionID = "sid-build001"; return nil })
-	if v := via(); !strings.HasPrefix(v, "own") {
+	if v := via(); v != "own,email" {
 		t.Fatalf("building: %s", v)
 	}
+	if err := e.s.Decide("dk-mailwork", Action{Kind: "ask", Text: "x", To: askNew}); err == nil {
+		t.Fatal("approved or not, it never goes to a new agent")
+	}
+	// Its session can't take one now: the email agent is the default, never
+	// a new one.
+	st.PatchSession("sid-build001", store.SessionPatch{State: store.Str("ended")})
+	st.PatchSession("sid-build001", store.SessionPatch{Cwd: store.Str("")})
+	if v := via(); v != "email" {
+		t.Fatalf("its session can't be resumed: %s", v)
+	}
+	st.PatchSession("sid-build001", store.SessionPatch{State: store.Str("busy"), Cwd: store.Str("/w")})
 	mustAsk(t, e, "dk-mailwork", "How far along?", "")
 	if ds, _ := st.ItemDeliveries("dk-mailwork"); len(ds) != 1 || ds[0].SessionID != "sid-build001" {
 		t.Fatalf("it should go to the build session: %+v", ds)
@@ -364,8 +392,8 @@ func TestFollowUpsKeepTheSameAgent(t *testing.T) {
 	if len(e.s.openQuestions(h)) != 1 {
 		t.Fatal("something sent before it had the question answered it")
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed'`)
-	e.says(t, "box", "", "dk-follow01", "Fixed.", map[string]string{"DOCKET_HELP": h.ID}) // known by its id alone
+	e.got(t, "dk-follow01", "sid-follow01")
+	e.says(t, "box", "", "dk-follow01", "Fixed.", map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run}) // known by what docket started it with
 	if len(e.s.openQuestions(h)) != 0 || lastTalk(t, e, "dk-follow01").Via != h.ID {
 		t.Fatal("not taken as this helper's answer")
 	}
@@ -373,11 +401,11 @@ func TestFollowUpsKeepTheSameAgent(t *testing.T) {
 	// Its session ended: resumed under the same name, still this helper.
 	st.PatchSession("sid-follow01", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix()), Cwd: store.Str("/srv/site")})
 	sess, _, _ := st.GetSession("sid-follow01")
-	if name, id := e.s.resumeName(sess); name != h.SessionName || id != h.ID {
+	if name, id := e.s.resumeName(sess); name != h.Run || id != h.ID {
 		t.Fatalf("resumed as %s %s", name, id)
 	}
 	mustAsk(t, e, "dk-follow01", "Thanks. Test it?", "")
-	e.s.sendToHelpers(e.ctx)
+	e.s.sendToHelpers()
 	ds, _ = st.ItemDeliveries("dk-follow01")
 	if len(ds) != 2 || len(*got) != 1 {
 		t.Fatalf("an ended session is resumed by its delivery: %+v %+v", ds, *got)
@@ -385,7 +413,7 @@ func TestFollowUpsKeepTheSameAgent(t *testing.T) {
 
 	// The same on a laptop: a new session, with the conversation so far.
 	st.PatchSession("sid-follow01", store.SessionPatch{Machine: store.Str("mac")})
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed'`)
+	e.got(t, "dk-follow01", "sid-follow01")
 	e.says(t, "mac", "sid-follow01", "dk-follow01", "Tested.", nil)
 	mustAsk(t, e, "dk-follow01", "Ship it", h.ID)
 	e.s.helpTick(e.ctx)
@@ -394,14 +422,14 @@ func TestFollowUpsKeepTheSameAgent(t *testing.T) {
 	}
 	p := (*got)[1].prompt
 	asked, so := strings.Index(p, "Ship it"), strings.Index(p, "BEGIN CONVERSATION")
-	if asked < 0 || so < asked || !strings.Contains(p[so:], "Cole: Fix it please") || !strings.Contains(p[so:], "Agent: Tested.") || strings.Contains(p[so:], "Ship it") {
+	if asked < 0 || so < asked || !strings.Contains(p[so:], "] Cole:\nFix it please") || !strings.Contains(p[so:], "] An agent:\nTested.") || strings.Contains(p[so:], "Ship it") {
 		t.Fatalf("prompt:\n%s", p)
 	}
-	if again := onlyHelper(t, e, "dk-follow01"); again.ID != h.ID || again.SessionName == h.SessionName || again.SessionID != "" {
+	if again := onlyHelper(t, e, "dk-follow01"); again.ID != h.ID || again.Run == h.Run || again.SessionID != "" {
 		t.Fatalf("the same helper, in a new session: %+v", again)
 	}
 	// A late event from the old session doesn't claim the new one.
-	e.sendFrom(t, "box", record.Record{Event: "Stop", SessionID: "sid-follow01", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.SessionName}})
+	e.sendFrom(t, "box", record.Record{Event: "Stop", SessionID: "sid-follow01", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run}})
 	if again := onlyHelper(t, e, "dk-follow01"); again.SessionID != "" {
 		t.Fatalf("an old run took over: %+v", again)
 	}
@@ -431,6 +459,11 @@ func TestASignedOutMachineIsSkipped(t *testing.T) {
 	}
 	wake(e, "mac")
 	st.DB.Exec(`UPDATE helpers SET updated_at=updated_at-120`)
+	e.s.helpTick(e.ctx)
+	if tried != 1 {
+		t.Fatal("each try asks claude about its login, so it's every 10 minutes while signed out")
+	}
+	st.DB.Exec(`UPDATE helpers SET updated_at=updated_at-600`)
 	e.s.helpTick(e.ctx)
 	h = onlyHelper(t, e, "dk-signout1")
 	starts, _ := st.StartsForIdea(h.ID)
@@ -503,7 +536,7 @@ func TestAHelperThatGoesQuiet(t *testing.T) {
 		mustAsk(t, e, item, "Why?", "")
 		e.s.helpTick(e.ctx)
 		e.reportIn(t, onlyHelper(t, e, item), sid)
-		st.DB.Exec(`UPDATE talk SET sent_at=sent_at-7200`)
+		st.DB.Exec(`UPDATE talk SET sent_at=sent_at-7200, got_at=got_at-7200`)
 		return onlyHelper(t, e, item)
 	}
 	ago := func(d time.Duration) *int64 { return store.Int(time.Now().Add(-d).Unix()) }
@@ -575,15 +608,38 @@ func TestHelperLimitAndCleanup(t *testing.T) {
 		t.Fatalf("an answered agent shouldn't hold a place: %d", len(*got))
 	}
 
+	// One waiting for you in its session doesn't either.
+	for _, item := range []string{"dk-limit002", "dk-limit003"} {
+		sid := "sid-" + strings.TrimPrefix(item, "dk-")
+		e.reportIn(t, onlyHelper(t, e, item), sid)
+		st.PatchSession(sid, store.SessionPatch{State: store.Str("waiting"), WaitingFor: store.Str("permission")})
+	}
 	st.UpsertItem(store.Item{ID: "dk-limit004", Kind: "issue", Source: "cli", Title: "x", Project: "app"})
-	h := store.Helper{ID: "help-idle0001", ItemID: "dk-limit004", Status: store.HelpRunning, Machine: "mac", SessionName: "help-idle0001-1", SessionID: "sid-limit004"}
-	st.AddHelper(h)
-	st.PatchSession("sid-limit004", store.SessionPatch{Machine: store.Str("mac"), State: store.Str("idle"), LastEventAt: store.Int(time.Now().Add(-time.Hour).Unix())})
+	mustAsk(t, e, "dk-limit004", "Why?", "")
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-limit004")
+	starts, _ := st.StartsForIdea(h.ID)
+	if h.Machine != "mac" || len(starts) != 1 {
+		t.Fatalf("two agents waiting for the human held every place: %+v", h)
+	}
+
+	// Idle with nothing left to do, it's stopped, once.
+	st.StartSent(starts[0].ID)
+	st.StartResult(starts[0].ID, true, "")
+	e.reportIn(t, h, "sid-limit004")
+	e.says(t, "mac", "sid-limit004", "dk-limit004", "Because.", nil)
+	st.PatchSession("sid-limit004", store.SessionPatch{State: store.Str("idle"), LastEventAt: store.Int(time.Now().Add(-time.Hour).Unix())})
 	e.s.helpTick(e.ctx)
 	e.s.helpTick(e.ctx)
-	stops, _ := st.StartsForIdea(h.ID)
-	if len(stops) != 1 || stops[0].Op != "stop" || stops[0].Name != h.SessionName {
-		t.Fatalf("an idle agent is stopped, once: %+v", stops)
+	stops := 0
+	starts, _ = st.StartsForIdea(h.ID)
+	for _, x := range starts {
+		if x.Op == "stop" && x.Name == h.Run {
+			stops++
+		}
+	}
+	if stops != 1 {
+		t.Fatalf("stopped %d times: %+v", stops, starts)
 	}
 }
 
@@ -679,29 +735,43 @@ func TestConversationsSurviveMergesAndUpgrades(t *testing.T) {
 	if it := mustItem(t, e, "dk-merge001"); it.Resolution != "merged into dk-merge002" {
 		t.Fatalf("not merged: %+v", it)
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed'`)
+	e.got(t, "dk-merge002", "s-merge001")
 	e.says(t, "box", "s-merge001", "dk-merge001", "Because.", nil)
 	if talk, _ := st.TalkOn("dk-merge002"); len(talk) != 2 || talk[0].Status != store.AskAnswered {
 		t.Fatalf("after the merge: %+v", talk)
 	}
 
-	// A question from before conversations existed.
-	st.AddDelivery(store.Delivery{ID: "d-legacy", ItemID: "dk-merge002", Machine: "box", SessionID: "s-merge001", Nonce: "legacy11", Text: "t", Kind: "ask", Question: "Old question?"})
-	for i := 0; i < 2; i++ { // every start runs it
+	// Questions from before conversations existed: the unanswered ones move,
+	// once, whatever happens to them later.
+	for _, x := range []struct {
+		id, status string
+		answered   int
+	}{{"legacy01", "pending", 0}, {"legacy02", "confirmed", 0}, {"legacy03", "confirmed", 1}, {"legacy04", "dropped", 0}} {
+		st.AddDelivery(store.Delivery{ID: "d-" + x.id, ItemID: "dk-merge002", Machine: "box", SessionID: "s-merge001", Nonce: x.id, Text: "t", Kind: "ask", Question: x.id})
+		st.DB.Exec(`UPDATE deliveries SET status=?, answered_at=? WHERE id=?`, x.status, x.answered, "d-"+x.id)
+	}
+	st.DB.Exec(`DELETE FROM kv WHERE k='upgrade:talk'`)
+	for i := 0; i < 2; i++ { // every start, and every laptop sync, opens it
 		again, err := store.Open(st.Path())
 		if err != nil {
 			t.Fatal(err)
 		}
 		again.Close()
+		st.DB.Exec(`UPDATE deliveries SET status='confirmed' WHERE id='d-legacy04'`) // a receipt that came late
 	}
 	talk, _ := st.TalkOn("dk-merge002")
-	if len(talk) != 3 || talk[2].Text != "Old question?" || talk[2].Status != store.AskSent {
+	if len(talk) != 4 || talk[2].Text != "legacy01" || talk[2].Had != "" || talk[3].Text != "legacy02" || !talk[3].HadBy("s-merge001") {
 		t.Fatalf("upgraded: %+v", talk)
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed'`)
 	e.says(t, "box", "s-merge001", "dk-merge002", "Old answer.", nil)
-	if a := lastTalk(t, e, "dk-merge002"); a.Text != "Old answer." {
-		t.Fatalf("its answer: %+v", a)
+	talk, _ = st.TalkOn("dk-merge002")
+	if talk[2].Status != store.AskSent || talk[3].Status != store.AskAnswered || talk[4].Text != "Old answer." {
+		t.Fatalf("it answers the one it had: %+v", talk)
+	}
+	st.ConfirmDeliveryBy("legacy01", "s-merge001")
+	e.says(t, "box", "s-merge001", "dk-merge002", "And this one.", nil)
+	if q, _ := st.GetTalk("d-legacy01"); q.Status != store.AskAnswered {
+		t.Fatalf("a receipt for an upgraded question is lost: %+v", q)
 	}
 }
 

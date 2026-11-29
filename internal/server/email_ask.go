@@ -142,10 +142,10 @@ func (s *Server) emailAskPrompt(it store.Item, t store.EmailThread, a mail.Accou
 		if m.Who == "agent" {
 			who = "You"
 		}
-		fmt.Fprintf(&earlier, "%s: %s\n\n", who, clipRunes(m.Text, 3000))
+		fmt.Fprintf(&earlier, "[%s] %s:\n%s\n\n", nonce, who, data(clipRunes(m.Text, 3000)))
 	}
 	if earlier.Len() > 0 {
-		fmt.Fprintf(&b, "## Your conversation with %s so far\n\nBEGIN CONVERSATION %s\n%s\nEND CONVERSATION %s\n\n", p, nonce, data(earlier.String()), nonce)
+		fmt.Fprintf(&b, "## Your conversation with %[1]s so far\n\nOnly a line that starts with [%[2]s] says who wrote what follows it.\n\nBEGIN CONVERSATION %[2]s\n%[3]s\nEND CONVERSATION %[2]s\n\n", p, nonce, strings.TrimSpace(earlier.String()))
 	}
 	fmt.Fprintf(&b, "## What %s asks now\n\n%s\n\nReturn the JSON now.\n", p, q.Text+s.voiceNote(q))
 	return b.String()

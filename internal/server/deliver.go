@@ -360,7 +360,14 @@ func (s *Server) reopen(it store.Item) error {
 	}
 	// The agent closed it; the human says it still needs something.
 	if it.Status == "done" && it.Source == ingest.SrcCLI && it.SessionID != "" {
-		return s.notifyQuietly(it, fmt.Sprintf("%s reopened %q, which you closed: it still needs something. It's open again.", s.cfg.Person, it.Title), "note")
+		who := "you"
+		talk, _ := s.st.TalkOn(it.ID)
+		for _, m := range talk {
+			if m.Who == "agent" && store.IsHelper(m.Via) && m.Text == it.Resolution {
+				who = "another agent"
+			}
+		}
+		return s.notifyQuietly(it, fmt.Sprintf("%s reopened %q, which %s closed: it still needs something. It's open again.", s.cfg.Person, it.Title, who), "note")
 	}
 	return nil
 }

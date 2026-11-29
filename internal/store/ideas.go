@@ -525,6 +525,14 @@ func (s *Store) StartSent(id string) bool {
 	return n > 0
 }
 
+// StartPending reports a start of this name that a machine was handed in
+// the last half hour and hasn't said how it went.
+func (s *Store) StartPending(machine, name string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM starts WHERE machine=? AND name=? AND op='start' AND status='sent' AND sent_at>?`, machine, name, now()-30*60).Scan(&n)
+	return n > 0
+}
+
 // ExpireStart withdraws a start no machine has picked up yet. It reports
 // whether it did (a start already handed out can't be withdrawn).
 func (s *Store) ExpireStart(id string) bool {

@@ -44,8 +44,8 @@ type loginError struct{ msg string }
 
 func (e *loginError) Error() string { return "claude: " + e.msg }
 
-// freeError is any other failure that claude says cost nothing (an outage, a
-// usage limit): no model ran, so trying again soon is free.
+// freeError is any other failure that certainly cost nothing: claude says so
+// (an outage, a usage limit), or it never started. Trying again soon is free.
 type freeError struct{ msg string }
 
 func (e *freeError) Error() string { return "claude: " + e.msg }
@@ -55,8 +55,8 @@ func signedOut(err error) bool {
 	return errors.As(err, &l)
 }
 
-// isFree reports a failure that claude said cost nothing. One that didn't
-// say (it was killed, or timed out) may have cost something.
+// isFree reports a failure that certainly cost nothing. When claude didn't
+// say (it was killed, or timed out), it may have cost something.
 func isFree(err error) bool {
 	var f *freeError
 	return signedOut(err) || errors.As(err, &f)
@@ -145,6 +145,12 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	runErr := cmd.Run()
+	if runErr != nil && cmd.Process == nil {
+		return modelResult{}, &freeError{"it couldn't be started: " + clipErr(runErr.Error())}
+	}
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		runErr = nil // claude itself finished fine; only a child it left was still holding its output
+	}
 	var res struct {
 		IsError    bool            `json:"is_error"`
 		Result     string          `json:"result"`

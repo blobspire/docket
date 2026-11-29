@@ -76,8 +76,7 @@ func TestAnswerLabelsOnlyReceivedQuestions(t *testing.T) {
 	if q, _ := st.TalkOn("dk-lab00001"); len(q) != 1 || q[0].Status != store.AskSent || it.Body != "Unrelated: pushed the logs." {
 		t.Fatalf("an undelivered question was answered: %+v %q", q, it.Body)
 	}
-	ds, _ := st.ItemDeliveries("dk-lab00001")
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed' WHERE id=?`, ds[0].ID)
+	e.got(t, "dk-lab00001", "s-x0000001")
 	// It answers with a done and a note.
 	e.send(t, record.Record{Event: "cli.done", SessionID: "s-x0000001", Done: &record.Done{ItemID: "dk-lab00001", Note: "Seed 1004."}}, ingest.Options{})
 	it, _, _ = st.GetItem("dk-lab00001")

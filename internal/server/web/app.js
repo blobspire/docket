@@ -239,25 +239,34 @@
     if (!targets.length) return toast("No agent can take a question about this");
     window.docketDictate.ask({ id: sh.dataset.id, title: $(".sh-t", sh)?.textContent || "", targets });
   };
-  window.docketAsked = (id) => { if (openId === id && liveSheet()) reloadSheet(); };
-  // An answer counts as seen once it's been on screen for a moment.
-  let talkObs = null;
+  window.docketAsked = async (id) => {
+    await updateSheet();
+    const sh = shown(), last = sh && sh.dataset.id === id && $$(".tk", sh).pop();
+    if (last) last.scrollIntoView({ block: "nearest" });
+  };
+  // An answer counts as seen once a good part of the newest one has been on
+  // screen for a second, with nothing over it.
+  let talkObs = null, talkTimer = 0;
   const seeTalk = (sh) => {
     if (talkObs) { talkObs.disconnect(); talkObs = null; }
+    clearTimeout(talkTimer);
     const t = sh && $("[data-unseen]", sh), last = t && $$(".tk", t).pop();
     if (!last || !("IntersectionObserver" in window)) return;
-    const id = sh.dataset.id;
-    talkObs = new IntersectionObserver((es, o) => {
-      if (!es.some((x) => x.isIntersecting)) return;
-      setTimeout(async () => {
-        if (!t.isConnected || document.hidden || o !== talkObs) return;
-        o.disconnect();
-        try {
-          const res = await fetch(`/item/${encodeURIComponent(id)}/seen`, { method: "POST", body: new URLSearchParams({ upto: t.dataset.unseen }), headers: { "X-Requested-With": "fetch" }, signal: timeout(8000) });
-          if (res.ok) { t.removeAttribute("data-unseen"); refresh(); }
-        } catch (_) {}
-      }, 1000);
-    });
+    const id = sh.dataset.id, upto = t.dataset.unseen;
+    const seen = async () => {
+      if (!t.isConnected || document.hidden) return;
+      if (!nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen())) { talkTimer = setTimeout(seen, 1000); return; }
+      if (talkObs) { talkObs.disconnect(); talkObs = null; }
+      try {
+        const res = await fetch(`/item/${encodeURIComponent(id)}/seen`, { method: "POST", body: new URLSearchParams({ upto }), headers: { "X-Requested-With": "fetch" }, signal: timeout(8000) });
+        if (res.ok) { t.removeAttribute("data-unseen"); refresh(); }
+      } catch (_) {}
+    };
+    talkObs = new IntersectionObserver((es) => {
+      const x = es[es.length - 1];
+      clearTimeout(talkTimer);
+      if (x.isIntersecting && (x.intersectionRatio >= 0.5 || x.intersectionRect.height >= 120)) talkTimer = setTimeout(seen, 1000);
+    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] });
     talkObs.observe(last);
   };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) seeTalk(sheetEl()); });
@@ -1023,32 +1032,74 @@
     } catch (_) {}
   }, 1000);
 
-  // The open item reloads when its conversation changes (a question moves
-  // along, or an answer arrives), or, for an email alert, when a check starts
-  // or finishes. Nothing else reloads it, and neither does under something
-  // you're in the middle of on it. What it's compared with is what the sheet
-  // was drawn with, so a change before the first look still counts. The
-  // sheet keeps its scroll.
-  const inUse = (sh) => {
-    const s = getSelection(), a = document.activeElement;
-    return !nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen()) || (s && !s.isCollapsed && sh.contains(s.anchorNode)) ||
-      (a && sh.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) || $$("[data-reply] textarea", sh).some((f) => f.value.trim());
+  // The open item updates itself: when its conversation changes (a question
+  // moves along, or an answer arrives), and, on an email alert, when a check
+  // starts or finishes.
+  // It's fetched in the background (nothing freezes meanwhile, so no click
+  // or key press goes anywhere else), then only the parts that changed are
+  // swapped, so whatever you're typing, reading or selecting stays put. The
+  // whole sheet is only swapped when the item's state changed (it closed,
+  // say), and not while you're in the middle of something on it: it waits.
+  const busyOn = (sh) => {
+    const a = document.activeElement;
+    return !nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen()) ||
+      (a && sh.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) ||
+      $$("textarea", sh).some((t) => t.value.trim()) || !!$("[data-email-edit]:not([hidden]), [data-email-revise]:not([hidden])", sh);
+  };
+  const shown = () => (solo ? $(".sheet") : liveSheet());
+  const scroller = (sh) => (solo ? document.scrollingElement : sheetScroller(sh));
+  let updating = Promise.resolve();
+  const updateSheet = () => (updating = updating.then(updateOnce)); // one at a time
+  const updateOnce = async () => {
+    const sh = shown();
+    if (!sh) return;
+    try {
+      const res = await fetch(`/item/${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(15000) });
+      const next = res.ok && $(".sheet", new DOMParser().parseFromString(await res.text(), "text/html"));
+      if (!next || shown() !== sh) return; // another item, or none, meanwhile
+      const box = scroller(sh), sel = getSelection();
+      if (next.dataset.state !== sh.dataset.state) {
+        if (!busyOn(sh)) {
+          const top = box.scrollTop, had = sh.contains(document.activeElement);
+          next.classList.add("again");
+          sh.replaceWith(next);
+          setupSheet(next);
+          scroller(next).scrollTop = top;
+          if (!solo) {
+            const body = $(".sh-b", next);
+            body.tabIndex = -1;
+            if (had) body.focus({ preventScroll: true });
+          }
+          return;
+        }
+        sh.dataset.stale = "1"; // the rest waits until you're done
+      } else delete sh.dataset.stale;
+      let talked = true;
+      for (const n of $$("[data-part]", next)) {
+        const o = $(`[data-part="${n.dataset.part}"]`, sh);
+        if (!o || o.outerHTML === n.outerHTML) continue;
+        // Text you're selecting stays, except in a status line.
+        if (n.dataset.part !== "check" && sel && !sel.isCollapsed && [...Array(sel.rangeCount).keys()].some((k) => sel.getRangeAt(k).intersectsNode(o))) { sh.dataset.stale = "1"; talked = talked && n.dataset.part !== "talk"; continue; }
+        const was = o.getBoundingClientRect(), above = was.bottom <= (solo ? 0 : box.getBoundingClientRect().top);
+        const focus = o.contains(document.activeElement) && document.activeElement.matches("button") ? [...$$("button", o)].indexOf(document.activeElement) : -1;
+        o.replaceWith(n);
+        if (focus >= 0) $$("button", n)[focus]?.focus({ preventScroll: true });
+        if (above) box.scrollTop += n.getBoundingClientRect().height - was.height; // what you're reading doesn't move
+      }
+      // What the conversation is compared with, and who can take a question.
+      if (talked) sh.dataset.talk = next.dataset.talk || "";
+      if (next.dataset.targets) sh.dataset.targets = next.dataset.targets; else delete sh.dataset.targets;
+      seeTalk(sh);
+    } catch (_) {}
   };
   setInterval(async () => {
-    const cur = () => (solo ? $(".sheet") : liveSheet());
-    const sh = cur();
-    if (!sh || document.hidden || inUse(sh)) return;
-    const id = sh.dataset.id, live = $("[data-live]", sh);
+    const sh = shown();
+    if (!sh || document.hidden) return;
+    const live = $("[data-live]", sh);
+    if (sh.dataset.stale && !busyOn(sh)) return updateSheet();
     try {
-      const { talk, check } = await (await fetch(`/api/version?item=${encodeURIComponent(id)}`, { signal: timeout(8000) })).json();
-      if (cur() !== sh || inUse(sh)) return; // another item, or something started meanwhile
-      if (talk === sh.dataset.talk && (!live || check === live.dataset.live)) return;
-      const box = solo ? document.scrollingElement : sheetScroller(sh);
-      const top = box ? box.scrollTop : 0;
-      if (solo) await reloadSheet();
-      else { await openSheet(id, "none"); refresh(); }
-      const nb = solo ? document.scrollingElement : sheetScroller(sheetEl());
-      if (nb) nb.scrollTop = top;
+      const { talk, check } = await (await fetch(`/api/version?item=${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(8000) })).json();
+      if (shown() === sh && (talk !== (sh.dataset.talk || "") || (live && check !== live.dataset.live))) await updateSheet();
     } catch (_) {}
   }, 5000);
 

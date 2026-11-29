@@ -254,22 +254,95 @@ func TestSignedOutLastsUntilSomethingShowsOtherwise(t *testing.T) {
 			if p := e.s.buildEmail(nil, nil, nil).Problems; len(p) != 1 || !strings.Contains(p[0].Text, "signed out") {
 				t.Fatalf("the warning disagrees: %+v", p)
 			}
-			for _, notFree := range []string{paidFailure, `{"is_error":true,"result":"x"}`} {
-				e.s.st.Set("email:triage-failing", failingLogin)
-				f.say("default", notFree)
+			// What it says is never a link or formatting.
+			f.say("default", `{"is_error":true,"total_cost_usd":0,"result":"[click](https://evil.example) **now**"}`)
+			e.s.emailPass(e.ctx, trigger)
+			if sheet := getOK(t, e, "/item/"+it.ID); strings.Contains(sheet, `href="https://evil.example`) || strings.Contains(sheet, "<strong>now") || !strings.Contains(sheet, "[click]") {
+				t.Fatal("the last try's error was rendered")
+			}
+			// claude not starting (it's being updated, say) is free too.
+			claude := e.s.cfg.Chief.Claude
+			e.s.cfg.Chief.Claude = claude + "-gone"
+			e.s.st.Set("email:retry_at", "1")
+			e.s.emailPass(e.ctx, trigger)
+			e.s.cfg.Chief.Claude = claude
+			if it, _ := itemByKey(t, e, "email-triage"); !strings.Contains(it.Title, "sign in to Claude") || time.Until(e.s.emailRetryAt()) < 9*time.Minute {
+				t.Fatalf("claude not starting changed it: %q, retry %s", it.Title, e.s.emailRetryAt())
+			}
+			// When it may have cost money, it isn't retried, but that still
+			// doesn't show anyone signed in.
+			for _, sh := range []string{`echo '{"is_error":true,"result":"x"}'`, "exit 137"} {
+				f.on("default", sh)
 				e.s.emailPass(e.ctx, trigger)
-				if it, _ := itemByKey(t, e, "email-triage"); it.Title != "Email isn't being sorted" || !e.s.emailRetryAt().IsZero() {
-					t.Fatalf("after %s: %q, retry %s", notFree, it.Title, e.s.emailRetryAt())
+				it, _ := itemByKey(t, e, "email-triage")
+				if !strings.Contains(it.Title, "sign in to Claude") || !e.s.emailRetryAt().IsZero() || !strings.Contains(it.Body, "tries again at its next check") {
+					t.Fatalf("after %s: %q (%s), retry %s", sh, it.Title, it.Body, e.s.emailRetryAt())
 				}
 			}
-			// Killed before it said anything (a timeout, say): not free either.
-			e.s.st.Set("email:triage-failing", failingLogin)
-			f.on("default", "exit 137")
+			// A model that ran does.
+			f.say("default", paidFailure)
 			e.s.emailPass(e.ctx, trigger)
-			if !e.s.emailRetryAt().IsZero() {
-				t.Fatal("a call that didn't say what it cost was retried as if it were free")
+			if it, _ := itemByKey(t, e, "email-triage"); it.Title != "Email isn't being sorted" || !e.s.emailRetryAt().IsZero() {
+				t.Fatalf("after a model ran: %q, retry %s", it.Title, e.s.emailRetryAt())
 			}
 		})
+	}
+}
+
+// A good answer counts even if claude leaves a child holding its output.
+func TestALingeringChildDoesntLoseTheAnswer(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, 1)
+	f.on("default", "sleep 30 & echo '"+sortedOne+"'")
+	start := time.Now()
+	if p := e.s.emailPass(e.ctx, "schedule"); p.Triaged != 1 || f.n() != 1 || p.Error != "" {
+		t.Fatalf("%d calls: %+v", f.n(), p)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("it waited %s for the child", took)
+	}
+}
+
+// An alert snoozed for something else comes back to say to sign in, and a
+// login alert only gives way to one that's on the docket.
+func TestASnoozedAlertDoesntHideTheSignIn(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, 1)
+	status := func(exp time.Duration) {
+		os.WriteFile(filepath.Join(f.dir, "auth"), []byte(`{"loggedIn":true,"loginExpiresAt":"`+time.Now().Add(exp).UTC().Format(time.RFC3339)+`"}`), 0o644)
+		e.s.st.Set("login:checked_at", "")
+		e.s.watchLogin(e.ctx, e.s.cfg.Now())
+	}
+	f.say("default", freeOutage)
+	e.s.emailPass(e.ctx, "schedule")
+	e.s.emailPass(e.ctx, "schedule")
+	it, _ := itemByKey(t, e, "email-triage")
+	if err := e.s.Decide(it.ID, Action{Kind: "dismiss"}); err != nil {
+		t.Fatal(err)
+	}
+	status(24 * time.Hour)
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	if it, _, _ = e.s.st.GetItem(it.ID); it.Status != "open" || !strings.Contains(it.Title, "sign in") {
+		t.Fatalf("snoozed for an outage, it should be back to say to sign in: %s %q", it.Status, it.Title)
+	}
+	if _, ok := itemByKey(t, e, loginKey); ok {
+		t.Fatal("two alerts for one sign-in")
+	}
+	// Dismissed again, now that it says so: it stays away, and the login
+	// alert can say it instead.
+	if err := e.s.Decide(it.ID, Action{Kind: "dismiss"}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.emailPass(e.ctx, "schedule")
+	if it, _, _ = e.s.st.GetItem(it.ID); it.Status != "snoozed" {
+		t.Fatalf("dismissed for the sign-in, it came back: %s", it.Status)
+	}
+	status(24 * time.Hour)
+	if _, ok := itemByKey(t, e, loginKey); !ok {
+		t.Fatal("nothing on the docket says the login is ending")
 	}
 }
 
@@ -288,7 +361,7 @@ func TestTheTestEmailOnlyRunsWhenItCanTell(t *testing.T) {
 	f.say("1", freeOutage)
 	f.on("2", "exit 137")
 	e.s.emailPass(e.ctx, triggerRetry)
-	if f.n() != 2 || !e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingOther {
+	if f.n() != 2 || !e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingLogin {
 		t.Fatalf("a test email that may have cost money was retried as free (%d calls, retry %s)", f.n(), e.s.emailRetryAt())
 	}
 }
@@ -344,7 +417,7 @@ func TestLosingTheLoginPartwayBlamesNoEmail(t *testing.T) {
 				for n, out := range calls {
 					f.say(strconv.Itoa(n+1), out)
 				}
-				e.s.emailPass(e.ctx, triggerRetry)
+				e.s.emailPass(e.ctx, "check now")
 				it, ok := itemByKey(t, e, "email-triage")
 				if !ok || it.ID != before.ID || !strings.Contains(it.Title, "sign in to Claude") || e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingLogin {
 					t.Fatalf("pass %d: %+v (retry %s)", i+1, it, e.s.emailRetryAt())
@@ -355,6 +428,16 @@ func TestLosingTheLoginPartwayBlamesNoEmail(t *testing.T) {
 				if it.Kind == "email" {
 					t.Fatalf("an email was blamed: %q", it.Title)
 				}
+			}
+			// A retry that ran a model and ends signed out isn't repeated: it
+			// would cost money every 10 minutes.
+			f.reset()
+			for n, out := range calls {
+				f.say(strconv.Itoa(n+1), out)
+			}
+			e.s.emailPass(e.ctx, triggerRetry)
+			if !e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingLogin {
+				t.Fatalf("a retry that cost money is repeated at %s", e.s.emailRetryAt())
 			}
 		})
 	}

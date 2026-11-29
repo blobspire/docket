@@ -351,6 +351,9 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	}
 	if starts, err := s.st.Starts(machine, "pending"); err == nil {
 		for _, st := range starts {
+			if st.Op == "stop" && s.st.StartPending(machine, st.Name) {
+				continue // it may still be starting that one: the stop goes with a later sync
+			}
 			if s.st.StartSent(st.ID) { // handed out once, even if two syncs overlap
 				reply.Starts = append(reply.Starts, StartCmd{ID: st.ID, Op: st.Op, Name: st.Name, Cwd: st.Cwd, Idea: st.IdeaID, Prompt: st.Prompt, Args: st.Args})
 			}

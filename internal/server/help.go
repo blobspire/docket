@@ -434,16 +434,17 @@ func (s *Server) watchHelperStart(h store.Helper, now time.Time) {
 			continue
 		}
 		switch {
-		case st.Status == "failed", // the laptop said why (placement skips it for this helper now)
-			st.Status == "expired", // withdrawn, before docket could say so here
+		case st.Status == "failed": // the laptop said why: placement skips it for this helper now
+			s.st.UndoRun(h.Run, true)
+		case st.Status == "expired", // withdrawn, before docket could say so here
 			st.Status == "pending" && !s.awakeMachines()[h.Machine] && s.st.ExpireStart(st.ID): // it went to sleep before taking it
-			s.st.UndoRun(h.Run)
+			s.st.UndoRun(h.Run, false)
 		case st.Status == "started" && took > 2*helpStartWithin, st.Status == "sent" && took > helpLaptopStart:
 			s.failHelper(h, quiet)
 		}
 		return
 	}
-	s.st.UndoRun(h.Run) // docket stopped before handing the start out
+	s.st.UndoRun(h.Run, false) // docket stopped before handing the start out
 }
 
 func (s *Server) watchHelperRun(h store.Helper, now time.Time) {
@@ -667,7 +668,7 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 		s.failHelper(h, "this item can't go to a new agent")
 		return false
 	}
-	skip := s.failedStarts(h.ID, h.ResetAt)
+	skip := s.failedStarts(h.ID, h.ResetAt-1) // one can be handed out in the same second it's asked
 	if h.Tries >= helpTries {
 		s.failHelper(h, firstNonEmptyStr(signInHint(skip), fmt.Sprintf("its session didn't work after %d tries", h.Tries)))
 		return false
@@ -711,7 +712,7 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 		}
 		s.log.Printf("helper %s: didn't start on %s: %v", h.ID, sp.m.Name, err)
 		skip[sp.m.Name] = err.Error()
-		if err := s.st.UndoRun(run.Run); err != nil {
+		if err := s.st.UndoRun(run.Run, false); err != nil {
 			return false
 		}
 		if h, ok, err = s.st.GetHelper(h.ID); err != nil || !ok {

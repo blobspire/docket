@@ -17,9 +17,16 @@
   const refresh = () => window.docketRefresh && window.docketRefresh();
   const recBtn = $("#ds-rec"), msg = $("#ds-msg"), timeEl = $("#ds-time"), bars = $$("#ds-lv i");
   const qBox = $("#ds-q"), toSel = $("#ds-to");
+  let opening = 0; // counts openings and closings of the sheet
   let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
   const drafts = new Map(); // typed questions not sent yet, by item
   const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
+  const newSendID = () => {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return "ask-" + [...b].map((x) => "0123456789abcdefghijkmnpqrstvwxyz"[x % 33]).join("");
+  };
+  let sendID = newSendID(); // a typed question's name until it's sent, so a send whose reply got lost asks once
   const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
   text.dataset.idea = text.placeholder;
@@ -199,6 +206,7 @@
   async function startRec(d, stream) {
     if (rec || starting) return;
     starting = true;
+    const mine = opening;
     err.textContent = "";
     // Made (and resumed) inside the tap: Safari only lets audio start from one.
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -212,7 +220,7 @@
       setMsg(e && e.name === "NotAllowedError" ? "The microphone is blocked for this site. Allow it in your browser's settings, or type instead." : "Couldn't open the microphone: " + (e && e.message || e), true);
       return;
     }
-    if (!isOpen()) { // closed while the microphone was being opened
+    if (!isOpen() || mine !== opening) { // closed (or opened for something else) while the microphone was being opened
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -239,7 +247,7 @@
       r.node = ctx.createScriptProcessor(4096, 1, 1);
       r.node.onaudioprocess = (e) => onFrames(new Float32Array(e.inputBuffer.getChannelData(0)));
     }
-    if (!isOpen()) { // closed while the recorder was being set up
+    if (!isOpen() || mine !== opening) { // the same, while the recorder was being set up
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -298,13 +306,13 @@
   // go to the router whatever the toggle says; closing (the sheet is going
   // away) skips the review, leaving a draft on the Ideas page.
   async function stopRec(send = false, closing = false) {
-    const t = text.value.trim(), p = proj.value;
+    const t = text.value.trim(), p = proj.value, to = q ? toSel.value : ""; // read now: closing the sheet clears them
     const d = (await stopTracks()) || paused;
     if (!d) return;
     paused = null;
     d.auto = send || !auto || auto.checked;
     d.project = d.ask ? "" : p;
-    if (d.ask && q && q.id === d.ask) d.to = toSel.value;
+    if (d.ask && to) d.to = to;
     d.text = t;
     d.done = true;
     await putDict(d);
@@ -343,6 +351,7 @@
   // With ask, it's for a question about an item instead of a new idea.
   function open(record = false, ask = null) {
     if (isOpen()) return;
+    opening++;
     q = ask;
     const title = $("#ds-title");
     title.textContent = q ? title.dataset.ask : title.dataset.idea;
@@ -381,6 +390,7 @@
     else if (review && !quiet) toast("Saved as a draft on the Ideas page.");
     review = null;
     q = null;
+    opening++;
     scrim.hidden = true;
     document.body.classList.remove("ds-open");
     text.value = "";
@@ -391,8 +401,18 @@
     const t = text.value.trim();
     if (rec || paused) return stopRec(true);
     if (review) {
+      if (sendBtn.disabled) return;
       const ask = q && q.id;
-      const res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
+      let res;
+      sendBtn.disabled = true;
+      try {
+        res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
+      } catch (_) {
+        err.textContent = "docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.";
+        return;
+      } finally {
+        sendBtn.disabled = false;
+      }
       if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
       review = null;
       if (ask) drafts.delete(ask);
@@ -407,8 +427,9 @@
     try {
       if (q) {
         const id = q.id;
-        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value }));
+        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: sendID }));
         if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
+        sendID = newSendID();
         drafts.delete(id);
         close(true);
         toast("Asked. The answer comes back to the item.");

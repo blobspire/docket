@@ -238,11 +238,12 @@ const (
 // this pass.
 //
 // Claude being signed out never fixes itself, so that's filed at once, and
-// docket retries every emailRetryEvery until something shows Claude is
-// signed in: sorting works, or a model ran. A failure that cost nothing
-// shows nothing, so it changes neither. Anything else (an outage, a usage
-// limit) is filed when it has failed twice in a row, and waits for the
-// schedule, since trying again can cost money.
+// it lasts until something shows Claude is signed in: sorting works, or a
+// model ran. No other failure shows that. Meanwhile docket retries every
+// emailRetryEvery while that's free: after a failure that cost nothing (and
+// not after a retry that ran a model and then found Claude signed out).
+// Anything else (an outage, a usage limit) is filed when it has failed
+// twice in a row, and waits for the schedule.
 func (s *Server) triageWatch(err error, failing, trigger string, ran bool) {
 	if err == nil {
 		s.st.Set("email:triage-failing", "")
@@ -253,19 +254,24 @@ func (s *Server) triageWatch(err error, failing, trigger string, ran bool) {
 	where := s.serverName()
 	title, body := "", ""
 	var login *loginError
-	stillOut := failing == failingLogin && !ran && isFree(err)
+	stillOut := failing == failingLogin && !ran
 	switch {
 	case errors.As(err, &login), stillOut:
+		retry := isFree(err) && !(ran && trigger == triggerRetry)
+		s.st.Set("email:triage-failing", failingLogin)
+		s.st.Set("email:retry_at", "")
+		when := "docket tries again at its next check"
+		if retry {
+			s.st.Set("email:retry_at", strconv.FormatInt(time.Now().Add(emailRetryEvery).Unix(), 10))
+			when = fmt.Sprintf("docket tries again every %d minutes", int(emailRetryEvery.Minutes()))
+		}
 		title = "Email isn't being sorted: sign in to Claude on " + where
-		body = fmt.Sprintf("Claude is signed out on %s, so docket can't sort new mail. To fix it, run `claude auth login` on %s. docket tries again every %d minutes, and this closes itself once sorting works.\n\n",
-			where, where, int(emailRetryEvery.Minutes()))
+		body = fmt.Sprintf("Claude is signed out on %s, so docket can't sort new mail. To fix it, run `claude auth login` on %s. %s (**Check now** tries at once), and this closes itself once sorting works.\n\n", where, where, when)
 		if login != nil {
 			body += "What Claude said: " + mdText(login.msg)
 		} else {
 			body += "The last try failed another way, so docket can't tell yet whether you've signed in: " + mdText(clipErr(err.Error()))
 		}
-		s.st.Set("email:triage-failing", failingLogin)
-		s.st.Set("email:retry_at", strconv.FormatInt(time.Now().Add(emailRetryEvery).Unix(), 10))
 	default:
 		if failing != "" {
 			title = "Email isn't being sorted"
@@ -279,6 +285,10 @@ func (s *Server) triageWatch(err error, failing, trigger string, ran bool) {
 	if title == "" || (trigger == triggerRetry && s.openKey("email-triage") == "") {
 		return
 	}
+	// Snoozed for something else, it comes back to say to sign in.
+	if id := s.openKey("email-triage"); id != "" && s.st.Get("email:triage-failing") == failingLogin && failing != failingLogin {
+		s.st.WakeItem(id)
+	}
 	s.watch(store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "issue", Source: ingest.SrcWatchdog, DedupeKey: "email-triage",
 		Project: s.cfg.SystemProject, Urgency: "normal", Machine: where, Title: title, Body: body})
 	if s.loginItemCovers() {
@@ -286,10 +296,15 @@ func (s *Server) triageWatch(err error, failing, trigger string, ran bool) {
 	}
 }
 
-// loginItemCovers reports that the email item is on the docket and says to
-// sign in to Claude, so a login alert would say the same thing twice.
+// loginItemCovers reports that the email item is on the docket (not
+// snoozed) and says to sign in to Claude, so a login alert would say the
+// same thing twice.
 func (s *Server) loginItemCovers() bool {
-	return s.st.Get("email:triage-failing") == failingLogin && s.openKey("email-triage") != ""
+	if s.st.Get("email:triage-failing") != failingLogin {
+		return false
+	}
+	it, ok, _ := s.st.GetItem(s.openKey("email-triage"))
+	return ok && it.Status == "open"
 }
 
 // closeAnswered closes a thread's reply item once you've replied from your

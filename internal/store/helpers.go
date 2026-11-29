@@ -250,10 +250,10 @@ func (s *Store) StartRun(id, machine, dir, place string) (h Helper, qs []Talk, o
 }
 
 // UndoRun takes back a run that certainly never started: its questions wait
-// again, as if it hadn't been tried.
-func (s *Store) UndoRun(name string) error {
+// again. counted keeps it as one of the helper's tries.
+func (s *Store) UndoRun(name string, counted bool) error {
 	err := s.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE helpers SET status='queued', run='', session_id='', error='', tries=MAX(tries-1,0), updated_at=? WHERE run=? AND status='starting'`, now(), name)
+		res, err := tx.Exec(`UPDATE helpers SET status='queued', run='', session_id='', error='', tries=MAX(tries-?,0), updated_at=? WHERE run=? AND status='starting'`, 1-boolInt(counted), now(), name)
 		if err != nil {
 			return err
 		}
