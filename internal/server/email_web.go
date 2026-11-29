@@ -64,6 +64,9 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 	e.Rows = s.rows(open, "docket", false, projects)
 	e.Waiting = s.rows(waiting, "docket", false, projects)
 	e.Pass, e.HasPass = s.st.LastPass()
+	if e.Pass.Trigger == triggerRetry && e.Pass.Triaged == 0 {
+		e.Pass, e.HasPass = s.st.LastCheck() // a retry that sorted nothing says nothing about your mail
+	}
 	e.Running = s.st.RunningPass()
 	now := s.cfg.Now()
 	lines, _ := s.st.DigestLines(now)
@@ -100,6 +103,13 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 type emailCheck struct {
 	Last, Next string
 	Running    bool
+	Stamp      string // checkStamp when it was drawn: the open sheet reloads when that changes
+}
+
+// checkStamp changes when a check (or a retry) starts or finishes.
+func (s *Server) checkStamp() string {
+	p, _ := s.st.LastPass()
+	return p.ID + map[bool]string{true: "+", false: ""}[s.st.RunningPass()]
 }
 
 // emailCheckFor is that line for an alert about reading or sorting mail
@@ -110,13 +120,15 @@ func (s *Server) emailCheckFor(it store.Item) *emailCheck {
 		return nil
 	}
 	now := s.cfg.Now()
-	c := &emailCheck{Running: s.st.RunningPass()}
-	if p, ok := s.st.LastPass(); ok {
-		c.Last = shortWhen(now, time.Unix(p.EndedAt, 0).In(s.cfg.loc))
-	}
+	c := &emailCheck{Running: s.st.RunningPass(), Stamp: s.checkStamp()}
+	p, ok := s.st.LastPass()
 	next := s.emailNextTry()
-	if it.DedupeKey != "email-triage" {
-		next = s.emailNextCheck() // a retry doesn't read mail
+	if it.DedupeKey != "email-triage" { // a retry doesn't read mail
+		p, ok = s.st.LastCheck()
+		next = notBefore(s.emailNextCheck(), now)
+	}
+	if ok {
+		c.Last = shortWhen(now, time.Unix(p.EndedAt, 0).In(s.cfg.loc))
 	}
 	if !next.IsZero() {
 		c.Next = shortWhen(now, next)

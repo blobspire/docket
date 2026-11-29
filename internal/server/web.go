@@ -295,7 +295,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /blob/{sha}", s.blob)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"v": s.st.Version()})
+		out := map[string]string{"v": s.st.Version(), "check": s.checkStamp()}
+		if id := r.URL.Query().Get("item"); id != "" {
+			out["talk"] = s.st.TalkStamp(id)
+		}
+		json.NewEncoder(w).Encode(out)
 	})
 	mux.HandleFunc("POST /api/collect", func(w http.ResponseWriter, r *http.Request) {
 		s.KickPull("")

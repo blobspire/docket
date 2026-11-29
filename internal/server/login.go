@@ -49,18 +49,17 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 		return
 	}
 	s.st.Set("login:checked_at", strconv.FormatInt(now.Unix(), 10))
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // Check now waits for this
 	defer cancel()
 	login, err := sessions.CheckLogin(ctx, s.chiefDefaults().Claude)
 	exp := login.Expires
 	switch {
+	case s.loginItemCovers():
+		return // whatever the date says, Claude is signed out, and that item says what to do
 	case err != nil || !login.In || !login.Known: // signed out: a check that fails reports that
 		return
 	case exp.IsZero() || exp.Sub(now) > loginWarnBefore:
 		s.resolveKey(loginKey, "Claude's login is good again")
-		return
-	case !exp.After(now) && s.openKey("email-triage") != "":
-		s.resolveKey(loginKey, "it expired; the email item says what to do")
 		return
 	}
 	exp = exp.In(s.cfg.loc)
@@ -69,7 +68,7 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 		what = "expired " + exp.Format("Mon Jan 2 at 15:04")
 	}
 	s.watch(store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "health", Source: ingest.SrcWatchdog, Machine: where, DedupeKey: loginKey,
-		Project: s.cfg.SystemProject, Urgency: "soon", Due: exp.Format("2006-01-02"),
+		Project: s.cfg.SystemProject, Urgency: "soon",
 		Title: fmt.Sprintf("Claude login on %s %s", where, what),
 		Body: fmt.Sprintf("After that, docket can't sort email, draft replies or route ideas, and sessions on %s can't start. To renew it, run `claude auth login` on %s. This closes itself within an hour of signing in.",
 			where, where)})

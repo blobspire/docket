@@ -239,13 +239,7 @@
     if (!targets.length) return toast("No agent can take a question about this");
     window.docketDictate.ask({ id: sh.dataset.id, title: $(".sh-t", sh)?.textContent || "", targets });
   };
-  // What you asked out loud shows up once it's transcribed: until then the
-  // open item reloads on any change, as it does while an answer is due.
-  let asked = null;
-  window.docketAsked = (id, now) => {
-    asked = { id, until: Date.now() + 5 * 60000 };
-    if (now && openId === id) reloadSheet();
-  };
+  window.docketAsked = (id) => { if (openId === id && liveSheet()) reloadSheet(); };
   // An answer counts as seen once it's been on screen for a moment.
   let talkObs = null;
   const seeTalk = (sh) => {
@@ -1029,29 +1023,32 @@
     } catch (_) {}
   }, 1000);
 
-  // A question to the agent, or an email alert: the open item reloads when
-  // its answer arrives, or when a check finishes.
-  // The baseline is the version the sheet was drawn at, so an answer that
-  // lands before the first check still counts; the sheet keeps its scroll.
+  // The open item reloads when its conversation changes (a question moves
+  // along, or an answer arrives), or, for an email alert, when a check starts
+  // or finishes. Nothing else reloads it, and neither does under something
+  // you're in the middle of on it. What it's compared with is what the sheet
+  // was drawn with, so a change before the first look still counts. The
+  // sheet keeps its scroll.
+  const inUse = (sh) => {
+    const s = getSelection(), a = document.activeElement;
+    return !nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen()) || (s && !s.isCollapsed && sh.contains(s.anchorNode)) ||
+      (a && sh.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) || $$("[data-reply] textarea", sh).some((f) => f.value.trim());
+  };
   setInterval(async () => {
-    const sh = solo ? document : sheetEl();
-    const el = sh && (solo ? $(".sheet", sh) : sh);
-    const mine = asked && el && asked.id === el.dataset.id && Date.now() < asked.until;
-    const w = el && ($("[data-asking], [data-live]", el) || mine) ? el : null;
-    if (!w || document.hidden || (window.docketDictate && window.docketDictate.isOpen())) return;
-    const f = $("[data-reply] textarea", sh);
-    if (f && f.value.trim()) return; // don't swap the sheet under a question being typed
+    const cur = () => (solo ? $(".sheet") : liveSheet());
+    const sh = cur();
+    if (!sh || document.hidden || inUse(sh)) return;
+    const id = sh.dataset.id, live = $("[data-live]", sh);
     try {
-      const { v } = await (await fetch("/api/version", { signal: timeout(8000) })).json();
-      if (!solo && openId !== sh.dataset.id) return; // another item opened meanwhile
-      if (w.dataset.v && v !== w.dataset.v) {
-        const box = solo ? document.scrollingElement : sheetScroller(sh);
-        const top = box ? box.scrollTop : 0;
-        if (solo) await reloadSheet();
-        else if (openId) { await openSheet(openId, "none"); refresh(true); }
-        const nb = solo ? document.scrollingElement : sheetScroller(sheetEl());
-        if (nb) nb.scrollTop = top;
-      }
+      const { talk, check } = await (await fetch(`/api/version?item=${encodeURIComponent(id)}`, { signal: timeout(8000) })).json();
+      if (cur() !== sh || inUse(sh)) return; // another item, or something started meanwhile
+      if (talk === sh.dataset.talk && (!live || check === live.dataset.live)) return;
+      const box = solo ? document.scrollingElement : sheetScroller(sh);
+      const top = box ? box.scrollTop : 0;
+      if (solo) await reloadSheet();
+      else { await openSheet(id, "none"); refresh(); }
+      const nb = solo ? document.scrollingElement : sheetScroller(sheetEl());
+      if (nb) nb.scrollTop = top;
     } catch (_) {}
   }, 5000);
 

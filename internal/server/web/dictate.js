@@ -312,7 +312,6 @@
       if (!closing) close(true);
       if (d.ask) drafts.delete(d.ask);
       toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
-      if (d.ask && d.auto) window.docketAsked?.(d.ask);
       upload(d, true).then(refresh, (e) => toast("Your recording couldn't be sent: " + e.message, { err: true }));
       return;
     }
@@ -399,7 +398,7 @@
       if (ask) drafts.delete(ask);
       close(true);
       toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
-      if (ask) window.docketAsked?.(ask, true);
+      if (ask) window.docketAsked?.(ask);
       return refresh();
     }
     if (!t) { err.textContent = canRecord ? "Say or type something first." : q ? "Type your question first." : "Type the idea first."; return; }
@@ -413,7 +412,7 @@
         drafts.delete(id);
         close(true);
         toast("Asked. The answer comes back to the item.");
-        window.docketAsked?.(id, true);
+        window.docketAsked?.(id);
         return refresh();
       }
       const res = await post("/dictation", form2({ id: newID(), source: "text", text: t, project: proj.value }));

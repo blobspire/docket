@@ -143,6 +143,34 @@ func (s *Store) talkDigest() string {
 	return s.Get("talk:version") + "-" + fmt.Sprintf("%x", h.Sum(nil)[:4])
 }
 
+// TalkStamp changes when an item's conversation does, or when anything
+// its sheet says about an unanswered question does.
+func (s *Store) TalkStamp(itemID string) string {
+	rows, err := s.DB.Query(`SELECT t.id, t.status, t.error, COALESCE(se.bridge_id,''), t.status IN ('waiting','sent'), COALESCE(d.status,''), COALESCE(d.method,''), COALESCE(d.error,''),
+			COALESCE(h.status,''), COALESCE(h.error,''), COALESCE(h.machine,''), COALESCE(se.state,''), COALESCE(se.waiting_for,'')
+		FROM talk t LEFT JOIN deliveries d ON d.id=t.delivery_id LEFT JOIN helpers h ON h.id=t.via LEFT JOIN sessions se ON se.id=h.session_id
+		WHERE t.item_id=? ORDER BY t.seq`, itemID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	sum, n := sha256.New(), 0
+	for rows.Next() {
+		var f [12]string
+		var open bool
+		rows.Scan(&f[0], &f[1], &f[2], &f[3], &open, &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], &f[10], &f[11])
+		if !open {
+			clear(f[4:]) // where its agent is now says nothing about a question that's settled
+		}
+		fmt.Fprintf(sum, "%q\n", f)
+		n++
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%x", sum.Sum(nil)[:6])
+}
+
 // AddTalk adds a message to its item's conversation.
 func (s *Store) AddTalk(t Talk) error {
 	if t.CreatedAt == 0 {
