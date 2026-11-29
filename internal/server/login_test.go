@@ -627,6 +627,11 @@ func TestARetryIsntShownAsAMailCheck(t *testing.T) {
 	if c := e.s.emailCheckFor(alert); c == nil || c.Last == checked || c.Next != shortWhen(e.s.cfg.Now(), e.s.emailRetryAt()) {
 		t.Fatalf("sorting was tried just now: %+v", c)
 	}
+	for _, it := range []store.Item{mailbox, alert} {
+		if p := sheetParts(t, getOK(t, e, "/item/"+it.ID)); !strings.Contains(p["check"], "data-live=") || !strings.Contains(p["check"], "data-email-check") {
+			t.Fatalf("%s has no status line that updates: %q", it.Title, p["check"])
+		}
+	}
 	body := getOK(t, e, "/")
 	if !strings.Contains(body, "Checked 2h ago") || !strings.Contains(body, "next at "+shortWhen(e.s.cfg.Now(), e.s.emailRetryAt())) {
 		t.Fatalf("the section should show the last check and the next try:\n%s", body[strings.Index(body, `id="email"`):])
