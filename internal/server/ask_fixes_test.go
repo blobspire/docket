@@ -53,7 +53,7 @@ func TestAskToAnEndedLaptopSessionWaitsInItsMailbox(t *testing.T) {
 	if again := syncLaptop(t, e); len(again.Deliveries) != 0 {
 		t.Fatalf("handed out twice: %+v", again)
 	}
-	if b := getOK(t, e, "/item/dk-lap00001"); !strings.Contains(b, "in the agent&#39;s mailbox on laptop; an ended session gets it when it&#39;s resumed") {
+	if b := getOK(t, e, "/item/dk-lap00001"); !strings.Contains(b, "in the agent&#39;s mailbox on laptop; its session ended, so it gets this when it&#39;s resumed") {
 		t.Fatalf("the sheet doesn't say where the question waits:\n%s", b)
 	}
 }

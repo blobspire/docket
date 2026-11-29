@@ -100,7 +100,8 @@ func (s *Server) askStage(t store.Talk, d store.Delivery, h store.Helper) string
 	case t.Status == store.AskFailed:
 		return "not answered: " + firstNonEmptyStr(t.Error, "something went wrong")
 	case t.Via == store.ViaOwn:
-		return askStatus(d)
+		sess, _, _ := s.st.GetSession(t.SessionID)
+		return askStatus(d, sess.State == "ended")
 	case t.Via == store.ViaEmail && t.Status == store.AskWaiting:
 		return "waiting for the email agent"
 	case t.Via == store.ViaEmail:
@@ -170,8 +171,9 @@ func (s *Server) newAnswers(states map[string]store.TalkState, shown map[string]
 	return out
 }
 
-// askStatus says where a question to the agent that filed its item is.
-func askStatus(d store.Delivery) string {
+// askStatus says where a question to the agent that filed its item is;
+// ended says its session has.
+func askStatus(d store.Delivery, ended bool) string {
 	switch d.Status {
 	case "confirmed":
 		return "the agent has it"
@@ -180,7 +182,9 @@ func askStatus(d store.Delivery) string {
 		case "resume":
 			return "sent to the agent, resuming its session"
 		case "mailbox":
-			return "in the agent's mailbox on " + d.Machine + "; an ended session gets it when it's resumed"
+			if ended {
+				return "in the agent's mailbox on " + d.Machine + "; its session ended, so it gets this when it's resumed"
+			}
 		}
 		return "sent to the agent"
 	case "dropped":
