@@ -89,6 +89,10 @@ func (s *Server) routeOne(ctx context.Context, d store.Dictation) {
 	if err != nil {
 		return
 	}
+	if d.AskItem != "" { // a question about an item: it goes to an agent as it is
+		s.askDictation(d)
+		return
+	}
 	out, err := s.route(ctx, d)
 	if err == nil && len(out.Ideas) == 0 {
 		err = errors.New("the router found no idea in it")
@@ -319,16 +323,29 @@ func (s *Server) localMachine() (Machine, bool) {
 //  5. nothing reachable and no repository to clone: wait for the laptop
 //  6. no folder anywhere (a new project): a scratch folder on the server
 func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, err error) {
-	avoid := map[string]string{} // machines a start for this idea failed on since the last fresh try, and why
-	if starts, _ := s.st.StartsForIdea(i.ID); len(starts) > 0 {
-		for _, st := range starts {
-			if st.Op == "start" && st.Status == "failed" && st.CreatedAt > i.ResetAt {
-				if _, seen := avoid[st.Machine]; !seen {
-					avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
-				}
+	return s.placeProject(ctx, i.Project, s.failedStarts(i.ID, i.ResetAt), "")
+}
+
+// failedStarts is the laptops a start for an idea (or a helper) failed on
+// since the last fresh try, and why.
+func (s *Server) failedStarts(id string, since int64) map[string]string {
+	avoid := map[string]string{}
+	starts, _ := s.st.StartsForIdea(id)
+	for _, st := range starts {
+		if st.Op == "start" && st.Status == "failed" && st.CreatedAt > since {
+			if _, seen := avoid[st.Machine]; !seen {
+				avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
 			}
 		}
 	}
+	return avoid
+}
+
+// placeProject picks where a session for a project runs, skipping the
+// machines in avoid. A folder of the project on prefer comes first, if
+// that machine is up. When it says to wait, sp.away is the laptop to wait
+// for, if there is one.
+func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, prefer string) (sp spot, wait bool, err error) {
 	awake := s.awakeMachines()
 	reachable := func(name string, laptopOK bool) (Machine, bool) {
 		m, ok := s.cfg.Machine(name)
@@ -340,11 +357,23 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 		return m, !laptopOK
 	}
-	homes, _ := s.st.ProjectHomes(i.Project)
+	homes, _ := s.st.ProjectHomes(project)
+	if prefer != "" {
+		for _, h := range homes {
+			if h.Machine != prefer || h.Clone {
+				continue
+			}
+			for _, laptop := range []bool{false, true} {
+				if m, ok := reachable(prefer, laptop); ok {
+					return spot{m: m, dir: h.Dir, kind: "home"}, false, nil
+				}
+			}
+		}
+	}
 	pushHome := ""
 	for _, laptop := range []bool{false, true} {
 		for _, l := range s.cfg.Leads {
-			if l.Project != i.Project || !l.On() {
+			if l.Project != project || !l.On() {
 				continue
 			}
 			if m, ok := reachable(l.Machine, laptop); ok {
@@ -367,6 +396,9 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 	}
 	local, hasLocal := s.localMachine()
+	if _, bad := avoid[local.Name]; bad {
+		hasLocal = false
+	}
 	remote := ""
 	for _, h := range homes {
 		if h.Remote != "" {
@@ -375,7 +407,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 	}
 	if remote != "" && hasLocal {
-		dir, err := s.ensureClone(ctx, local, i.Project, remote)
+		dir, err := s.ensureClone(ctx, local, project, remote)
 		if err != nil {
 			return sp, false, err
 		}
@@ -386,16 +418,22 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		if why, bad := avoid[strings.SplitN(pushHome, ":", 2)[0]]; pushHome != "" && bad {
 			return sp, false, fmt.Errorf("couldn't start on %s (%s), and there's no repository to clone; fix that, then Try again", strings.SplitN(pushHome, ":", 2)[0], why)
 		}
-		return sp, true, nil
+		return spot{away: pushHome}, true, nil
 	}
 	if !hasLocal {
 		return sp, false, errors.New("no folder for this project, and no local machine to make one on")
 	}
-	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(i.Project), store.Unsorted))
+	sp, err = s.scratch(local, project)
+	return sp, false, err
+}
+
+// scratch is a folder on the server for work with no code of its own.
+func (s *Server) scratch(local Machine, name string) (spot, error) {
+	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(name), store.Unsorted))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return sp, false, err
+		return spot{}, err
 	}
-	return spot{m: local, dir: dir, kind: "workspace"}, false, nil
+	return spot{m: local, dir: dir, kind: "workspace"}, nil
 }
 
 // ensureClone clones a project's repository into [ideas] clone_dir on the

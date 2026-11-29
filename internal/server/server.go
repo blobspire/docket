@@ -25,6 +25,9 @@ type Server struct {
 	transcribeKick chan struct{}
 	ideasKick      chan struct{}
 	emailKick      chan struct{}
+	helpKick       chan struct{}
+	emailAskKick   chan struct{}
+	askMu          sync.Mutex // one question stored at a time, so a repeat is noticed
 	emailOutKick   chan struct{}
 	drafting       sync.WaitGroup // drafting sessions running
 	pullKick       map[string]chan struct{}
@@ -48,7 +51,7 @@ func Open(cfg *Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, st: st, log: log.New(os.Stderr, "docket: ", log.LstdFlags),
-		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
+		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), helpKick: make(chan struct{}, 1), emailAskKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
 		pullKick: map[string]chan struct{}{}, hold: undoHold}
 	for _, m := range cfg.Machines {
 		s.pullKick[m.Name] = make(chan struct{}, 1)
@@ -138,11 +141,12 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 	}
 	loop("ingest", 2*time.Second, s.processKick, func(context.Context) {
-		if n, err := ingest.ProcessWith(s.st, 200, ingest.Options{LeadProject: s.leadProject, SystemProject: s.cfg.SystemProject}); err != nil {
+		if n, err := ingest.ProcessWith(s.st, 200, ingest.Options{LeadProject: s.leadProject, SystemProject: s.cfg.SystemProject, HelperClosed: s.helperClosed}); err != nil {
 			s.log.Printf("ingest: %v", err)
 		} else if n > 0 {
 			s.kickDeliver()
 			s.kickIdeas() // a proposal, a session reporting in, a start's result
+			kick(s.helpKick)
 		}
 	})
 	loop("deliver", 5*time.Second, s.deliverKick, s.deliverAll)
@@ -150,6 +154,9 @@ func (s *Server) Run(ctx context.Context) error {
 	loop("leads", 30*time.Second, nil, s.leadTick)
 	loop("transcribe", 20*time.Second, s.transcribeKick, s.transcribeTick)
 	loop("ideas", 30*time.Second, s.ideasKick, s.ideasTick)
+	loop("helpers", 15*time.Second, s.helpKick, s.helpTick)
+	s.requeueEmailAsks() // questions the email agent was on when docket stopped
+	loop("email-ask", 30*time.Second, s.emailAskKick, s.emailAskTick)
 	s.st.RequeueStale(time.Now().Unix()) // drafts that were running when docket stopped
 	s.st.EndStalePasses()                // and a check it was in the middle of
 	loop("email", 30*time.Second, s.emailKick, s.emailTick)

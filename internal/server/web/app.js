@@ -115,6 +115,7 @@
       } catch (_) {}
     }
     fadeOptions($(".dk-a", sh), true);
+    seeTalk(sh);
     // A long attachment folds, with a button to see all of it.
     $$(".doc-b.clamp", sh).forEach((d) => {
       const long = d.scrollHeight > d.clientHeight + 4;
@@ -173,6 +174,9 @@
     setupSheet(sh);
     const body = $(".sh-b", sh);
     body.scrollTop = 0;
+    // Opened for an answer: start at the conversation.
+    const news = how !== "none" && $("[data-unseen]", sh);
+    if (news) body.scrollTop = news.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
     // Focus the scrolling body: the arrows, Space and Page Down read it, and
     // Enter means nothing there.
     body.tabIndex = -1;
@@ -226,17 +230,54 @@
     $("textarea", f).blur();
     refocus();
   };
+  // Ask an agent: the capture sheet (dictate.js), about the open item.
+  const askAgent = () => {
+    const sh = solo ? sheetEl() : liveSheet();
+    if (!sh || !window.docketDictate) return;
+    let targets = [];
+    try { targets = JSON.parse(sh.dataset.targets || "[]"); } catch (_) {}
+    if (!targets.length) return toast("No agent can take a question about this");
+    window.docketDictate.ask({ id: sh.dataset.id, title: $(".sh-t", sh)?.textContent || "", targets });
+  };
+  // What you asked out loud shows up once it's transcribed: until then the
+  // open item reloads on any change, as it does while an answer is due.
+  let asked = null;
+  window.docketAsked = (id, now) => {
+    asked = { id, until: Date.now() + 5 * 60000 };
+    if (now && openId === id) reloadSheet();
+  };
+  // An answer counts as seen once it's been on screen for a moment.
+  let talkObs = null;
+  const seeTalk = (sh) => {
+    if (talkObs) { talkObs.disconnect(); talkObs = null; }
+    const t = sh && $("[data-unseen]", sh), last = t && $$(".tk", t).pop();
+    if (!last || !("IntersectionObserver" in window)) return;
+    const id = sh.dataset.id;
+    talkObs = new IntersectionObserver((es, o) => {
+      if (!es.some((x) => x.isIntersecting)) return;
+      setTimeout(async () => {
+        if (!t.isConnected || document.hidden || o !== talkObs) return;
+        o.disconnect();
+        try {
+          const res = await fetch(`/item/${encodeURIComponent(id)}/seen`, { method: "POST", body: new URLSearchParams({ upto: t.dataset.unseen }), headers: { "X-Requested-With": "fetch" }, signal: timeout(8000) });
+          if (res.ok) { t.removeAttribute("data-unseen"); refresh(); }
+        } catch (_) {}
+      }, 1000);
+    });
+    talkObs.observe(last);
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) seeTalk(sheetEl()); });
   const grow = (t) => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; };
 
   // ---- actions --------------------------------------------------------------------------------
   const verb = { approve: "approve it", decline: "decline it", choose: "send that", answer: "send that", handoff: "hand it to the agent", done: "mark it done",
     dismiss: "dismiss it", noise: "close it", snooze: "snooze it", stash: "stash it", unstash: "take it off the Stash",
-    reopen: "put it back", reclassify: "move it", undo: "undo that", ask: "send the question" };
+    reopen: "put it back", reclassify: "move it", undo: "undo that", "ask-retry": "try that again" };
   const clip = (s) => (s.length > 28 ? s.slice(0, 27) + "…" : s);
   const said = (action, extra, id) => {
     switch (action) {
       case "answer": return `Sent “${clip(extra.text)}” to the agent`;
-      case "ask": return "Asked the agent. Its answer is added to the item";
+      case "ask-retry": return "Trying again. The answer comes back to the item";
       case "choose": { const b = $(`.sheet [data-option="${extra.option}"] span`); return b ? `Sent “${clip(b.textContent)}” to the agent` : "Sent to the agent"; }
       case "approve": return "Approved";
       case "handoff": return extra.text ? "Handed to the agent, with your note" : "Handed to the agent";
@@ -258,7 +299,7 @@
     return "Done";
   };
   // What leaves the list it's on (and slides out).
-  const leaves = (action) => !["reclassify", "undo", "ask"].includes(action);
+  const leaves = (action) => !["reclassify", "undo", "ask-retry"].includes(action);
   const answers = ["approve", "decline", "choose", "answer", "handoff"];
   // The actions whose message to the agent the server holds back for a moment
   // (undoHold in deliver.go): an answer, a "marked done" (a done, or a stash
@@ -318,7 +359,7 @@
       // From an item's own page: back to the list it came from (fresh), or
       // stay for an undo, a move or a reopen, which keep it here.
       carry(msg, undo ? `${undo} ${decision}` : null, ms);
-      if (["undo", "reclassify", "reopen", "stash", "unstash", "ask"].includes(action)) { location.reload(); return true; }
+      if (["undo", "reclassify", "reopen", "stash", "unstash", "ask-retry"].includes(action)) { location.reload(); return true; }
       let to = "/";
       try { const r = new URL(document.referrer); if (r.origin === location.origin && !r.pathname.startsWith("/item/")) to = r.pathname + r.search; } catch (_) {}
       location.href = to;
@@ -490,6 +531,8 @@
     if ((el = t.closest("[data-back]")) && !solo) { e.preventDefault(); return closeSheet(); }
     if ((el = t.closest("[data-nav]"))) return nav(+el.dataset.nav);
     if ((el = t.closest("[data-reply-open]"))) return openReply();
+    if (t.closest("[data-ask-agent]")) return askAgent();
+    if ((el = t.closest("[data-ask-retry]"))) { const sh = sheetEl(); return sh && act(sh.dataset.id, "ask-retry", { to: el.dataset.askRetry }); }
     if (t.closest(".sheet.busy")) return;
     if ((el = t.closest("[data-reply-x]"))) return closeReply();
     if ((el = t.closest(".doc-more"))) {
@@ -677,7 +720,8 @@
       const dock = $(".dock", sh);
       const press = (sel) => { const b = $(sel, dock); if (b && !b.disabled) { b.click(); return true; } return false; };
       if (/^[1-9]$/.test(k)) { if (press(`.dk-a [data-key="${k}"]`)) e.preventDefault(); return; }
-      if (k === "r" || k === "a") { e.preventDefault(); return openReply(); }
+      if (k === "r") { e.preventDefault(); return openReply(); }
+      if (k === "a") { e.preventDefault(); return askAgent(); }
       if (k === "o" && sh.dataset.session) return window.open(sh.dataset.session, "_blank", "noopener");
       if (k === "w") { if (press("[data-noise]")) e.preventDefault(); return; }
       if (k === "s" || k === "S") {
@@ -991,8 +1035,10 @@
   // lands before the first check still counts; the sheet keeps its scroll.
   setInterval(async () => {
     const sh = solo ? document : sheetEl();
-    const w = sh && $("[data-asking], [data-live]", sh);
-    if (!w || document.hidden) return;
+    const el = sh && (solo ? $(".sheet", sh) : sh);
+    const mine = asked && el && asked.id === el.dataset.id && Date.now() < asked.until;
+    const w = el && ($("[data-asking], [data-live]", el) || mine) ? el : null;
+    if (!w || document.hidden || (window.docketDictate && window.docketDictate.isOpen())) return;
     const f = $("[data-reply] textarea", sh);
     if (f && f.value.trim()) return; // don't swap the sheet under a question being typed
     try {

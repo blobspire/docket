@@ -38,7 +38,12 @@ func TestAskToAnEndedLaptopSessionWaitsInItsMailbox(t *testing.T) {
 	st := e.s.st
 	st.PatchSession("s-lap0001", store.SessionPatch{Machine: store.Str("laptop"), State: store.Str("ended"), HasPlugin: store.Bool(true), Cwd: store.Str("/Users/x/vlm")})
 	st.UpsertItem(store.Item{ID: "dk-lap00001", Kind: "review", Title: "Laptop result", Status: "done", Source: "cli", SessionID: "s-lap0001", Machine: "laptop", Project: "vlm"})
-	if err := e.s.Decide("dk-lap00001", Action{Kind: "ask", Text: "Which run?"}); err != nil {
+	// Left to itself, it goes to a new agent; you can still pick this one.
+	it, _, _ := st.GetItem("dk-lap00001")
+	if ts := e.s.askTargets(it); len(ts) != 2 || ts[0].Via != askNew || ts[1].Via != store.ViaOwn || !strings.Contains(ts[1].Detail, "only gets this if you resume it") {
+		t.Fatalf("targets: %+v", ts)
+	}
+	if err := e.s.Decide("dk-lap00001", Action{Kind: "ask", Text: "Which run?", To: store.ViaOwn}); err != nil {
 		t.Fatal(err)
 	}
 	r := syncLaptop(t, e)
@@ -68,19 +73,17 @@ func TestAnswerLabelsOnlyReceivedQuestions(t *testing.T) {
 	}
 	add("Unrelated: pushed the logs.") // the question hasn't reached it yet
 	it, _, _ := st.GetItem("dk-lab00001")
-	if strings.Contains(it.Body, "You asked") {
-		t.Fatalf("an undelivered question was answered: %q", it.Body)
+	if q, _ := st.TalkOn("dk-lab00001"); len(q) != 1 || q[0].Status != store.AskSent || it.Body != "Unrelated: pushed the logs." {
+		t.Fatalf("an undelivered question was answered: %+v %q", q, it.Body)
 	}
 	ds, _ := st.ItemDeliveries("dk-lab00001")
 	st.DB.Exec(`UPDATE deliveries SET status='confirmed' WHERE id=?`, ds[0].ID)
 	// It answers with a done and a note.
 	e.send(t, record.Record{Event: "cli.done", SessionID: "s-x0000001", Done: &record.Done{ItemID: "dk-lab00001", Note: "Seed 1004."}}, ingest.Options{})
 	it, _, _ = st.GetItem("dk-lab00001")
-	if !strings.HasSuffix(it.Body, "**You asked:** Which seed?\n\nSeed 1004.") || it.Status != "done" {
-		t.Fatalf("after done --why: %s %q", it.Status, it.Body)
-	}
-	if left, _ := st.UnansweredAsks("dk-lab00001"); len(left) != 0 {
-		t.Fatalf("still unanswered: %+v", left)
+	q, _ := st.TalkOn("dk-lab00001")
+	if len(q) != 2 || q[0].Status != store.AskAnswered || q[1].Who != "agent" || q[1].Text != "Seed 1004." || it.Status != "done" {
+		t.Fatalf("after done --why: %s %+v", it.Status, q)
 	}
 }
 
@@ -155,8 +158,8 @@ func TestOverlappingSyncsHandOutOnce(t *testing.T) {
 	st.PatchSession("s-lap0005", store.SessionPatch{Machine: store.Str("laptop"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/Users/x/vlm")})
 	st.UpsertItem(store.Item{ID: "dk-lap00004", Kind: "review", Title: "Ended", Status: "done", Source: "cli", SessionID: "s-lap0004", Machine: "laptop", Project: "vlm"})
 	st.UpsertItem(store.Item{ID: "dk-lap00005", Kind: "review", Title: "Running", Status: "done", Source: "cli", SessionID: "s-lap0005", Machine: "laptop", Project: "vlm"})
-	e.s.Decide("dk-lap00004", Action{Kind: "ask", Text: "Q1"})
-	e.s.Decide("dk-lap00005", Action{Kind: "ask", Text: "Q2"})
+	e.s.Decide("dk-lap00004", Action{Kind: "ask", Text: "Q1", To: store.ViaOwn})
+	e.s.Decide("dk-lap00005", Action{Kind: "ask", Text: "Q2", To: store.ViaOwn})
 	replies := make(chan SyncReply, 8)
 	done := make(chan struct{})
 	for i := 0; i < 8; i++ {

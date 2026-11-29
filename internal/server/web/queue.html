@@ -32,6 +32,13 @@
   </form>
   {{end}}
 
+  {{if $q.Answers}}
+  <section class="sec" aria-label="New answers">
+    <h2><span>New answers</span> <span class="cnt">{{len $q.Answers}}</span></h2>
+    <ol class="dl">{{range $q.Answers}}<li class="dg"><a class="dg-l" href="/item/{{.ID}}" data-open="{{.ID}}"><span class="dg-a pg-a">{{projectName .Item}}</span><span class="dg-t">{{.Title}}</span><span class="dg-m">{{if .Failed}}Your question wasn't answered{{else}}An agent answered you{{end}} · {{ago .At}}</span></a></li>{{end}}</ol>
+  </section>
+  {{end}}
+
   {{if $q.Now}}
   <section class="band" aria-label="Act now">
     <h2>{{template "i" "alert"}}Act now <span class="cnt">{{len $q.Now}}</span></h2>

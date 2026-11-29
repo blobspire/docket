@@ -16,7 +16,13 @@
   const toast = (m, o) => (window.docketToast ? window.docketToast(m, o) : console.log(m));
   const refresh = () => window.docketRefresh && window.docketRefresh();
   const recBtn = $("#ds-rec"), msg = $("#ds-msg"), timeEl = $("#ds-time"), bars = $$("#ds-lv i");
+  const qBox = $("#ds-q"), toSel = $("#ds-to");
+  let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
+  const drafts = new Map(); // typed questions not sent yet, by item
+  const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
+  const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
+  text.dataset.idea = text.placeholder;
   const canRecord = form.dataset.mic === "1" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && !!(window.AudioContext || window.webkitAudioContext);
   if (recBtn && !canRecord) { recBtn.disabled = true; }
 
@@ -72,7 +78,7 @@
   const created = new Set();
   const ensureCreated = async (d) => {
     if (created.has(d.id)) return;
-    const res = await post("/dictation", form2({ id: d.id, source: "voice", auto_send: d.auto ? "1" : "0", project: d.project || "" }));
+    const res = await post("/dictation", form2({ id: d.id, source: "voice", auto_send: d.auto ? "1" : "0", project: d.project || "", ask: d.ask || "", to: d.to || "" }));
     if (!res.ok && res.status !== 409) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
     if (res.status === 409) throw Object.assign(new Error((await res.json().catch(() => ({}))).error || "refused"), { fatal: true });
     created.add(d.id);
@@ -130,7 +136,7 @@
           if ((await chunksOf(d.id)).length) { await sleep(200); continue; }
           if (!finish) return;
           const cur = (await allDicts()).find((x) => x.id === d.id) || d;
-          const res = await post(`/dictation/${d.id}/finish`, form2({ auto_send: cur.auto ? "1" : "0", project: cur.project || "", text: cur.text || "" }), 60000);
+          const res = await post(`/dictation/${d.id}/finish`, form2({ auto_send: cur.auto ? "1" : "0", project: cur.project || "", text: cur.text || "", to: cur.to || "" }), 60000);
           if (res.status === 410) { await carryOn(d); continue; } // typed words it didn't have: send them as a new one
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
           await dropDict(d.id);
@@ -297,13 +303,16 @@
     if (!d) return;
     paused = null;
     d.auto = send || !auto || auto.checked;
-    d.project = p;
+    d.project = d.ask ? "" : p;
+    if (d.ask && q && q.id === d.ask) d.to = toSel.value;
     d.text = t;
     d.done = true;
     await putDict(d);
     if (d.auto || closing) {
       if (!closing) close(true);
-      toast(d.auto ? "Got it: transcribing, then an agent picks it up." : "Saved: it's on the Ideas page to check and send.");
+      if (d.ask) drafts.delete(d.ask);
+      toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
+      if (d.ask && d.auto) window.docketAsked?.(d.ask);
       upload(d, true).then(refresh, (e) => toast("Your recording couldn't be sent: " + e.message, { err: true }));
       return;
     }
@@ -332,8 +341,24 @@
 
   // ---- the sheet -----------------------------------------------------------------------------------
   const isOpen = () => !scrim.hidden;
-  function open(record = false) {
+  // With ask, it's for a question about an item instead of a new idea.
+  function open(record = false, ask = null) {
     if (isOpen()) return;
+    q = ask;
+    const title = $("#ds-title");
+    title.textContent = q ? title.dataset.ask : title.dataset.idea;
+    qBox.hidden = !q;
+    proj.hidden = !!q;
+    $("#ds-ideas").hidden = !!q;
+    $("#ds-safe").hidden = !q;
+    text.placeholder = q ? "What do you want to know, or have done?" : text.dataset.idea;
+    if (q) {
+      $("#ds-it").textContent = q.title;
+      toSel.replaceChildren(...q.targets.map((t) => new Option(t.label, t.via)));
+      toSel.disabled = q.targets.length < 2;
+      showTo();
+      text.value = drafts.get(q.id) || "";
+    }
     err.textContent = "";
     scrim.hidden = false;
     document.body.classList.add("ds-open");
@@ -342,8 +367,9 @@
     const p = new URLSearchParams(location.search).get("p");
     proj.value = p && [...proj.options].some((o) => o.value === p) ? p : proj.value;
     showTime(0); level(0);
-    setMsg(canRecord ? "Tap to talk. Say which project and what you want; ramble freely." : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
-    if (record && canRecord) startRec({ id: newID(), seq: 0, ms: 0, auto: true, project: proj.value, created: Date.now() });
+    setMsg(canRecord ? hint() : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
+    if (record && canRecord) startRec(newDict(true));
+    else if (q && matchMedia("(pointer: fine)").matches) text.focus();
     else if (canRecord && recBtn) recBtn.focus();
     else text.focus();
   }
@@ -351,9 +377,11 @@
   // toggle (never thrown away); a draft under review stays on the Ideas page.
   function close(quiet = false) {
     if (!isOpen()) return;
+    if (q && !quiet && !rec && !paused && !review) drafts.set(q.id, text.value);
     if (rec || paused || starting) stopRec(false, true);
     else if (review && !quiet) toast("Saved as a draft on the Ideas page.");
     review = null;
+    q = null;
     scrim.hidden = true;
     document.body.classList.remove("ds-open");
     text.value = "";
@@ -364,16 +392,30 @@
     const t = text.value.trim();
     if (rec || paused) return stopRec(true);
     if (review) {
-      const res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: proj.value }));
+      const ask = q && q.id;
+      const res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
       if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
       review = null;
+      if (ask) drafts.delete(ask);
       close(true);
-      toast("Sent: an agent is on it.");
+      toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
+      if (ask) window.docketAsked?.(ask, true);
       return refresh();
     }
-    if (!t) { err.textContent = canRecord ? "Say or type something first." : "Type the idea first."; return; }
+    if (!t) { err.textContent = canRecord ? "Say or type something first." : q ? "Type your question first." : "Type the idea first."; return; }
+    if (sendBtn.disabled) return;
     sendBtn.disabled = true;
     try {
+      if (q) {
+        const id = q.id;
+        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value }));
+        if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
+        drafts.delete(id);
+        close(true);
+        toast("Asked. The answer comes back to the item.");
+        window.docketAsked?.(id, true);
+        return refresh();
+      }
       const res = await post("/dictation", form2({ id: newID(), source: "text", text: t, project: proj.value }));
       if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
       close(true);
@@ -386,13 +428,15 @@
     }
   }
 
+  const showTo = () => { $("#ds-d").textContent = (q && q.targets.find((t) => t.via === toSel.value) || {}).detail || ""; };
+  toSel.addEventListener("change", showTo);
   form.addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
   auto?.addEventListener("change", () => ls.set("docket.autosend", auto.checked ? "1" : "0"));
   recBtn?.addEventListener("click", () => {
     if (rec) return stopRec(false);
     if (paused) return startRec(paused);
     if (review) return;
-    startRec({ id: newID(), seq: 0, ms: 0, auto: !auto || auto.checked, project: proj.value, created: Date.now() });
+    startRec(newDict(!auto || auto.checked));
   });
   let downOn = null;
   scrim.addEventListener("pointerdown", (e) => { downOn = e.target; });
@@ -449,5 +493,5 @@
     }
   })();
 
-  window.docketDictate = { open, close, isOpen, start: (stream) => { open(false); return startRec({ id: newID(), seq: 0, ms: 0, auto: !auto || auto.checked, project: proj.value, created: Date.now() }, stream); }, stop: () => stopRec(false) };
+  window.docketDictate = { open, ask: (item) => open(false, item), close, isOpen, start: (stream) => { open(false); return startRec(newDict(!auto || auto.checked), stream); }, stop: () => stopRec(false) };
 })();

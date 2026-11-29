@@ -52,6 +52,9 @@ type Options struct {
 	LeadProject func(lead string) string
 	// SystemProject is where docket's own health items go (logins, machines).
 	SystemProject string
+	// HelperClosed hears that an agent docket started to answer a question
+	// closed an item (the agent that filed it doesn't know).
+	HelperClosed func(it store.Item, note string)
 }
 
 func (o Options) system() string {
@@ -156,14 +159,20 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			patch.Tmux = store.Str(pane)
 		}
 		idea := r.Env["DOCKET_IDEA"]
-		if idea != "" {
-			patch.Idea = store.Str(idea)
+		help := r.Env["DOCKET_HELP"]
+		if by := firstNonEmpty(idea, help); by != "" {
+			patch.Idea = store.Str(by)
 		}
 		if err := s.PatchSession(sid, patch); err != nil {
 			return err
 		}
 		if idea != "" {
 			if _, err := s.IdeaSessionSeen(idea, sid, r.Machine, r.Env["DOCKET_RUN"]); err != nil {
+				return err
+			}
+		}
+		if help != "" {
+			if err := s.HelperSessionSeen(help, sid, r.Machine, r.Env["DOCKET_RUN"]); err != nil {
 				return err
 			}
 		}
@@ -188,7 +197,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			return nil
 		}
 		if a.Text != "" {
-			if err := addAnswer(s, it.ID, clip(a.Text, 20000)); err != nil {
+			text := clip(a.Text, 20000)
+			answered, _, err := answer(s, it, e.ID, sid, r, text)
+			if err == nil && !answered {
+				err = s.AppendToItem(it.ID, text)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -249,10 +263,18 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
-		if ok && d.Note != "" && hasReceivedAsk(s, it.ID) {
-			if err := addAnswer(s, it.ID, clip(d.Note, 20000)); err != nil {
+		byHelper := ""
+		if ok {
+			var err error
+			if _, byHelper, err = answer(s, it, e.ID, sid, r, clip(d.Note, 20000)); err != nil {
 				return err
 			}
+		}
+		// docket closes its own alerts, once what they're about is fixed, and
+		// only the human decides on a rule or an email. An agent asked about
+		// one can say it's done, but not close it.
+		if byHelper != "" && (it.Source == SrcWatchdog || it.Source == SrcFailure || it.Kind == "rule" || it.Kind == "email") {
+			return nil
 		}
 		// Only an item that still needs someone (or one whose answer the
 		// agent has, waiting for it to close the loop): an agent's "done"
@@ -260,7 +282,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok || !(active(it.Status) || it.Status == "delivered") {
 			return nil
 		}
-		return s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), "")
+		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
+			return err
+		}
+		if byHelper != "" && o.HelperClosed != nil {
+			o.HelperClosed(it, d.Note)
+		}
+		return nil
 
 	case "SessionStart":
 		return s.PatchSession(sid, store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)})
@@ -648,37 +676,60 @@ func parseTS(ts string) int64 {
 	return time.Now().Unix()
 }
 
-// addAnswer adds an agent's text to an item. Text added while a question the
-// human asked (and the agent received) waits is its answer: it goes under
-// the question, so the item reads as a conversation. A question that never
-// reached the agent isn't answered by text it hadn't seen.
-func addAnswer(s *store.Store, id, text string) error {
-	asks, _ := s.UnansweredAsks(id)
-	var ids []string
-	var q strings.Builder
-	for _, d := range asks {
-		if d.Status != "confirmed" {
+// answer puts what an agent wrote about an item into the item's
+// conversation, under the questions it answers, when that's where it goes:
+//   - an agent docket started to answer questions about this item (a helper)
+//     always writes there;
+//   - any other agent does when it was asked something and hasn't answered
+//     yet. Only a question it's known to have received counts: text sent
+//     before that isn't the answer.
+//
+// It reports whether it did, and the helper that wrote it, if one did.
+// Otherwise what the agent wrote is news about the item, for its text.
+func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text string) (bool, string, error) {
+	helper := helperOf(s, it.ID, sid, r.Env["DOCKET_HELP"])
+	if text == "" {
+		return false, helper, nil
+	}
+	talk, err := s.TalkOn(it.ID)
+	if err != nil {
+		return false, helper, err
+	}
+	ds, err := s.ItemDeliveries(it.ID)
+	if err != nil {
+		return false, helper, err
+	}
+	received := map[string]bool{}
+	for _, d := range ds {
+		received[d.ID] = d.Status == "confirmed"
+	}
+	via := firstNonEmpty(helper, store.ViaOwn)
+	var qs []store.Talk
+	for _, q := range talk {
+		if q.Who != "you" || q.Via != via || (q.Status != store.AskSent && q.Status != store.AskFailed) {
 			continue
 		}
-		ids = append(ids, d.ID)
-		q.WriteString("**You asked:** " + clip(oneLine(d.Question, 1000), 1000) + "\n\n")
-	}
-	if err := s.AppendToItem(id, q.String()+text); err != nil {
-		return err
-	}
-	return s.AnswerAsks(ids)
-}
-
-// hasReceivedAsk reports a question about the item the agent received and
-// hasn't answered.
-func hasReceivedAsk(s *store.Store, id string) bool {
-	asks, _ := s.UnansweredAsks(id)
-	for _, d := range asks {
-		if d.Status == "confirmed" {
-			return true
+		// A helper's first questions are in the message it started with.
+		if received[q.DeliveryID] || (helper != "" && q.DeliveryID == "" && q.SentAt > 0) {
+			qs = append(qs, q)
 		}
 	}
-	return false
+	if helper == "" && len(qs) == 0 {
+		return false, "", nil
+	}
+	return true, helper, s.Answer(store.Talk{ID: id, ItemID: it.ID, Via: via, Text: text, SessionID: sid, Machine: r.Machine}, qs)
+}
+
+// helperOf is the helper on this item that a session is, or "": by the id
+// docket started it with, or (resumed by hand, without it) by its session.
+func helperOf(s *store.Store, itemID, sid, id string) string {
+	hs, _ := s.HelpersOn(itemID)
+	for _, h := range hs {
+		if h.ID == id || (sid != "" && h.SessionID == sid) {
+			return h.ID
+		}
+	}
+	return ""
 }
 
 // recordLine is where an item's full version lives, kept as the agent wrote

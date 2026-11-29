@@ -771,6 +771,25 @@ func (s *Store) LastPass() (EmailPass, bool) {
 	return p, err == nil
 }
 
+// RecentPasses lists the latest finished passes, newest first.
+func (s *Store) RecentPasses(n int) ([]EmailPass, error) {
+	rows, err := s.DB.Query(`SELECT id, trigger, started_at, ended_at, read, triaged, reply, digest, skip, answered, cost, error FROM email_passes
+		WHERE ended_at>0 ORDER BY started_at DESC, id DESC LIMIT ?`, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EmailPass
+	for rows.Next() {
+		var p EmailPass
+		if err := rows.Scan(&p.ID, &p.Trigger, &p.StartedAt, &p.EndedAt, &p.Read, &p.Triaged, &p.Reply, &p.Digest, &p.Skip, &p.Answered, &p.Cost, &p.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // EndStalePasses closes passes left unfinished when the server stopped.
 func (s *Store) EndStalePasses() {
 	s.DB.Exec(`UPDATE email_passes SET ended_at=started_at, error=CASE WHEN error='' THEN 'docket stopped during this check' ELSE error END WHERE ended_at=0`)

@@ -100,13 +100,6 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"reply": func(id, placeholder string, hide bool) replyForm {
 		return replyForm{ID: id, Placeholder: placeholder, Hide: hide}
 	},
-	// askForm is the dock's question box for an item the human dealt with.
-	"askForm": func(id string) replyForm {
-		return replyForm{ID: id, Placeholder: "Ask the agent about this", Action: "ask"}
-	},
-	"asks":      asks,
-	"asking":    asking,
-	"askStatus": askStatus,
 	"replyHint": func(kind string) string {
 		switch kind {
 		case "review", "fyi":
@@ -270,6 +263,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.pageQueue)
 	mux.HandleFunc("GET /item/{id}", s.pageItem)
 	mux.HandleFunc("POST /item/{id}/act", s.act)
+	mux.HandleFunc("POST /item/{id}/seen", s.talkSeen)
 	mux.HandleFunc("POST /project/{name}", s.editProject)
 	mux.HandleFunc("GET /timeline", s.pageTimeline)
 	mux.HandleFunc("GET /stash", s.pageStash)
@@ -421,8 +415,7 @@ const (
 // replyForm is the dock's answer box.
 type replyForm struct {
 	ID, Placeholder string
-	Hide            bool   // folded until Reply (or r) opens it: the options come first
-	Action          string // what it posts: answer (the default), or ask
+	Hide            bool // folded until Reply (or r) opens it: the options come first
 }
 
 type leadRow struct {
@@ -523,6 +516,7 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 		one.Projects = nil // an email reply stays in Email
 	}
 	one.Check = s.emailCheckFor(it)
+	one.Talk = s.talkFor(it, ds)
 	one.LastAction = s.st.LastDecision(it.ID)
 	var atts []attachment
 	images := 0
@@ -790,7 +784,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	a := Action{Kind: r.FormValue("action"), Text: r.FormValue("text"), Project: r.FormValue("project"), Urgency: r.FormValue("urgency")}
+	a := Action{Kind: r.FormValue("action"), Text: r.FormValue("text"), To: r.FormValue("to"), Project: r.FormValue("project"), Urgency: r.FormValue("urgency")}
 	a.Decision, _ = strconv.ParseInt(r.FormValue("decision"), 10, 64)
 	if o := r.FormValue("option"); o != "" {
 		a.Option, _ = strconv.Atoi(o)
@@ -915,56 +909,4 @@ func localPath(p string) bool {
 func isURL(s string) bool {
 	u, err := url.Parse(strings.TrimSpace(s))
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
-}
-
-// asks are the human's questions about an item still waiting for an
-// answer (Ask the agent), oldest first; answered ones are in the item's text.
-func asks(ds []store.Delivery) []store.Delivery {
-	var out []store.Delivery
-	for _, d := range ds {
-		if d.Kind == "ask" && d.AnsweredAt == 0 && d.Status != "dropped" {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// askWait is how long a sheet keeps watching for the agent's answer to a
-// question: an answer can take a resumed session a few minutes; after that
-// the human can come back to it.
-const askWait = time.Hour
-
-// asking reports a question asked within askWait that's still unanswered:
-// the open sheet reloads when its answer arrives.
-func asking(ds []store.Delivery) bool {
-	for _, d := range asks(ds) {
-		if time.Since(time.Unix(d.CreatedAt, 0)) < askWait {
-			return true
-		}
-	}
-	return false
-}
-
-// askStatus says where a question is, in a few words.
-func askStatus(d store.Delivery) string {
-	switch d.Status {
-	case "confirmed":
-		return "the agent has it"
-	case "sent":
-		switch d.Method {
-		case "resume":
-			return "sent to the agent, resuming its session"
-		case "mailbox":
-			return "in the agent's mailbox on " + d.Machine + "; an ended session gets it when it's resumed"
-		}
-		return "sent to the agent"
-	case "failed":
-		if d.Error != "" {
-			return "not delivered yet: " + d.Error
-		}
-		return "not delivered yet"
-	case "dropped":
-		return "couldn't reach the agent"
-	}
-	return "on its way to the agent"
 }

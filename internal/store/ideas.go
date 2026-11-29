@@ -58,14 +58,15 @@ type Dictation struct {
 	AutoSend                                                                  bool
 	Attempts                                                                  int
 	CreatedAt, UpdatedAt, SentAt                                              int64
+	AskItem, AskTo                                                            string // a question about this item (for this agent), not an idea
 }
 
-const dictCols = `id, login, source, status, audio_sha, audio_ms, next_seq, transcript, text, project_hint, auto_send, error, attempts, created_at, updated_at, sent_at`
+const dictCols = `id, login, source, status, audio_sha, audio_ms, next_seq, transcript, text, project_hint, auto_send, error, attempts, created_at, updated_at, sent_at, ask_item, ask_to`
 
 func scanDict(sc interface{ Scan(...any) error }) (Dictation, error) {
 	var d Dictation
 	var auto int
-	err := sc.Scan(&d.ID, &d.Login, &d.Source, &d.Status, &d.AudioSHA, &d.AudioMS, &d.NextSeq, &d.Transcript, &d.Text, &d.ProjectHint, &auto, &d.Error, &d.Attempts, &d.CreatedAt, &d.UpdatedAt, &d.SentAt)
+	err := sc.Scan(&d.ID, &d.Login, &d.Source, &d.Status, &d.AudioSHA, &d.AudioMS, &d.NextSeq, &d.Transcript, &d.Text, &d.ProjectHint, &auto, &d.Error, &d.Attempts, &d.CreatedAt, &d.UpdatedAt, &d.SentAt, &d.AskItem, &d.AskTo)
 	d.AutoSend = auto != 0
 	return d, err
 }
@@ -76,8 +77,8 @@ func (s *Store) AddDictation(d Dictation) error {
 	if d.CreatedAt == 0 {
 		d.CreatedAt = t
 	}
-	_, err := s.DB.Exec(`INSERT INTO dictations(`+dictCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.CreatedAt, t, d.SentAt)
+	_, err := s.DB.Exec(`INSERT INTO dictations(`+dictCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.CreatedAt, t, d.SentAt, d.AskItem, d.AskTo)
 	if err == nil {
 		s.bumpIdeas()
 	}
@@ -114,8 +115,8 @@ func (s *Store) EditDictation(id string, fn func(*Dictation) error) (Dictation, 
 	}
 	d.UpdatedAt = now()
 	if _, err := tx.Exec(`UPDATE dictations SET login=?, source=?, status=?, audio_sha=?, audio_ms=?, next_seq=?, transcript=?, text=?, project_hint=?,
-		auto_send=?, error=?, attempts=?, updated_at=?, sent_at=? WHERE id=?`,
-		d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.UpdatedAt, d.SentAt, d.ID); err != nil {
+		auto_send=?, error=?, attempts=?, updated_at=?, sent_at=?, ask_to=? WHERE id=?`,
+		d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.UpdatedAt, d.SentAt, d.AskTo, d.ID); err != nil {
 		return d, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -382,7 +383,7 @@ func (s *Store) bumpIdeas() {
 // Version changes whenever the queue or the ideas do: the web pages poll it
 // to refresh in place.
 func (s *Store) Version() string {
-	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.progressDigest()
+	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.Get("talk:version") + "." + s.progressDigest()
 }
 
 // ---- where a project's code lives -----------------------------------------

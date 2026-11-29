@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,16 +9,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var nameOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,60}$`)
 var idOK = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 var argOK = regexp.MustCompile(`^[A-Za-z0-9_./:=@,+-]{1,200}$`)
-var ideaOK = regexp.MustCompile(`^idea-[a-z0-9]{8}$`)
+var ideaOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}$`)
 
-// runOK is a tmux name docket gives an idea's session: the idea id and the
-// attempt, so a fresh try never collides with an earlier session.
-var runOK = regexp.MustCompile(`^idea-[a-z0-9]{8}(-[0-9]{1,4})?$`)
+// runOK is a tmux name docket gives a session it starts for an idea, or to
+// answer a question about an item: its id and the attempt, so a fresh try
+// never collides with an earlier session.
+var runOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}(-[0-9]{1,4})?$`)
 
 // Tmux finds tmux even when PATH lacks it (launchd runs docket sync with
 // /usr/bin:/bin:/usr/sbin:/sbin; Homebrew puts tmux elsewhere).
@@ -39,7 +42,7 @@ type StartOpts struct {
 	Cwd      string   // folder to start in
 	ResumeID string   // optional: resume this conversation
 	Lead     string   // optional: exported as DOCKET_LEAD so its items are attributed
-	Idea     string   // optional: exported as DOCKET_IDEA, the idea it was started for
+	Idea     string   // optional: what it was started for, exported as DOCKET_IDEA (an idea) or DOCKET_HELP (questions about an item)
 	Args     []string // extra claude flags
 	Prompt   string   // first message
 	Home     string
@@ -85,6 +88,16 @@ func Start(o StartOpts) error {
 			return errors.New("claude isn't installed on this machine")
 		}
 	}
+	// Someone is waiting for this one's answer, and a signed-out claude
+	// would just sit at its sign-in screen: say so now, so docket can start
+	// it somewhere else.
+	if strings.HasPrefix(o.Idea, "help-") {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if l, err := CheckLogin(ctx, claude); err == nil && l.Out(time.Now()) {
+			return errors.New(SignedOut)
+		}
+	}
 	dir := filepath.Join(o.Home, ".docket", "run")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -117,7 +130,11 @@ func Script(o StartOpts, claude, promptFile, exitedFile string) string {
 		fmt.Fprintf(&b, "export DOCKET_LEAD=%s\n", shq(o.Lead))
 	}
 	if o.Idea != "" {
-		fmt.Fprintf(&b, "export DOCKET_IDEA=%s DOCKET_RUN=%s\n", shq(o.Idea), shq(o.Name))
+		env := "DOCKET_IDEA"
+		if strings.HasPrefix(o.Idea, "help-") {
+			env = "DOCKET_HELP"
+		}
+		fmt.Fprintf(&b, "export %s=%s DOCKET_RUN=%s\n", env, shq(o.Idea), shq(o.Name))
 	}
 	fmt.Fprintf(&b, "%s", shq(claude))
 	if o.ResumeID != "" {
@@ -131,11 +148,11 @@ func Script(o StartOpts, claude, promptFile, exitedFile string) string {
 	return b.String()
 }
 
-// Stop ends a session docket started for an idea. Only idea sessions: a
-// lead or the human's own session is never stopped this way.
+// Stop ends a session docket started for an idea or a question. Only
+// those: a lead or the human's own session is never stopped this way.
 func Stop(name string) error {
 	if !runOK.MatchString(name) {
-		return fmt.Errorf("docket only stops the sessions it started for ideas, not %q", name)
+		return fmt.Errorf("docket only stops the sessions it started for ideas and questions, not %q", name)
 	}
 	if exec.Command(Tmux(), "has-session", "-t", "="+name).Run() != nil {
 		return nil // already gone
@@ -152,8 +169,8 @@ func Resume(id, cwd, name, prompt, home string) error {
 	return ResumeIdea(id, cwd, name, "", prompt, home)
 }
 
-// ResumeIdea is Resume for a session started for an idea: it keeps its
-// DOCKET_IDEA.
+// ResumeIdea is Resume for a session started for an idea or a question: it
+// keeps its DOCKET_IDEA or DOCKET_HELP.
 func ResumeIdea(id, cwd, name, idea, prompt, home string) error {
 	if !idOK.MatchString(id) {
 		return fmt.Errorf("bad session id %q", id)

@@ -112,6 +112,9 @@ func sessionStarted(s *store.Store, r record.Record) error {
 	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "start" {
 		return err
 	}
+	if store.IsHelper(st.IdeaID) {
+		return nil // not an idea: the server sees the failed start and places the helper again
+	}
 	// It didn't start there: back in the queue, where placement skips this
 	// machine for it.
 	_, err = s.EditIdea(st.IdeaID, func(i *store.Idea) error {

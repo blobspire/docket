@@ -65,6 +65,7 @@
       <dt>esc</dt><dd>back to the list</dd>
       <dt>1–9</dt><dd>pick one of the agent's options</dd>
       <dt>r</dt><dd>reply in your own words</dd>
+      <dt>a</dt><dd>ask an agent about the item, or have one do something</dd>
       <dt>h</dt><dd>have the agent do it (a task or issue it filed)</dd>
       <dt>d</dt><dd>done</dd>
       <dt>w</dt><dd>not worth my time (with a note)</dd>
@@ -87,12 +88,17 @@
 <div class="dscrim" id="dscrim" hidden>
   <form class="dsheet" id="dsheet" role="dialog" aria-modal="true" aria-labelledby="ds-title" data-mic="{{if .Mic}}1{{end}}">
     <div class="ds-h">
-      <h3 id="ds-title">New idea</h3>
+      <h3 id="ds-title" data-idea="New idea" data-ask="Ask an agent">New idea</h3>
       <select id="ds-p" aria-label="Project">
         <option value="">Any project</option>
         {{range .ProjectList}}<option value="{{.}}">{{.}}</option>{{end}}
       </select>
       <button type="button" class="ans-x" data-ds-close aria-label="Close">{{template "i" "x"}}</button>
+    </div>
+    <div class="ds-q" id="ds-q" hidden>
+      <p class="ds-it" id="ds-it"></p>
+      <label class="ds-to"><span>To</span><select id="ds-to"></select></label>
+      <p class="ds-d" id="ds-d"></p>
     </div>
     {{if .Mic}}<div class="ds-rec">
       <button type="button" class="recb" id="ds-rec" aria-label="Start recording">{{template "i" "mic"}}</button>
@@ -103,7 +109,7 @@
     </div>
     <label class="ds-auto"><input type="checkbox" id="ds-auto" checked> Send when I stop</label>{{end}}
     <textarea id="ds-text" rows="3" placeholder="{{if .Mic}}Or type it…{{else}}What's the idea? Name the project if it isn't obvious.{{end}}"></textarea>
-    <div class="ds-a"><a class="ds-link" href="/ideas">Your ideas</a><span class="err" id="ds-err" role="alert"></span><button type="submit" class="sb pri" id="ds-send">Send</button></div>
+    <div class="ds-a"><a class="ds-link" href="/ideas" id="ds-ideas">Your ideas</a><span class="ds-safe" id="ds-safe" hidden>This doesn't answer the item or take it off your docket.</span><span class="err" id="ds-err" role="alert"></span><button type="submit" class="sb pri" id="ds-send">Send</button></div>
   </form>
 </div>
 <script src="/static/app.js?v={{staticVer}}"></script>
@@ -143,6 +149,7 @@
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5.5 13.5H12L11 21l7.5-10.5H12z"/></symbol>
   <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2v.5h5V16c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5h14a1.8 1.8 0 0 1 1.8 1.8v8.4A1.8 1.8 0 0 1 19 17h-7.5L7 20.5V17H5a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5 5z"/><path d="M8 9.5h8M8 12.8h5"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/></symbol>
 </svg>{{end}}
 
@@ -167,6 +174,7 @@
     <div class="txt">
       <a class="t" href="/item/{{.ID}}">{{.Title}}</a>
       <div class="m">
+        {{with .TalkState}}{{if .Unseen}}<span class="newa">New answer</span>{{else if .Failed}}<span class="stuck">Your question wasn't answered</span>{{else if .Pending}}<span class="onit" title="An agent is on your question">{{template "i" "chat"}}Asked</span>{{end}}{{end}}
         {{if .ShowProject}}<span>{{projectName .Item}}</span>{{end}}
         {{if eq .List "stash"}}<span>stashed {{ago .StashedAt}}</span>
         {{else if $w}}<span>{{.AnswerVerb}}{{with .AnswerWhat}} <b>{{.}}</b>{{end}}</span><span{{if .Stuck}} class="stuck"{{end}}>{{.DeliveryText}}</span>
@@ -206,12 +214,13 @@
 {{/* The item sheet: the whole item, with the answer dock pinned under it.
      The docket opens it over the list; /item/{id} shows it as a page. */}}
 {{define "sheet"}}{{$it := .One}}
-<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{with $it.Talk}}{{if .CanAsk}} data-targets="{{.Targets}}"{{end}}{{end}} data-v="{{.Version}}"{{if eq $it.Kind "email"}} data-email{{end}}>
   <header class="sh-h">
     <a class="back" href="{{if $it.Stashed}}/stash{{else}}/{{end}}" data-back>{{template "i" "chev-l"}}<span>{{if $it.Stashed}}Stash{{else}}All{{end}}</span></a>
     <span class="pos" data-pos></span>
     <button type="button" class="ib" data-nav="-1" aria-label="Previous item" hidden>{{template "i" "chev-u"}}</button>
     <button type="button" class="ib" data-nav="1" aria-label="Next item" hidden>{{template "i" "chev-d"}}</button>
+    {{if $it.Talk}}{{if $it.Talk.CanAsk}}<button type="button" class="askb" data-ask-agent title="Ask an agent about this, or have one do something (a)">{{template "i" "chat"}}<span>Ask an agent</span></button>{{end}}{{end}}
   </header>
   <div class="sh-b"><div class="sh-in">
     {{if .Error}}<p class="banner stuck">{{template "i" "alert"}}<span>{{.Error}}</span></p>{{end}}
@@ -240,7 +249,7 @@
     {{with $it.Check}}<p class="recline rec-l" data-live data-v="{{$.Version}}">{{if .Running}}Checking now…{{else}}{{with .Last}}Last tried {{.}}. {{end}}{{with .Next}}Tries again at {{.}}. {{end}}<button type="button" class="lnk" data-email-check>Check now</button>{{end}}</p>{{end}}
     {{with $it.Next}}<p class="recline rec-l"><b>Next:</b> {{.}}</p>{{end}}
     {{with $it.Record}}<p class="recline rec-l" title="Where the full version is kept, in the project"><b>Record:</b> {{if isURL .}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">{{.}}</a>{{else}}<code>{{.}}</code>{{with $it.Machine}} <span class="muted">on {{.}}</span>{{end}}{{end}}</p>{{end}}
-    {{with asks .Delivery}}<div class="asks" aria-label="Your questions to the agent">{{range .}}<p class="ask-q"><span class="muted">You asked {{ago .CreatedAt}} ({{askStatus .}}):</span> {{.Question}}</p>{{end}}{{if asking $.Delivery}}<p class="muted ask-w" data-asking data-v="{{$.Version}}">{{template "i" "clock"}}Waiting for the agent's answer. It's added to the item above when it comes.</p>{{end}}</div>{{end}}
+    {{with $it.Talk}}{{if .Msgs}}{{template "talk" .}}{{end}}{{end}}
     {{with $it.Email}}{{$e := .}}
     {{if .Pending}}<div class="banner kept" data-email-pending="{{.Pending.ID}}" data-ms="{{.PendingMs}}">{{template "i" "send"}}<div><b>Sending{{if .PendingMs}} in <span data-left>{{secs .PendingMs}}</span> s{{end}}.</b> To {{range $i, $r := .To}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{if .Cc}}, cc {{range $i, $r := .Cc}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{end}}. <button type="button" class="lnk" data-email-undo="{{.Pending.ID}}">Undo</button></div></div>
     {{else if .Sent}}<div class="banner">{{template "i" "check"}}<div><b>Sent {{ago .SentAt}}.</b> This version already went out.</div></div>{{end}}
@@ -318,21 +327,37 @@
 </div>
 {{end}}
 
+{{/* An item's conversation with agents. What the email agent wrote is
+     plain text: it may be an email's words. */}}
+{{define "talk"}}
+<section class="talk" aria-label="Your conversation with agents about this"{{if .Unseen}} data-unseen="{{.Last}}"{{end}}{{if .Asking}} data-asking{{end}}>
+  <div class="subh">{{template "i" "chat"}}Asked about this</div>
+  {{range .Msgs}}
+  {{if .You}}<div class="tk tk-you"><div class="tk-h">You · {{ago .CreatedAt}}{{with .Status}} · <span class="tk-s">{{.}}</span>{{end}}</div><div class="tk-t">{{.Text}}</div>{{if .Retry}}<button type="button" class="lnk" data-ask-retry="{{.ID}}">Try again</button>{{end}}</div>
+  {{else}}<div class="tk tk-ag{{if not .SeenAt}} new{{end}}"><div class="tk-h">{{.From}} · {{ago .CreatedAt}}</div>{{if .Plain}}<div class="tk-t">{{.Text}}</div>{{else}}<div class="prose">{{md .Text}}</div>{{end}}</div>
+  {{end}}{{end}}
+  {{if .Asking}}<p class="muted ask-w">{{template "i" "clock"}}The answer appears here when it comes. You can close this; the item's row says when it's in.</p>{{end}}
+  <div class="acts">{{if .CanAsk}}<button type="button" class="sb" data-ask-agent>{{template "i" "chat"}}Follow up</button>{{end}}{{with .Session.BridgeID}}<a class="sb" href="{{rcURL .}}" target="_blank" rel="noopener">{{template "i" "ext"}}Open session</a>{{end}}</div>
+</section>
+{{end}}
+
+{{define "askdock"}}{{with .Talk}}{{if .CanAsk}}<div class="dk-a"><button type="button" class="ob" data-ask-agent title="Ask an agent about this (a)">{{template "i" "chat"}}<span>{{if .Msgs}}Follow up{{else}}Ask an agent{{end}}</span><kbd>a</kbd></button></div>{{end}}{{end}}{{end}}
+
 {{define "fb"}}<button type="button" class="fb f-{{index . 0}}"{{if eq (index . 0) "noise"}} data-noise{{else}} data-act="{{index . 0}}"{{end}}{{if index . 4}} disabled{{end}} title="{{index . 5}}">{{template "i" (index . 1)}}<span>{{index . 2}}</span>{{with index . 3}}<kbd>{{.}}</kbd>{{end}}</button>{{end}}
 
-{{define "reply"}}<form class="ans" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="{{or .Action "answer"}}"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-reply-err hidden>Write a reply first.</p>{{end}}
+{{define "reply"}}<form class="ans" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="answer"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-reply-err hidden>Write a reply first.</p>{{end}}
 
 {{/* The answer dock: the agent's options on top, then the same five
      actions in the same places on every item. */}}
 {{define "dock"}}
 <footer class="dock">
 {{if .Logged}}
-  {{if .CanAsk}}{{template "reply" (askForm .ID)}}{{end}}
+  {{template "askdock" .}}
   <div class="dk-c">
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "" "Posting this wasn't worth it; the agent hears your note")}}
   </div>
 {{else if .Kept}}
-  {{if .CanAsk}}{{template "reply" (askForm .ID)}}{{end}}
+  {{template "askdock" .}}
   <div class="dk-c">
     {{template "fb" (list "reopen" "undo" "Back to docket" "" "" "Put it back on your docket")}}
     <span class="sp"></span>

@@ -37,6 +37,7 @@ type Config struct {
 	Transcribe    Transcribe  `toml:"transcribe"`
 	Ideas         IdeasConfig `toml:"ideas"`
 	Email         EmailConfig `toml:"email"`
+	Ask           AskConfig   `toml:"ask"`
 	// BackupDays is how many nightly database backups to keep, gzipped in
 	// <data_dir>/backups. Unset means 7; 0 turns backups off.
 	BackupDays *int `toml:"backup_days"`
@@ -66,6 +67,9 @@ type Machine struct {
 	Docket   string   `toml:"docket"`
 	Interval Duration `toml:"interval"`
 	Sleepy   bool     `toml:"sleepy"`
+	// Reaches lists the machines this one can ssh to by their docket names,
+	// so an agent here can look into a problem there.
+	Reaches []string `toml:"reaches"`
 }
 
 // Lead is one long-running agent responsible for an area of work.
@@ -117,6 +121,13 @@ type IdeasConfig struct {
 	CloneDir    string   `toml:"clone_dir"`    // where docket clones repositories on the server (default ~/code/git)
 	ClaudeArgs  []string `toml:"claude_args"`  // flags for the sessions it starts (default --permission-mode auto)
 	BudgetUSD   float64  `toml:"router_budget_usd"`
+}
+
+// AskConfig is the [ask] section: the agents docket starts when you ask
+// about an item and the agent that filed it can't take the question.
+type AskConfig struct {
+	MaxRunning    int    `toml:"max_running"`    // agents working on an answer at once (default 3)
+	DocketProject string `toml:"docket_project"` // the project with docket's own code, for questions about its alerts (default "docket")
 }
 
 // EmailConfig is the [email] section: the mailboxes docket triages. Mail is
@@ -267,6 +278,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if c.Ideas.MaxRunning <= 0 {
 		c.Ideas.MaxRunning = 4
+	}
+	if c.Ask.MaxRunning <= 0 {
+		c.Ask.MaxRunning = 3
+	}
+	if c.Ask.DocketProject == "" {
+		c.Ask.DocketProject = "docket"
 	}
 	if c.Ideas.CloneDir == "" {
 		c.Ideas.CloneDir = "~/code/git"

@@ -310,13 +310,17 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
-	if _, err := db.Exec(emailSchema + draftSchema); err != nil {
+	if _, err := db.Exec(emailSchema + draftSchema + talkSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: email schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	if err := upgradeTalk(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: talk: %w", err)
 	}
 	// Every stored message takes MAX(seq)+1, and every draft reads MAX(seq):
 	// without an index each is a scan of all mail. (Made here, not in the
@@ -394,6 +398,8 @@ var added = []struct{ table, column, ddl string }{
 	{"items", "record", "TEXT NOT NULL DEFAULT ''"},
 	{"items", "next", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "question", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_item", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_to", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
 }
 
@@ -1352,22 +1358,6 @@ func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
 	}
 	n, _ := res.RowsAffected()
 	return n == 1
-}
-
-// UnansweredAsks are the human's questions about an item that no answer
-// has been added for yet, oldest first.
-func (s *Store) UnansweredAsks(itemID string) ([]Delivery, error) {
-	return s.deliveries(`WHERE item_id=? AND kind='ask' AND answered_at=0 AND status<>'dropped' ORDER BY created_at, rowid`, itemID)
-}
-
-// AnswerAsks records that the agent's answer to these questions was added.
-func (s *Store) AnswerAsks(ids []string) error {
-	for _, id := range ids {
-		if _, err := s.DB.Exec(`UPDATE deliveries SET answered_at=? WHERE id=? AND answered_at=0`, now(), id); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {

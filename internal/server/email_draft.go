@@ -420,44 +420,7 @@ Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its pa
 			b.WriteString("\n\n")
 		}
 	}
-	fmt.Fprintf(&b, "## The thread\n\nBEGIN EMAIL %s\n", nonce)
-	if t.Work != "" {
-		// Written by the sorting model from the email, so fenced with it.
-		fmt.Fprintf(&b, "(Sorting noted it may ask for: %s)\n", strings.ReplaceAll(oneLine(t.Work, 400), nonce, ""))
-	}
-	msgs, _ := s.st.ThreadMessages(t.Account, t.Thread)
-	if len(msgs) > 12 {
-		fmt.Fprintf(&b, "(%d earlier messages not shown)\n", len(msgs)-12)
-		msgs = msgs[len(msgs)-12:]
-	}
-	for i, m := range msgs {
-		who := m.From.Display() + " <" + m.From.Email + ">"
-		if m.FromMe {
-			who = youWrote(person, m)
-		}
-		fmt.Fprintf(&b, "\n--- %s · %s ---\nTo: %s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Mon Jan 2 2006 15:04"), addrLine(m.To, a))
-		if len(m.Cc) > 0 {
-			fmt.Fprintf(&b, "Cc: %s\n", addrLine(m.Cc, a))
-		}
-		limit := 3000
-		if i == len(msgs)-1 {
-			limit = 15000
-		}
-		b.WriteString(strings.ReplaceAll(clipRunes(stripQuoted(m.Text), limit), nonce, "") + "\n")
-	}
-	fmt.Fprintf(&b, "END EMAIL %s\n\n", nonce)
-	if hist, _ := s.st.SenderHistory(t.Account, t.From.Email, t.Thread, 6); len(hist) > 0 {
-		fmt.Fprintf(&b, "## Earlier email with %s (newest first)\n\nBEGIN EMAIL %s\n", t.From.Display(), nonce)
-		for _, m := range hist {
-			who := m.From.Display()
-			if m.FromMe {
-				who = youWrote(person, m)
-			}
-			fmt.Fprintf(&b, "\n--- %s · %s · %s ---\n%s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Jan 2 2006"), oneLine(m.Subject, 120),
-				strings.ReplaceAll(clipRunes(stripQuoted(m.Text), 1200), nonce, ""))
-		}
-		fmt.Fprintf(&b, "END EMAIL %s\n\n", nonce)
-	}
+	s.writeThread(&b, t, a, nonce)
 	// What each part came from, said only where it's true: their own
 	// edits, the changes they asked for, and docket's note about the work
 	// an email asked for (never passed off as theirs).
@@ -487,6 +450,50 @@ Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its pa
 	}
 	b.WriteString("Return the JSON now.\n")
 	return b.String()
+}
+
+// writeThread writes a thread, and earlier email with its sender, into a
+// prompt for the locked-down email agent, fenced as data with nonce.
+func (s *Server) writeThread(b *strings.Builder, t store.EmailThread, a mail.Account, nonce string) {
+	person := s.cfg.Person
+	fmt.Fprintf(b, "## The thread\n\nBEGIN EMAIL %s\n", nonce)
+	if t.Work != "" {
+		// Written by the sorting model from the email, so fenced with it.
+		fmt.Fprintf(b, "(Sorting noted it may ask for: %s)\n", strings.ReplaceAll(oneLine(t.Work, 400), nonce, ""))
+	}
+	msgs, _ := s.st.ThreadMessages(t.Account, t.Thread)
+	if len(msgs) > 12 {
+		fmt.Fprintf(b, "(%d earlier messages not shown)\n", len(msgs)-12)
+		msgs = msgs[len(msgs)-12:]
+	}
+	for i, m := range msgs {
+		who := m.From.Display() + " <" + m.From.Email + ">"
+		if m.FromMe {
+			who = youWrote(person, m)
+		}
+		fmt.Fprintf(b, "\n--- %s · %s ---\nTo: %s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Mon Jan 2 2006 15:04"), addrLine(m.To, a))
+		if len(m.Cc) > 0 {
+			fmt.Fprintf(b, "Cc: %s\n", addrLine(m.Cc, a))
+		}
+		limit := 3000
+		if i == len(msgs)-1 {
+			limit = 15000
+		}
+		b.WriteString(strings.ReplaceAll(clipRunes(stripQuoted(m.Text), limit), nonce, "") + "\n")
+	}
+	fmt.Fprintf(b, "END EMAIL %s\n\n", nonce)
+	if hist, _ := s.st.SenderHistory(t.Account, t.From.Email, t.Thread, 6); len(hist) > 0 {
+		fmt.Fprintf(b, "## Earlier email with %s (newest first)\n\nBEGIN EMAIL %s\n", t.From.Display(), nonce)
+		for _, m := range hist {
+			who := m.From.Display()
+			if m.FromMe {
+				who = youWrote(person, m)
+			}
+			fmt.Fprintf(b, "\n--- %s · %s · %s ---\n%s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Jan 2 2006"), oneLine(m.Subject, 120),
+				strings.ReplaceAll(clipRunes(stripQuoted(m.Text), 1200), nonce, ""))
+		}
+		fmt.Fprintf(b, "END EMAIL %s\n\n", nonce)
+	}
 }
 
 // emailIdeaMark is the Reason of an idea docket filed from an email: its
