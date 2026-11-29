@@ -206,7 +206,7 @@
 {{/* The item sheet: the whole item, with the answer dock pinned under it.
      The docket opens it over the list; /item/{id} shows it as a page. */}}
 {{define "sheet"}}{{$it := .One}}
-<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}} data-state="{{$it.Status}}"{{if eq $it.Kind "email"}} data-email{{end}}>
   <header class="sh-h">
     <a class="back" href="{{if $it.Stashed}}/stash{{else}}/{{end}}" data-back>{{template "i" "chev-l"}}<span>{{if $it.Stashed}}Stash{{else}}All{{end}}</span></a>
     <span class="pos" data-pos></span>
@@ -236,11 +236,11 @@
     <h2 class="sh-t">{{$it.Title}}</h2>
     {{if and $it.Recommend (not $it.Options)}}<p class="recline"><b>Recommends:</b> {{$it.Recommend}}</p>{{end}}
     {{with $it.Blocks}}<p class="recline"><b>Blocks:</b> {{.}}</p>{{end}}
-    {{with $it.Body}}<div class="prose">{{md .}}</div>{{end}}
-    {{with $it.Check}}<p class="recline rec-l" data-live="{{.Stamp}}">{{if .Running}}Checking now…{{else}}{{with .Last}}Last tried {{.}}. {{end}}{{with .Next}}Tries again at {{.}}. {{end}}<button type="button" class="lnk" data-email-check>Check now</button>{{end}}</p>{{end}}
+    <div data-part="body">{{with $it.Body}}<div class="prose">{{md .}}</div>{{end}}</div>
+    {{with $it.Check}}<p class="recline rec-l" data-part="check" data-live="{{.Stamp}}">{{if .Running}}Checking now…{{else}}{{with .Last}}Last tried {{.}}. {{end}}{{with .Next}}Tries again at {{.}}. {{end}}<button type="button" class="lnk" data-email-check>Check now</button>{{end}}</p>{{end}}
     {{with $it.Next}}<p class="recline rec-l"><b>Next:</b> {{.}}</p>{{end}}
     {{with $it.Record}}<p class="recline rec-l" title="Where the full version is kept, in the project"><b>Record:</b> {{if isURL .}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">{{.}}</a>{{else}}<code>{{.}}</code>{{with $it.Machine}} <span class="muted">on {{.}}</span>{{end}}{{end}}</p>{{end}}
-    {{with asks .Delivery}}<div class="asks" aria-label="Your questions to the agent">{{range .}}<p class="ask-q"><span class="muted">You asked {{ago .CreatedAt}} ({{askStatus .}}):</span> {{.Question}}</p>{{end}}{{if asking $.Delivery}}<p class="muted ask-w" data-asking data-v="{{$.Version}}">{{template "i" "clock"}}Waiting for the agent's answer. It's added to the item above when it comes.</p>{{end}}</div>{{end}}
+    <div data-part="asks">{{with asks .Delivery}}<div class="asks" aria-label="Your questions to the agent">{{range .}}<p class="ask-q"><span class="muted">You asked {{ago .CreatedAt}} ({{askStatus .}}):</span> {{.Question}}</p>{{end}}{{if asking $.Delivery}}<p class="muted ask-w" data-asking data-v="{{$.Version}}">{{template "i" "clock"}}Waiting for the agent's answer. It's added to the item above when it comes.</p>{{end}}</div>{{end}}</div>
     {{with $it.Email}}{{$e := .}}
     {{if .Pending}}<div class="banner kept" data-email-pending="{{.Pending.ID}}" data-ms="{{.PendingMs}}">{{template "i" "send"}}<div><b>Sending{{if .PendingMs}} in <span data-left>{{secs .PendingMs}}</span> s{{end}}.</b> To {{range $i, $r := .To}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{if .Cc}}, cc {{range $i, $r := .Cc}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{end}}. <button type="button" class="lnk" data-email-undo="{{.Pending.ID}}">Undo</button></div></div>
     {{else if .Sent}}<div class="banner">{{template "i" "check"}}<div><b>Sent {{ago .SentAt}}.</b> This version already went out.</div></div>{{end}}

@@ -90,7 +90,7 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 		}
 	}
 	if failing := s.st.Get("email:triage-failing"); failing == failingLogin {
-		e.Problems = append(e.Problems, emailProblem{"Claude is signed out on " + s.serverName() + ", so new mail isn't being sorted. docket keeps retrying, and this clears once you sign in.", s.openKey("email-triage")})
+		e.Problems = append(e.Problems, emailProblem{"Claude is signed out on " + s.serverName() + ", so new mail isn't being sorted. This clears once you've signed in and docket's next try works.", s.openKey("email-triage")})
 	} else if failing != "" {
 		e.Problems = append(e.Problems, emailProblem{"The last check couldn't sort new mail.", s.openKey("email-triage")})
 	}

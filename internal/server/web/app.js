@@ -985,33 +985,72 @@
     } catch (_) {}
   }, 1000);
 
-  // A question to the agent: the open item reloads when its answer arrives.
-  // An email alert reloads when a check starts or finishes, and only then.
-  // Neither reloads under something you're in the middle of on the sheet.
-  const inUse = (sh) => {
-    const s = getSelection(), a = document.activeElement;
-    return !nscrim.hidden || (s && !s.isCollapsed && sh.contains(s.anchorNode)) || (a && sh.contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName));
+  // The open item updates itself: when a question to its agent moves along
+  // or is answered, and, on an email alert, when a check starts or finishes.
+  // It's fetched in the background (nothing freezes meanwhile, so no click
+  // or key press goes anywhere else), then only the parts that changed are
+  // swapped, so whatever you're typing, reading or selecting stays put. The
+  // whole sheet is only swapped when the item's state changed (it closed,
+  // say), and not while you're in the middle of something on it: it waits.
+  const busyOn = (sh) => {
+    const a = document.activeElement;
+    return !nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen()) ||
+      (a && sh.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) ||
+      $$("textarea", sh).some((t) => t.value.trim()) || !!$("[data-email-edit]:not([hidden]), [data-email-revise]:not([hidden])", sh);
   };
-  // The baseline is the version the sheet was drawn at, so an answer that
-  // lands before the first check still counts; the sheet keeps its scroll.
+  const shown = () => (solo ? $(".sheet") : liveSheet());
+  const scroller = (sh) => (solo ? document.scrollingElement : sheetScroller(sh));
+  let updating = false;
+  const updateSheet = async () => {
+    const sh = shown();
+    if (!sh || updating) return;
+    updating = true;
+    try {
+      const res = await fetch(`/item/${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(15000) });
+      const next = res.ok && $(".sheet", new DOMParser().parseFromString(await res.text(), "text/html"));
+      if (!next || shown() !== sh) return; // another item, or none, meanwhile
+      const box = scroller(sh), sel = getSelection();
+      if (next.dataset.state !== sh.dataset.state) {
+        if (!busyOn(sh)) {
+          const top = box.scrollTop, had = sh.contains(document.activeElement);
+          next.classList.add("again");
+          sh.replaceWith(next);
+          setupSheet(next);
+          scroller(next).scrollTop = top;
+          if (!solo) {
+            const body = $(".sh-b", next);
+            body.tabIndex = -1;
+            if (had) body.focus({ preventScroll: true });
+          }
+          return;
+        }
+        sh.dataset.stale = "1"; // the rest waits until you're done
+      } else delete sh.dataset.stale;
+      for (const n of $$("[data-part]", next)) {
+        const o = $(`[data-part="${n.dataset.part}"]`, sh);
+        if (!o || o.outerHTML === n.outerHTML) continue;
+        // Text you're selecting stays, except in a status line.
+        if (n.dataset.part !== "check" && sel && !sel.isCollapsed && [...Array(sel.rangeCount).keys()].some((k) => sel.getRangeAt(k).intersectsNode(o))) { sh.dataset.stale = "1"; continue; }
+        const was = o.getBoundingClientRect(), above = was.bottom <= (solo ? 0 : box.getBoundingClientRect().top);
+        const focus = o.contains(document.activeElement) && document.activeElement.matches("button") ? [...$$("button", o)].indexOf(document.activeElement) : -1;
+        o.replaceWith(n);
+        if (focus >= 0) $$("button", n)[focus]?.focus({ preventScroll: true });
+        if (above) box.scrollTop += n.getBoundingClientRect().height - was.height; // what you're reading doesn't move
+      }
+    } catch (_) {
+    } finally {
+      updating = false;
+    }
+  };
   setInterval(async () => {
-    const sh = solo ? document : sheetEl();
-    const ask = sh && $("[data-asking]", sh), live = sh && $("[data-live]", sh);
-    if (!(ask || live) || document.hidden || inUse(solo ? $(".sheet", sh) : sh)) return;
-    const f = $("[data-reply] textarea", sh);
-    if (f && f.value.trim()) return; // don't swap the sheet under a question being typed
+    const sh = shown();
+    if (!sh || document.hidden) return;
+    const ask = $("[data-asking]", sh), live = $("[data-live]", sh);
+    if (sh.dataset.stale) { if (!busyOn(sh)) updateSheet(); return; }
+    if (!ask && !live) return;
     try {
       const { v, check } = await (await fetch("/api/version", { signal: timeout(8000) })).json();
-      if (!solo && openId !== sh.dataset.id) return; // another item opened meanwhile
-      if (inUse(solo ? $(".sheet", sh) : sh)) return; // something started meanwhile
-      if ((ask && ask.dataset.v && v !== ask.dataset.v) || (live && check !== live.dataset.live)) {
-        const box = solo ? document.scrollingElement : sheetScroller(sh);
-        const top = box ? box.scrollTop : 0;
-        if (solo) await reloadSheet();
-        else if (openId) { await openSheet(openId, "none"); refresh(true); }
-        const nb = solo ? document.scrollingElement : sheetScroller(sheetEl());
-        if (nb) nb.scrollTop = top;
-      }
+      if (shown() === sh && ((ask && ask.dataset.v && v !== ask.dataset.v) || (live && check !== live.dataset.live))) { await updateSheet(); refresh(); }
     } catch (_) {}
   }, 5000);
 
