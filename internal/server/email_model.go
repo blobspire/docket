@@ -85,6 +85,17 @@ func callError(result, apiStatus, subtype string, cost *float64) error {
 	return &freeError{clipErr(result)}
 }
 
+// usageRE is claude refusing its arguments, before anything runs: the one
+// thing on stderr worth showing. The rest could hold a model's words.
+var usageRE = regexp.MustCompile(`(?m)^error: [a-z ]{1,60}'--[a-z-]{1,40}'`)
+
+func usageError(stderr string) string {
+	if m := usageRE.FindString(stderr); m != "" {
+		return " (" + m + ")"
+	}
+	return ""
+}
+
 // allowedTools is every tool list a model call may get. Anything else is a
 // programming error, refused before claude runs.
 var allowedTools = map[string]bool{"": true, "Read,Grep,Glob": true}
@@ -145,9 +156,9 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 	}
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 		if runErr != nil {
-			return modelResult{}, fmt.Errorf("claude: %v %s", runErr, clipErr(errb.String()))
+			return modelResult{}, fmt.Errorf("claude: %v%s", runErr, usageError(errb.String()))
 		}
-		return modelResult{}, fmt.Errorf("claude output: %w", err)
+		return modelResult{}, errors.New("claude: its output wasn't the JSON it was asked for")
 	}
 	r := modelResult{Session: res.Session}
 	if res.Cost != nil {
@@ -157,7 +168,7 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 		return r, callError(res.Result, string(res.APIStatus), res.Subtype, res.Cost)
 	}
 	if runErr != nil {
-		return r, fmt.Errorf("claude: %v %s", runErr, clipErr(errb.String()))
+		return r, fmt.Errorf("claude: %v", runErr)
 	}
 	if len(res.Structured) > 0 && string(res.Structured) != "null" {
 		r.Out = res.Structured

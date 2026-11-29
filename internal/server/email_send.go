@@ -92,7 +92,7 @@ func (s *Server) sendDue(ctx context.Context) {
 	}
 	due, err := s.st.DueSends(time.Now().UnixMilli())
 	if err != nil {
-		s.log.Printf("email send: %v", err)
+		s.log.Printf("email send: %s", clipErr(err.Error()))
 		return
 	}
 	for _, o := range due {
@@ -100,7 +100,7 @@ func (s *Server) sendDue(ctx context.Context) {
 		if err != nil {
 			s.st.EndSend(o.ID, "failed", "", clipErr(err.Error()))
 			s.sendFailed(o, err)
-			s.log.Printf("email send %s: %v", o.ThreadID, err)
+			s.log.Printf("email send %s: %s", o.ThreadID, clipErr(err.Error()))
 			continue
 		}
 		s.st.EndSend(o.ID, "sent", msgID, "")

@@ -273,6 +273,55 @@ func TestSignedOutLastsUntilSomethingShowsOtherwise(t *testing.T) {
 	}
 }
 
+// Signed out takes one call to find out. A batch that failed for free
+// isn't free overall if its test email didn't say what it cost.
+func TestTheTestEmailOnlyRunsWhenItCanTell(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, 1)
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	if f.n() != 1 {
+		t.Fatalf("%d calls to find out Claude is signed out", f.n())
+	}
+	f.reset()
+	f.say("1", freeOutage)
+	f.on("2", "exit 137")
+	e.s.emailPass(e.ctx, triggerRetry)
+	if f.n() != 2 || !e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingOther {
+		t.Fatalf("a test email that may have cost money was retried as free (%d calls, retry %s)", f.n(), e.s.emailRetryAt())
+	}
+}
+
+// A model that ran shows Claude is signed in, even if the pass then fails
+// for free. One that sorted something needs no test email to prove it.
+func TestAModelRunningShowsClaudeIsSignedIn(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, triageBatch+1) // two batches
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	f.reset()
+	f.say("1", sortedOne)
+	f.say("default", freeOutage)
+	e.s.emailPass(e.ctx, triggerRetry)
+	if it, _ := itemByKey(t, e, "email-triage"); it.Title != "Email isn't being sorted" || e.s.st.Get("email:triage-failing") != failingOther || !e.s.emailRetryAt().IsZero() {
+		t.Fatalf("a batch was sorted, so Claude is signed in: %q, retry %s", it.Title, e.s.emailRetryAt())
+	}
+
+	e, addr, _ = triageEnv(t)
+	f = newScripted(t, e)
+	inbox(t, addr, 1)
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	f.reset()
+	f.say("default", sortedOne)
+	e.s.emailPass(e.ctx, triggerRetry)
+	if _, ok := itemByKey(t, e, "email-triage"); ok || f.n() != 1 {
+		t.Fatalf("sorting it was the proof: %d calls, item still open: %v", f.n(), ok)
+	}
+}
+
 // The login can go at any point in a pass. docket says so, retries, closes
 // nothing, and blames no email.
 func TestLosingTheLoginPartwayBlamesNoEmail(t *testing.T) {
@@ -386,6 +435,20 @@ func TestOnlyClaudeItselfCanReportALoginFailure(t *testing.T) {
 	}
 	if err := callError("x", "", "error_max_budget_usd", &some); !strings.Contains(err.Error(), "error_max_budget_usd") {
 		t.Errorf("the reason is lost: %v", err)
+	}
+
+	// Nor from stderr, which only shows claude refusing its arguments.
+	for sh, want := range map[string]string{
+		`echo EVIL >&2; exit 3`: "claude: exit status 3",
+		`echo '{"is_error":false,"total_cost_usd":0.2,"result":"x"}'; echo EVIL >&2; exit 1`: "claude: exit status 1",
+		`echo EVIL`: "claude: its output wasn't the JSON it was asked for",
+		`echo "error: unknown option '--restricted'" >&2; echo EVIL >&2; exit 1`: "claude: exit status 1 (error: unknown option '--restricted')",
+	} {
+		e, _, _ := triageEnv(t)
+		newScripted(t, e).on("default", sh)
+		if _, err := e.s.testModel(e.ctx); err == nil || err.Error() != want {
+			t.Errorf("%s: %v", sh, err)
+		}
 	}
 
 	// Through a real call: the status alone is enough, and text in the
