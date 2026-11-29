@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type Action struct {
 	Kind    string // approve | decline | choose | answer | handoff | done | dismiss | noise | snooze | stash | unstash | reopen | reclassify | undo | ask | ask-retry
 	Text    string // optional comment / free-form answer / the human's "not worth it" note
 	Option  int    // for choose: index into item.Options
+	Label   string // for choose: the option as the page showed it ("" skips the check)
 	Until   time.Time
 	Project string // for reclassify
 	Urgency string // for reclassify
@@ -64,6 +66,12 @@ func (s *Server) decide(id string, a Action) error {
 		return errors.New("no such item")
 	}
 	defer s.st.Bump()
+	// The agent can change its options while the human is reading them: an
+	// answer is only ever the one they saw.
+	if a.Kind == "choose" && a.Label != "" && a.Option >= 0 && a.Option < len(it.Options) &&
+		!slices.Equal(strings.Fields(a.Label), strings.Fields(it.Options[a.Option])) {
+		return errors.New("the options changed since you opened this: look again, then choose")
+	}
 	// A question, or something the human wants done, goes to an agent and
 	// leaves the item where it is.
 	switch a.Kind {

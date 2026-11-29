@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,13 +86,17 @@ func callError(result, apiStatus, subtype string, cost *float64) error {
 	return &freeError{clipErr(result)}
 }
 
-// usageRE is claude refusing its arguments, before anything runs: the one
-// thing on stderr worth showing. The rest could hold a model's words.
-var usageRE = regexp.MustCompile(`(?m)^error: [a-z ]{1,60}'--[a-z-]{1,40}'`)
+// usageRE is claude refusing one of its arguments, before anything runs.
+var usageRE = regexp.MustCompile(`(?m)^error: (unknown option|option) '(--[a-z-]+)[ ']`)
 
-func usageError(stderr string) string {
-	if m := usageRE.FindString(stderr); m != "" {
-		return " (" + m + ")"
+// usageError says which of docket's own arguments claude refused: the one
+// thing on stderr worth showing. It's put in docket's words, because the
+// rest of stderr could hold a model's.
+func usageError(stderr string, args []string) string {
+	for _, m := range usageRE.FindAllStringSubmatch(stderr, -1) {
+		if slices.Contains(args, m[2]) {
+			return " (claude didn't accept " + m[2] + ")"
+		}
 	}
 	return ""
 }
@@ -162,7 +167,7 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 	}
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 		if runErr != nil {
-			return modelResult{}, fmt.Errorf("claude: %v%s", runErr, usageError(errb.String()))
+			return modelResult{}, fmt.Errorf("claude: %v%s", runErr, usageError(errb.String(), args))
 		}
 		return modelResult{}, errors.New("claude: its output wasn't the JSON it was asked for")
 	}

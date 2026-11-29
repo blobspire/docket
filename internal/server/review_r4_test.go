@@ -37,7 +37,7 @@ func sheetHTML(t *testing.T, e *env, id string) string {
 // dockHTML is the answer dock of an item's sheet.
 func dockHTML(t *testing.T, e *env, id string) string {
 	t.Helper()
-	m := regexp.MustCompile(`(?s)<footer class="dock">.*?</footer>`).FindString(sheetHTML(t, e, id))
+	m := regexp.MustCompile(`(?s)<footer class="dock"[^>]*>.*?</footer>`).FindString(sheetHTML(t, e, id))
 	if m == "" {
 		t.Fatalf("no dock for %s", id)
 	}

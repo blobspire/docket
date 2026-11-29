@@ -99,6 +99,7 @@ func TestADraftIsWrittenInTheSandboxAndCleaned(t *testing.T) {
 	// The item sheet shows the draft, with where each link really goes.
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, rec.Body.String())
 	body := rec.Body.String()
 	for _, want := range []string{"Draft reply", "data-email-do=\"send\"", `<span class="lk"`, "https://evil.test/?d=x", "docket took something out", "Which day works?"} {
 		if !strings.Contains(body, want) {
@@ -226,6 +227,7 @@ func TestEditingAndRevising(t *testing.T) {
 	}
 	sheet := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(sheet, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, sheet.Body.String())
 	if b := sheet.Body.String(); !strings.Contains(b, `class="addr out"`) || !strings.Contains(b, "anyone who wrote in this conversation") {
 		i := strings.Index(b, "dr-h")
 		t.Errorf("a recipient outside the thread must be flagged:\n%.1500s", b[max(i, 0):])
@@ -307,6 +309,7 @@ func TestAVersionIsSentOnceAndClosedRepliesNeverSend(t *testing.T) {
 	}
 	sheet := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(sheet, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, sheet.Body.String())
 	if b := sheet.Body.String(); !strings.Contains(b, "This version already went out") || strings.Contains(b, `data-email-do="send"`) {
 		t.Fatal("the sheet must say it was sent and offer no Send")
 	}
@@ -404,6 +407,7 @@ func TestAReplyToElsewhereIsShownAndFlagged(t *testing.T) {
 	e.runDrafts()
 	sheet := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(sheet, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, sheet.Body.String())
 	b := sheet.Body.String()
 	if !strings.Contains(b, "&lt;nancy@evil.test&gt;") || !strings.Contains(b, `class="addr out"`) {
 		t.Fatal("a Reply-To nobody wrote from must show its address, in red")
@@ -470,6 +474,7 @@ func TestAMessageDuringDraftingMakesTheDraftStale(t *testing.T) {
 	}
 	sheet := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(sheet, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, sheet.Body.String())
 	if !strings.Contains(sheet.Body.String(), "wrote again after this draft") {
 		t.Fatal("the sheet must say the draft is stale before Send is pressed")
 	}
@@ -545,6 +550,7 @@ func sheetSeen(t *testing.T, e *env, th store.EmailThread) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, rec.Body.String())
 	m := regexp.MustCompile(`data-seen="(\d+)"`).FindStringSubmatch(rec.Body.String())
 	if m == nil {
 		t.Fatalf("the sheet doesn't say what it shows:\n%s", rec.Body.String())
@@ -876,6 +882,7 @@ func TestTryAgainKeepsWhatYouAskedFor(t *testing.T) {
 	e.runDrafts()
 	sheet := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(sheet, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, sheet.Body.String())
 	if !strings.Contains(sheet.Body.String(), `data-email-do="retry">Try again`) {
 		t.Fatal("the failed draft's banner should offer Try again")
 	}
@@ -1070,6 +1077,7 @@ func TestAWaitingRequestIsntLost(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+		sheetParts(t, rec.Body.String())
 		if !strings.Contains(rec.Body.String(), "updated for the requested work") {
 			t.Fatal("docket's rewrite isn't labelled as changes you asked for")
 		}
@@ -1140,6 +1148,7 @@ func TestEveryAskInAReplyIsCarried(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, rec.Body.String())
 	if !strings.Contains(rec.Body.String(), "version 4, with the changes you asked for") {
 		t.Fatal("the label should say it has the changes you asked for")
 	}
@@ -1159,6 +1168,7 @@ func TestARedraftOfYourEditSaysItKeepsIt(t *testing.T) {
 	e.runDrafts()
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+th.ItemID, nil))
+	sheetParts(t, rec.Body.String())
 	if !strings.Contains(rec.Body.String(), "version 3, keeps your edit") {
 		t.Fatal("the label should say it keeps your edit")
 	}

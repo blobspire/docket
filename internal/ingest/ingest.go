@@ -196,16 +196,6 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok {
 			return nil
 		}
-		if a.Text != "" {
-			text := clip(a.Text, 20000)
-			answered, _, err := answer(s, it, e.ID, sid, r, text)
-			if err == nil && !answered {
-				err = s.AppendToItem(it.ID, text)
-			}
-			if err != nil {
-				return err
-			}
-		}
 		if rec := recordLine(a.Record); rec != "" {
 			if err := s.SetRecord(it.ID, rec); err != nil {
 				return err
@@ -213,6 +203,15 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		for _, ev := range a.Evidence {
 			s.AddEvidence(store.Evidence{SHA256: ev.SHA256, ItemID: it.ID, Name: ev.Name, Mime: ev.Mime, Size: ev.Size})
+		}
+		// Last: once the question is answered, an open page has all of it.
+		if a.Text != "" {
+			text := clip(a.Text, 20000)
+			answered, _, err := answer(s, it, e.ID, sid, r, text)
+			if err == nil && !answered {
+				err = s.AppendToItem(it.ID, text)
+			}
+			return err
 		}
 		return nil
 
