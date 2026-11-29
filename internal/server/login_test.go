@@ -273,6 +273,26 @@ func TestSignedOutLastsUntilSomethingShowsOtherwise(t *testing.T) {
 	}
 }
 
+// Signed out takes one call to find out. A batch that failed for free
+// isn't free overall if its test email didn't say what it cost.
+func TestTheTestEmailOnlyRunsWhenItCanTell(t *testing.T) {
+	e, addr, _ := triageEnv(t)
+	f := newScripted(t, e)
+	inbox(t, addr, 1)
+	f.say("default", expiredLogin)
+	e.s.emailPass(e.ctx, "schedule")
+	if f.n() != 1 {
+		t.Fatalf("%d calls to find out Claude is signed out", f.n())
+	}
+	f.reset()
+	f.say("1", freeOutage)
+	f.on("2", "exit 137")
+	e.s.emailPass(e.ctx, triggerRetry)
+	if f.n() != 2 || !e.s.emailRetryAt().IsZero() || e.s.st.Get("email:triage-failing") != failingOther {
+		t.Fatalf("a test email that may have cost money was retried as free (%d calls, retry %s)", f.n(), e.s.emailRetryAt())
+	}
+}
+
 // A model that ran shows Claude is signed in, even if the pass then fails
 // for free. One that sorted something needs no test email to prove it.
 func TestAModelRunningShowsClaudeIsSignedIn(t *testing.T) {
