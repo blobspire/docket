@@ -39,18 +39,50 @@ type modelResult struct {
 }
 
 // loginError is a call that failed because Claude is signed out on this
-// server. claude reports that itself, before any model runs, so its text
-// can't hold anything from an email.
+// server. claude reports that itself, before any model runs.
 type loginError struct{ msg string }
 
 func (e *loginError) Error() string { return "claude: " + e.msg }
 
-var loginRE = regexp.MustCompile(`(?i)^(failed to authenticate|not logged in|invalid api key|oauth token (has |was )?(expired|revoked|been revoked)|api error: 401\b)|please run /login|authentication_error`)
+// freeError is any other failure that claude says cost nothing (an outage, a
+// usage limit): no model ran, so trying again soon is free.
+type freeError struct{ msg string }
 
-// isLoginFailure reports whether claude's error result says it's signed
-// out. Only a call that cost nothing counts: no model wrote that text.
-func isLoginFailure(result, apiStatus string, cost float64) bool {
-	return cost == 0 && (apiStatus == "401" || loginRE.MatchString(strings.TrimSpace(result)))
+func (e *freeError) Error() string { return "claude: " + e.msg }
+
+func signedOut(err error) bool {
+	var l *loginError
+	return errors.As(err, &l)
+}
+
+// isFree reports a failure that claude said cost nothing. One that didn't
+// say (it was killed, or timed out) may have cost something.
+func isFree(err error) bool {
+	var f *freeError
+	return signedOut(err) || errors.As(err, &f)
+}
+
+var (
+	loginRE   = regexp.MustCompile(`(?i)^(failed to authenticate\b|not logged in\b|please run /login\b|invalid api key\b|oauth token (has |was )?(been )?(expired|revoked)\b|api error: 401\b)`)
+	subtypeRE = regexp.MustCompile(`^error_[a-z_]{1,40}$`)
+)
+
+// callError is the error for a call claude says failed. Once a model has
+// run (or may have: claude didn't say it cost nothing), the result can be
+// its words, about an email. They never get into an error, which reaches
+// alerts and the log.
+func callError(result, apiStatus, subtype string, cost *float64) error {
+	result = strings.TrimSpace(result)
+	switch {
+	case cost == nil || *cost != 0:
+		if subtypeRE.MatchString(subtype) {
+			return errors.New("claude: it stopped partway (" + subtype + ")")
+		}
+		return errors.New("claude: it stopped partway")
+	case apiStatus == "401" || loginRE.MatchString(result):
+		return &loginError{clipErr(result)}
+	}
+	return &freeError{clipErr(result)}
 }
 
 // allowedTools is every tool list a model call may get. Anything else is a
@@ -98,6 +130,7 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "DOCKET_INTERNAL=1")
 	cmd.Stdin = strings.NewReader(c.Prompt)
+	cmd.WaitDelay = 10 * time.Second // don't wait on a child that keeps its output open
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	runErr := cmd.Run()
@@ -105,7 +138,8 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 		IsError    bool            `json:"is_error"`
 		Result     string          `json:"result"`
 		Structured json.RawMessage `json:"structured_output"`
-		Cost       float64         `json:"total_cost_usd"`
+		Cost       *float64        `json:"total_cost_usd"`
+		Subtype    string          `json:"subtype"` // error_max_budget_usd, …
 		Session    string          `json:"session_id"`
 		APIStatus  json.RawMessage `json:"api_error_status"` // a number, or null
 	}
@@ -115,12 +149,12 @@ func (s *Server) runModel(ctx context.Context, c modelCall) (modelResult, error)
 		}
 		return modelResult{}, fmt.Errorf("claude output: %w", err)
 	}
-	r := modelResult{Session: res.Session, Cost: res.Cost}
+	r := modelResult{Session: res.Session}
+	if res.Cost != nil {
+		r.Cost = *res.Cost
+	}
 	if res.IsError {
-		if isLoginFailure(res.Result, string(res.APIStatus), res.Cost) {
-			return r, &loginError{clipErr(res.Result)}
-		}
-		return r, errors.New("claude: " + clipErr(res.Result))
+		return r, callError(res.Result, string(res.APIStatus), res.Subtype, res.Cost)
 	}
 	if runErr != nil {
 		return r, fmt.Errorf("claude: %v %s", runErr, clipErr(errb.String()))

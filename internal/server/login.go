@@ -53,13 +53,12 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 	s.st.Set("login:checked_at", strconv.FormatInt(now.Unix(), 10))
 	exp, known := s.loginExpiry(ctx)
 	switch {
+	case s.loginItemCovers():
+		return // whatever the date says, Claude is signed out, and that item says what to do
 	case !known:
 		return
 	case exp.IsZero() || exp.Sub(now) > loginWarnBefore:
 		s.resolveKey(loginKey, "Claude's login is good again")
-		return
-	case !exp.After(now) && s.openKey("email-triage") != "":
-		s.resolveKey(loginKey, "it expired; the email item says what to do")
 		return
 	}
 	exp = exp.In(s.cfg.loc)
@@ -68,7 +67,7 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 		what = "expired " + exp.Format("Mon Jan 2 at 15:04")
 	}
 	s.watch(store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "health", Source: ingest.SrcWatchdog, Machine: where, DedupeKey: loginKey,
-		Project: s.cfg.SystemProject, Urgency: "soon", Due: exp.Format("2006-01-02"),
+		Project: s.cfg.SystemProject, Urgency: "soon",
 		Title: fmt.Sprintf("Claude login on %s %s", where, what),
 		Body: fmt.Sprintf("After that, docket can't sort email, draft replies or route ideas, and sessions on %s can't start. To renew it, run `claude auth login` on %s. This closes itself within an hour of signing in.",
 			where, where)})
@@ -78,9 +77,10 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 // known is false when claude is signed out (a check that fails reports
 // that) or didn't say.
 func (s *Server) loginExpiry(ctx context.Context) (exp time.Time, known bool) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.chiefDefaults().Claude, "auth", "status")
+	cmd.WaitDelay = time.Second // Check now waits for this: never for a child that keeps its output open
 	cmd.Env = append(os.Environ(), "DOCKET_INTERNAL=1")
 	out, _ := cmd.Output() // exits 1 when signed out, and still says so
 	var st struct {

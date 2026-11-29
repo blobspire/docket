@@ -148,7 +148,7 @@ Per account (`[[email.account]]`): `folders` (default `["INBOX"]`), `sent_folder
 
 The Email section says what's wrong, with **Check now** and a link to the item that says what to do. That item shows when docket last tried and when it tries again. Both clear themselves once it works.
 
-- **Claude is signed out on the server.** docket files this at the first failure, then tries again every 10 minutes, so signing in (`claude auth login` on the server) is all it takes. A retry sorts what's already been read; it doesn't read your mail. Trying costs nothing while Claude is signed out. If a retry fails in a way that costs money, the rest waits for the schedule.
+- **Claude is signed out on the server.** docket files this at the first failure, then tries again every 10 minutes, so signing in (`claude auth login` on the server) is all it takes. A retry sorts what's already been read; it doesn't read your mail, and it doesn't move the schedule. docket takes Claude to be signed out until something shows otherwise: sorting works, or a model runs. A failure that Claude says cost nothing (an outage, say) shows neither, so the retries go on, and they cost nothing while Claude is signed out. If you close the item yourself, it comes back at the next check if it's still true.
 - **A login about to expire.** Once an hour docket asks Claude when its login expires (no model runs), and it warns you three days ahead.
 - **Anything else** (an outage, a usage limit) becomes an item after two failed checks, and docket tries again at the next check.
 - **A mailbox docket can't read** becomes an item straight away.

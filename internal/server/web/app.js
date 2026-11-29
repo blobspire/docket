@@ -985,20 +985,26 @@
     } catch (_) {}
   }, 1000);
 
-  // A question to the agent, or an email alert: the open item reloads when
-  // its answer arrives, or when a check finishes.
+  // A question to the agent: the open item reloads when its answer arrives.
+  // An email alert reloads when a check starts or finishes, and only then.
+  // Neither reloads under something you're in the middle of on the sheet.
+  const inUse = (sh) => {
+    const s = getSelection(), a = document.activeElement;
+    return !nscrim.hidden || (s && !s.isCollapsed && sh.contains(s.anchorNode)) || (a && sh.contains(a) && /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName));
+  };
   // The baseline is the version the sheet was drawn at, so an answer that
   // lands before the first check still counts; the sheet keeps its scroll.
   setInterval(async () => {
     const sh = solo ? document : sheetEl();
-    const w = sh && $("[data-asking], [data-live]", sh);
-    if (!w || document.hidden) return;
+    const ask = sh && $("[data-asking]", sh), live = sh && $("[data-live]", sh);
+    if (!(ask || live) || document.hidden || inUse(solo ? $(".sheet", sh) : sh)) return;
     const f = $("[data-reply] textarea", sh);
     if (f && f.value.trim()) return; // don't swap the sheet under a question being typed
     try {
-      const { v } = await (await fetch("/api/version", { signal: timeout(8000) })).json();
+      const { v, check } = await (await fetch("/api/version", { signal: timeout(8000) })).json();
       if (!solo && openId !== sh.dataset.id) return; // another item opened meanwhile
-      if (w.dataset.v && v !== w.dataset.v) {
+      if (inUse(solo ? $(".sheet", sh) : sh)) return; // something started meanwhile
+      if ((ask && ask.dataset.v && v !== ask.dataset.v) || (live && check !== live.dataset.live)) {
         const box = solo ? document.scrollingElement : sheetScroller(sh);
         const top = box ? box.scrollTop : 0;
         if (solo) await reloadSheet();

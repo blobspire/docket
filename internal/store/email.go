@@ -763,13 +763,19 @@ func (s *Store) EndPass(p EmailPass) error {
 }
 
 // LastPass is the most recent finished pass.
-func (s *Store) LastPass() (EmailPass, bool) {
+func (s *Store) LastPass() (EmailPass, bool) { return s.lastPass("") }
+
+func (s *Store) lastPass(and string) (EmailPass, bool) {
 	var p EmailPass
 	err := s.DB.QueryRow(`SELECT id, trigger, started_at, ended_at, read, triaged, reply, digest, skip, answered, cost, error FROM email_passes
-		WHERE ended_at>0 ORDER BY started_at DESC, id DESC LIMIT 1`).Scan(&p.ID, &p.Trigger, &p.StartedAt, &p.EndedAt, &p.Read, &p.Triaged, &p.Reply,
+		WHERE ended_at>0 `+and+` ORDER BY started_at DESC, id DESC LIMIT 1`).Scan(&p.ID, &p.Trigger, &p.StartedAt, &p.EndedAt, &p.Read, &p.Triaged, &p.Reply,
 		&p.Digest, &p.Skip, &p.Answered, &p.Cost, &p.Error)
 	return p, err == nil
 }
+
+// LastCheck is the most recent finished pass that read mail (not a retry,
+// which only sorts).
+func (s *Store) LastCheck() (EmailPass, bool) { return s.lastPass(`AND trigger<>'retry'`) }
 
 // EndStalePasses closes passes left unfinished when the server stopped.
 func (s *Store) EndStalePasses() {

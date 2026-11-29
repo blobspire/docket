@@ -88,7 +88,7 @@
 {{define "emailsecs"}}
 <section class="sec esec" id="email" aria-label="Email that needs you">
   <h2><span>Email · needs you</span>{{if .Rows}} <span class="cnt">{{len .Rows}}</span>{{end}}</h2>
-  <p class="emeta">{{if .Running}}Checking your mail…{{else if .HasPass}}Checked {{ago .Pass.EndedAt}}: {{.Pass.Triaged}} sorted · {{.Pass.Reply}} to answer · {{.Pass.Digest}} to read{{if .Pass.Skip}} · <a href="/email/skipped?pass={{.Pass.ID}}">{{.Pass.Skip}} skipped</a>{{end}}{{else}}Not checked yet{{end}}{{with .Next}} · next at {{.}}{{end}}
+  <p class="emeta">{{if .Running}}Checking your mail…{{else if .HasPass}}{{if eq .Pass.Trigger "retry"}}Sorted what was waiting{{else}}Checked{{end}} {{ago .Pass.EndedAt}}: {{.Pass.Triaged}} sorted · {{.Pass.Reply}} to answer · {{.Pass.Digest}} to read{{if .Pass.Skip}} · <a href="/email/skipped?pass={{.Pass.ID}}">{{.Pass.Skip}} skipped</a>{{end}}{{else}}Not checked yet{{end}}{{with .Next}} · next at {{.}}{{end}}
     <button type="button" class="lnk" data-email-check{{if .Running}} disabled{{end}}>Check now</button></p>
   {{range .Problems}}<p class="banner stuck">{{template "i" "alert"}}<span>{{.Text}}{{with .ItemID}} <a href="/item/{{.}}" data-open="{{.}}">What to do</a>{{end}} <button type="button" class="lnk" data-email-check{{if $.Running}} disabled{{end}}>Check now</button></span></p>{{end}}
   {{if .Rows}}<ol class="rows">{{range .Rows}}{{template "row" .}}{{end}}</ol>{{else}}<p class="muted small">No email needs an answer.</p>{{end}}

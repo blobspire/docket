@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/store"
@@ -239,8 +240,11 @@ func (v itemView) ClosedHow() string {
 			return "You marked it done"
 		case strings.HasPrefix(res, "merged into "):
 			return "Merged into " + strings.TrimPrefix(res, "merged into ")
-		case v.NoStash() && v.Kind != "rule": // an alert docket files and closes itself
-			return strings.TrimSuffix("It cleared: "+res, ": ")
+		case v.NoStash() && v.Kind != "rule" && res != "" && res != "resolved by the agent":
+			// docket closes its own alerts (an agent can too): what it wrote
+			// says why, so no "The agent closed it".
+			r, n := utf8.DecodeRuneInString(res)
+			return string(unicode.ToUpper(r)) + res[n:]
 		case res == "" || res == "resolved by the agent":
 			return "The agent closed it"
 		}
