@@ -239,6 +239,8 @@ func (v itemView) ClosedHow() string {
 			return "You marked it done"
 		case strings.HasPrefix(res, "merged into "):
 			return "Merged into " + strings.TrimPrefix(res, "merged into ")
+		case v.NoStash() && v.Kind != "rule": // an alert docket files and closes itself
+			return strings.TrimSuffix("It cleared: "+res, ": ")
 		case res == "" || res == "resolved by the agent":
 			return "The agent closed it"
 		}

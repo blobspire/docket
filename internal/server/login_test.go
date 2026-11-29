@@ -111,6 +111,9 @@ func TestAnExpiredLoginIsNamedRetriedAndClearsItself(t *testing.T) {
 	if got, _, _ := e.s.st.GetItem(it.ID); got.Status != "done" || got.Resolution != "email is being sorted again" {
 		t.Fatalf("not closed: %s %q", got.Status, got.Resolution)
 	}
+	if sheet := getOK(t, e, "/item/"+it.ID); !strings.Contains(sheet, "It cleared: email is being sorted again") || strings.Contains(sheet, "data-email-check") {
+		t.Fatal("docket closed it, not an agent, and there's nothing left to check")
+	}
 	if !e.s.emailRetryAt().IsZero() || len(e.s.buildEmail(nil, nil, nil).Problems) != 0 {
 		t.Fatal("still retrying, or still warning")
 	}
