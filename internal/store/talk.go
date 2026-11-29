@@ -3,7 +3,6 @@ package store
 import (
 	"crypto/sha256"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -14,8 +13,12 @@ import (
 // re-check replaces. A question changes nothing else about its item.
 //
 // A question goes to the agent that filed the item, to one docket starts for
-// it (a Helper), or, for anything an email wrote, to the locked-down email
-// agent, which can only read.
+// it (a Helper, see helpers.go), or, for anything an email wrote, to the
+// locked-down email agent, which can only read.
+//
+// Who is known to have received a question (Had) decides two things: only
+// they can answer it, and once anyone has it, docket never hands it to
+// another agent unless the human asks it to try again.
 
 // Who a question goes to (Talk.Via): one of these, or a helper's id.
 const (
@@ -26,9 +29,9 @@ const (
 // Where a question is (Talk.Status). An agent's answer has none.
 const (
 	AskWaiting  = "waiting"  // not with an agent yet
-	AskSent     = "sent"     // an agent has it, or it's on its way there
+	AskSent     = "sent"     // an agent has it (Had says which), or it's on its way to one
 	AskAnswered = "answered" // an answer came
-	AskFailed   = "failed"   // it won't be answered (Error says why)
+	AskFailed   = "failed"   // no answer is expected (Error says why); one can still come late
 )
 
 // IsHelper reports whether via is a helper's id.
@@ -36,9 +39,31 @@ func IsHelper(via string) bool { return strings.HasPrefix(via, "help-") }
 
 // Talk is one message of an item's conversation.
 type Talk struct {
-	ID, ItemID, Who, Via, Text, SessionID, Machine, DeliveryID, Status, Error string
-	CreatedAt, SentAt, AnsweredAt, SeenAt                                     int64
-	Voice                                                                     bool // dictated: a word may be wrong
+	ID, ItemID, Who, Via, Text, SessionID, Machine, DeliveryID, Run, Had, Past, Status, Error string
+	CreatedAt, SentAt, GotAt, AnsweredAt, SeenAt                                              int64
+	Voice                                                                                     bool // dictated: a word may be wrong
+}
+
+// A question's Run is the helper's run it's with (or on its way to). Had
+// lists the sessions and runs known to have received it, each between
+// spaces, and GotAt is when docket last heard that one did. Past is what
+// Had held before the human asked to try again.
+
+// HadBy reports whether any of these sessions or runs is known to have
+// received the question, since the human last asked it.
+func (t Talk) HadBy(keys ...string) bool { return anyIn(t.Had, keys) }
+
+// EverHadBy is HadBy, before the human asked to try again too: any of them
+// may answer it.
+func (t Talk) EverHadBy(keys ...string) bool { return anyIn(t.Had, keys) || anyIn(t.Past, keys) }
+
+func anyIn(list string, keys []string) bool {
+	for _, k := range keys {
+		if k != "" && strings.Contains(list, " "+k+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 const talkSchema = `
@@ -51,10 +76,14 @@ CREATE TABLE IF NOT EXISTS talk (
   session_id TEXT NOT NULL DEFAULT '',
   machine TEXT NOT NULL DEFAULT '',
   delivery_id TEXT NOT NULL DEFAULT '',
+  run TEXT NOT NULL DEFAULT '',
+  had TEXT NOT NULL DEFAULT '',
+  past TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   sent_at INTEGER NOT NULL DEFAULT 0,
+  got_at INTEGER NOT NULL DEFAULT 0,
   answered_at INTEGER NOT NULL DEFAULT 0,
   seen_at INTEGER NOT NULL DEFAULT 0,
   voice INTEGER NOT NULL DEFAULT 0,
@@ -62,6 +91,7 @@ CREATE TABLE IF NOT EXISTS talk (
 );
 CREATE INDEX IF NOT EXISTS talk_seq ON talk(seq);
 CREATE INDEX IF NOT EXISTS talk_item ON talk(item_id);
+CREATE INDEX IF NOT EXISTS talk_via ON talk(via, status);
 CREATE INDEX IF NOT EXISTS talk_status ON talk(status);
 CREATE INDEX IF NOT EXISTS talk_unseen ON talk(item_id) WHERE who='agent' AND seen_at=0;
 CREATE TABLE IF NOT EXISTS helpers (
@@ -71,37 +101,99 @@ CREATE TABLE IF NOT EXISTS helpers (
   machine TEXT NOT NULL DEFAULT '',
   dir TEXT NOT NULL DEFAULT '',
   place TEXT NOT NULL DEFAULT '',
-  session_name TEXT NOT NULL DEFAULT '',
+  run TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
-  attempts INTEGER NOT NULL DEFAULT 0,
+  runs INTEGER NOT NULL DEFAULT 0,
   tries INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   started_at INTEGER NOT NULL DEFAULT 0,
-  stopped_at INTEGER NOT NULL DEFAULT 0,
   reset_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS helpers_item ON helpers(item_id);
 CREATE INDEX IF NOT EXISTS helpers_status ON helpers(status);
+CREATE TABLE IF NOT EXISTS helper_runs (
+  name TEXT PRIMARY KEY,
+  helper_id TEXT NOT NULL,
+  machine TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  tried_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS helper_runs_helper ON helper_runs(helper_id);
+CREATE INDEX IF NOT EXISTS helper_runs_state ON helper_runs(state);
+CREATE INDEX IF NOT EXISTS helper_runs_session ON helper_runs(session_id);
 `
 
+// inTx runs fn in one transaction, which an error rolls back. fn must not
+// use the store: the transaction holds its only connection.
+func (s *Store) inTx(fn func(tx *sql.Tx) error) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// changed runs a write that changes conversations (or the helpers in them),
+// and bumps the version pages refresh on. It reports whether it changed
+// anything.
+func (s *Store) changed(q string, args ...any) bool {
+	res, err := s.DB.Exec(q, args...)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.bumpTalk()
+	}
+	return n > 0
+}
+
 // upgradeTalk brings questions asked before conversations existed (the first
-// Ask the agent) into theirs, so their answers still land there. Answered
-// ones are in their item's text already.
+// Ask the agent) into theirs, once, so their answers still land there.
+// Answered ones are in their item's text already.
 func upgradeTalk(db *sql.DB) error {
-	_, err := db.Exec(`INSERT OR IGNORE INTO talk(id, item_id, who, via, text, session_id, machine, delivery_id, status, created_at, sent_at, seq)
-		SELECT d.id, d.item_id, 'you', 'own', d.question, d.session_id, d.machine, d.id, 'sent', d.created_at, d.created_at,
-			(SELECT COALESCE(MAX(seq),0) FROM talk) + ROW_NUMBER() OVER (ORDER BY d.created_at, d.rowid) FROM deliveries d
-		WHERE d.kind='ask' AND d.answered_at=0 AND d.status<>'dropped' AND NOT EXISTS (SELECT 1 FROM talk t WHERE t.delivery_id=d.id)`)
-	return err
+	return (&Store{DB: db}).inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT OR IGNORE INTO kv(k, v) VALUES ('upgrade:talk', '1')`)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil // done already
+		}
+		const old = `d.kind='ask' AND d.answered_at=0 AND d.status<>'dropped' AND d.talk_id=''`
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO talk(id, item_id, who, via, text, session_id, machine, delivery_id, had, status, created_at, sent_at, got_at, seq)
+			SELECT d.id, d.item_id, 'you', 'own', d.question, d.session_id, d.machine, d.id, CASE WHEN d.status='confirmed' THEN ' ' || d.session_id || ' ' ELSE '' END,
+				'sent', d.created_at, d.created_at, COALESCE(d.confirmed_at,0), (SELECT COALESCE(MAX(seq),0) FROM talk) + ROW_NUMBER() OVER (ORDER BY d.created_at, d.rowid)
+			FROM deliveries d WHERE ` + old); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE deliveries AS d SET talk_id=d.id WHERE ` + old)
+		return err
+	})
 }
 
 // nextSeq numbers messages in the order they were stored: their times are
 // whole seconds, and their ids come from different machines' clocks.
 const nextSeq = `(SELECT COALESCE(MAX(seq),0)+1 FROM talk)`
 
-const talkCols = `id, item_id, who, via, text, session_id, machine, delivery_id, status, error, created_at, sent_at, answered_at, seen_at, voice`
+const talkCols = `id, item_id, who, via, text, session_id, machine, delivery_id, run, had, past, status, error, created_at, sent_at, got_at, answered_at, seen_at, voice`
+
+func insertTalk(tx *sql.Tx, verb string, t Talk) error {
+	if t.CreatedAt == 0 {
+		t.CreatedAt = now()
+	}
+	_, err := tx.Exec(verb+` INTO talk(`+talkCols+`, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,`+nextSeq+`)`,
+		t.ID, t.ItemID, t.Who, t.Via, t.Text, t.SessionID, t.Machine, t.DeliveryID, t.Run, t.Had, t.Past, t.Status, t.Error, t.CreatedAt, t.SentAt, t.GotAt, t.AnsweredAt, t.SeenAt, boolInt(t.Voice))
+	return err
+}
 
 func (s *Store) talk(where string, args ...any) ([]Talk, error) {
 	rows, err := s.DB.Query(`SELECT `+talkCols+` FROM talk `+where+` ORDER BY seq`, args...)
@@ -112,7 +204,8 @@ func (s *Store) talk(where string, args ...any) ([]Talk, error) {
 	var out []Talk
 	for rows.Next() {
 		var t Talk
-		if err := rows.Scan(&t.ID, &t.ItemID, &t.Who, &t.Via, &t.Text, &t.SessionID, &t.Machine, &t.DeliveryID, &t.Status, &t.Error, &t.CreatedAt, &t.SentAt, &t.AnsweredAt, &t.SeenAt, &t.Voice); err != nil {
+		if err := rows.Scan(&t.ID, &t.ItemID, &t.Who, &t.Via, &t.Text, &t.SessionID, &t.Machine, &t.DeliveryID, &t.Run, &t.Had, &t.Past, &t.Status, &t.Error,
+			&t.CreatedAt, &t.SentAt, &t.GotAt, &t.AnsweredAt, &t.SeenAt, &t.Voice); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -126,27 +219,27 @@ func (s *Store) bumpTalk() {
 
 // talkDigest changes when a conversation does, or when the session of a
 // helper that's working on a question does (it starts waiting for the
-// human, say, or its link arrives): open sheets refresh to show it.
+// human, say): the lists refresh to show it.
 func (s *Store) talkDigest() string {
-	h := sha256.New()
-	rows, err := s.DB.Query(`SELECT h.id, COALESCE(se.state,''), COALESCE(se.waiting_for,''), COALESCE(se.bridge_id,'') FROM helpers h JOIN sessions se ON se.id=h.session_id
-		WHERE EXISTS (SELECT 1 FROM talk t WHERE t.via=h.id AND t.who='you' AND t.status IN ('waiting','sent')) ORDER BY h.id`)
+	sum := sha256.New()
+	rows, err := s.DB.Query(`SELECT DISTINCT h.id, COALESCE(se.state,'') FROM talk t JOIN helpers h ON h.id=t.via JOIN sessions se ON se.id=h.session_id
+		WHERE t.status IN ('waiting','sent') ORDER BY h.id`)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var id, state, waiting, bridge string
-			rows.Scan(&id, &state, &waiting, &bridge)
-			fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\n", id, state, waiting, bridge)
+			var id, state string
+			rows.Scan(&id, &state)
+			fmt.Fprintf(sum, "%q %q\n", id, state)
 		}
 		rows.Close()
 	}
-	return s.Get("talk:version") + "-" + fmt.Sprintf("%x", h.Sum(nil)[:4])
+	return s.Get("talk:version") + "-" + fmt.Sprintf("%x", sum.Sum(nil)[:4])
 }
 
 // TalkStamp changes when an item's conversation does, or when anything
 // its sheet says about an unanswered question does.
 func (s *Store) TalkStamp(itemID string) string {
-	rows, err := s.DB.Query(`SELECT t.id, t.status, t.error, COALESCE(se.bridge_id,''), t.status IN ('waiting','sent'), COALESCE(d.status,''), COALESCE(d.method,''), COALESCE(d.error,''),
+	rows, err := s.DB.Query(`SELECT t.id, t.status, t.error, COALESCE(se.bridge_id,''), t.status IN ('waiting','sent'), t.had, COALESCE(d.status,''), COALESCE(d.method,''), COALESCE(d.error,''),
 			COALESCE(h.status,''), COALESCE(h.error,''), COALESCE(h.machine,''), COALESCE(se.state,''), COALESCE(se.waiting_for,'')
 		FROM talk t LEFT JOIN deliveries d ON d.id=t.delivery_id LEFT JOIN helpers h ON h.id=t.via LEFT JOIN sessions se ON se.id=h.session_id
 		WHERE t.item_id=? ORDER BY t.seq`, itemID)
@@ -156,9 +249,9 @@ func (s *Store) TalkStamp(itemID string) string {
 	defer rows.Close()
 	sum, n := sha256.New(), 0
 	for rows.Next() {
-		var f [12]string
+		var f [13]string
 		var open bool
-		rows.Scan(&f[0], &f[1], &f[2], &f[3], &open, &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], &f[10], &f[11])
+		rows.Scan(&f[0], &f[1], &f[2], &f[3], &open, &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], &f[10], &f[11], &f[12])
 		if !open {
 			clear(f[4:]) // where its agent is now says nothing about a question that's settled
 		}
@@ -173,11 +266,24 @@ func (s *Store) TalkStamp(itemID string) string {
 
 // AddTalk adds a message to its item's conversation.
 func (s *Store) AddTalk(t Talk) error {
-	if t.CreatedAt == 0 {
-		t.CreatedAt = now()
+	err := s.inTx(func(tx *sql.Tx) error { return insertTalk(tx, `INSERT`, t) })
+	if err == nil {
+		s.bumpTalk()
 	}
-	_, err := s.DB.Exec(`INSERT INTO talk(`+talkCols+`, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,`+nextSeq+`)`,
-		t.ID, t.ItemID, t.Who, t.Via, t.Text, t.SessionID, t.Machine, t.DeliveryID, t.Status, t.Error, t.CreatedAt, t.SentAt, t.AnsweredAt, t.SeenAt, boolInt(t.Voice))
+	return err
+}
+
+// AskOwn adds a question for the session that filed its item, together with
+// the delivery that carries it.
+func (s *Store) AskOwn(q Talk, d Delivery) error {
+	q.DeliveryID, d.TalkID = d.ID, q.ID
+	q.Status, q.SentAt = AskSent, now()
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := insertTalk(tx, `INSERT`, q); err != nil {
+			return err
+		}
+		return insertDelivery(tx, d)
+	})
 	if err == nil {
 		s.bumpTalk()
 	}
@@ -210,62 +316,108 @@ func (s *Store) Questions(via string, statuses ...string) ([]Talk, error) {
 	return s.talk(q, args...)
 }
 
-// ClaimQuestion moves a question from one stage to another. It reports
-// whether this call did (false: it had already moved on).
-func (s *Store) ClaimQuestion(id, from, to, deliveryID, errText string) bool {
-	t := now()
-	res, err := s.DB.Exec(`UPDATE talk SET status=?, error=?, delivery_id=CASE WHEN ?<>'' THEN ? ELSE delivery_id END,
-		sent_at=CASE WHEN ?='sent' THEN ? WHEN ?='waiting' THEN 0 ELSE sent_at END, seen_at=0 WHERE id=? AND who='you' AND status=?`,
-		to, errText, deliveryID, deliveryID, to, t, to, id, from)
-	if err != nil {
-		return false
-	}
-	n, _ := res.RowsAffected()
-	if n > 0 {
-		s.bumpTalk()
-	}
-	return n > 0
+// TakeQuestion marks a waiting question as being worked on (the email agent,
+// which runs inside docket). It reports whether this call did.
+func (s *Store) TakeQuestion(id string) bool {
+	return s.changed(`UPDATE talk SET status='sent', sent_at=? WHERE id=? AND who='you' AND status='waiting'`, now(), id)
 }
 
-// FailQuestions marks a helper's unanswered questions as failed.
-func (s *Store) FailQuestions(via, why string) error {
-	_, err := s.DB.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE who='you' AND via=? AND status IN ('waiting','sent')`, why, via)
+// PutBackQuestion undoes TakeQuestion: nothing came of it.
+func (s *Store) PutBackQuestion(id string) bool {
+	return s.changed(`UPDATE talk SET status='waiting', sent_at=0 WHERE id=? AND who='you' AND status='sent'`, id)
+}
+
+// FailQuestion gives up on an unanswered question. It reports whether this
+// call did.
+func (s *Store) FailQuestion(id, why string) bool {
+	return s.changed(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE id=? AND who='you' AND status IN ('waiting','sent')`, why, id)
+}
+
+// RetryQuestion sends a failed question again, because the human asked to.
+// Only one of two presses at once does. A helper gets a full set of tries,
+// on every machine; one that had failed starts afresh, and what was left of
+// its last run is stopped.
+func (s *Store) RetryQuestion(id string) bool {
+	did := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		var via string
+		if err := tx.QueryRow(`SELECT via FROM talk WHERE id=?`, id).Scan(&via); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE talk SET status='waiting', error='', delivery_id='', run='', sent_at=0, got_at=0, seen_at=0, past=past || had, had='' WHERE id=? AND who='you' AND status='failed'`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		did = true
+		if !IsHelper(via) {
+			return nil
+		}
+		return freshTries(tx, via)
+	})
+	if err != nil || !did {
+		return false
+	}
 	s.bumpTalk()
+	return true
+}
+
+// gotQuestion records that a delivery reached a session (sid, if it said
+// which). The question it carries is that session's from then on, even if
+// docket had put it back to be sent to another: it never has two.
+func gotQuestion(tx *sql.Tx, deliveryID, talkID, deliveredTo, sid string) error {
+	for _, k := range []string{deliveredTo, sid} {
+		if k == "" {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE talk SET had=CASE WHEN had='' THEN ' ' ELSE had END || ? || ' ' WHERE id=? AND instr(had, ' ' || ? || ' ')=0`, k, talkID, k); err != nil {
+			return err
+		}
+	}
+	t := now()
+	_, err := tx.Exec(`UPDATE talk SET got_at=?, sent_at=CASE WHEN status='waiting' THEN ? ELSE sent_at END,
+		delivery_id=CASE WHEN status='waiting' THEN ? ELSE delivery_id END, status=CASE WHEN status='waiting' THEN 'sent' ELSE status END WHERE id=?`, t, t, deliveryID, talkID)
 	return err
 }
 
 // Answer adds an agent's answer to the conversation and marks the questions
-// it answers.
+// it answers. Adding the same answer again changes nothing.
 func (s *Store) Answer(a Talk, questions []Talk) error {
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	t := now()
 	a.Who = "agent"
-	if a.CreatedAt == 0 {
-		a.CreatedAt = t
-	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO talk(`+talkCols+`, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,`+nextSeq+`)`,
-		a.ID, a.ItemID, a.Who, a.Via, a.Text, a.SessionID, a.Machine, "", "", "", a.CreatedAt, 0, 0, 0); err != nil {
-		return err
-	}
-	for _, q := range questions {
-		if _, err := tx.Exec(`UPDATE talk SET status='answered', error='', answered_at=? WHERE id=? AND who='you'`, t, q.ID); err != nil {
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := insertTalk(tx, `INSERT OR IGNORE`, a); err != nil {
 			return err
 		}
-		if q.DeliveryID != "" {
-			if _, err := tx.Exec(`UPDATE deliveries SET answered_at=? WHERE id=? AND answered_at=0`, t, q.DeliveryID); err != nil {
+		t := now()
+		for _, q := range questions {
+			if _, err := tx.Exec(`UPDATE talk SET status='answered', error='', answered_at=? WHERE id=? AND who='you'`, t, q.ID); err != nil {
+				return err
+			}
+			// Whatever still carries it has nothing left to say.
+			if _, err := tx.Exec(`UPDATE deliveries SET answered_at=?, status=CASE WHEN status='pending' THEN 'dropped' ELSE status END WHERE talk_id=? AND answered_at=0`, t, q.ID); err != nil {
 				return err
 			}
 		}
+		return nil
+	})
+	if err == nil {
+		s.bumpTalk()
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.bumpTalk()
-	return nil
+	return err
+}
+
+// SweepQuestions is the backstop that leaves no question hanging: it gives
+// up on one an agent has had for `had` without answering, and on one that
+// still hasn't reached an agent after `unsent` (seconds). A late answer
+// still lands.
+func (s *Store) SweepQuestions(had, unsent int64) {
+	t := now()
+	s.changed(`UPDATE talk SET status='failed', error='no answer after a day (it can still come)', seen_at=0
+		WHERE who='you' AND status='sent' AND had<>'' AND MAX(sent_at, got_at) < ?`, t-had)
+	s.changed(`UPDATE talk SET status='failed', error='it didn''t reach an agent in a week', seen_at=0
+		WHERE who='you' AND status IN ('waiting','sent') AND had='' AND via<>'email' AND MAX(created_at, sent_at) < ?`, t-unsent)
 }
 
 // TalkState is what an item's row says about its conversation.
@@ -273,24 +425,31 @@ type TalkState struct {
 	Unseen  int   // answers you haven't opened
 	Pending bool  // a question an agent is still on
 	Failed  bool  // a question you haven't seen fail
-	At      int64 // when its latest message was written
+	At      int64 // when the latest of those was written
 }
 
-// TalkStates is the state of every conversation with something to show.
+// TalkStates is the state of every conversation with something to show. It
+// runs on every page, so it reads only those messages (each by an index).
 func (s *Store) TalkStates() map[string]TalkState {
 	out := map[string]TalkState{}
-	rows, err := s.DB.Query(`SELECT item_id, SUM(who='agent' AND seen_at=0), MAX(who='you' AND status IN ('waiting','sent')),
-		MAX(who='you' AND status='failed' AND seen_at=0), MAX(created_at) FROM talk GROUP BY item_id`)
+	rows, err := s.DB.Query(`SELECT item_id, 1, 0, 0, created_at FROM talk WHERE who='agent' AND seen_at=0
+		UNION ALL SELECT item_id, 0, 1, 0, created_at FROM talk WHERE status IN ('waiting','sent') AND who='you'
+		UNION ALL SELECT item_id, 0, 0, 1, created_at FROM talk WHERE status='failed' AND who='you' AND seen_at=0`)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var st TalkState
-		if rows.Scan(&id, &st.Unseen, &st.Pending, &st.Failed, &st.At) == nil && (st.Unseen > 0 || st.Pending || st.Failed) {
-			out[id] = st
+		var unseen, pending, failed int
+		var at int64
+		if rows.Scan(&id, &unseen, &pending, &failed, &at) != nil {
+			continue
 		}
+		st := out[id]
+		st.Unseen += unseen
+		st.Pending, st.Failed, st.At = st.Pending || pending > 0, st.Failed || failed > 0, max(st.At, at)
+		out[id] = st
 	}
 	return out
 }
@@ -309,133 +468,4 @@ func (s *Store) SeeTalk(itemID, upTo string) error {
 		s.bumpTalk()
 	}
 	return nil
-}
-
-// ---- helpers: the agents docket starts to answer a question -----------------
-
-// A helper's status.
-const (
-	HelpQueued   = "queued"   // waiting for a place to run
-	HelpAway     = "away"     // waiting for a laptop to wake up
-	HelpStarting = "starting" // its session is being started
-	HelpRunning  = "running"  // its session has reported in (it may be idle, or ended and resumable)
-	HelpFailed   = "failed"   // it couldn't start, or ended without answering
-)
-
-// Helper is an agent session docket started to answer questions about one
-// item.
-type Helper struct {
-	ID, ItemID, Status, Machine, Dir, Place, SessionName, SessionID, Error string
-	Attempts                                                               int // sessions started, ever (each gets its own name)
-	Tries                                                                  int // sessions started since the human last asked
-	CreatedAt, UpdatedAt, StartedAt, StoppedAt                             int64
-	ResetAt                                                                int64 // the human asked for a fresh try: earlier failed starts no longer count
-}
-
-const helperCols = `id, item_id, status, machine, dir, place, session_name, session_id, error, attempts, tries, created_at, updated_at, started_at, stopped_at, reset_at`
-
-func scanHelper(sc interface{ Scan(...any) error }) (Helper, error) {
-	var h Helper
-	err := sc.Scan(&h.ID, &h.ItemID, &h.Status, &h.Machine, &h.Dir, &h.Place, &h.SessionName, &h.SessionID, &h.Error, &h.Attempts, &h.Tries, &h.CreatedAt, &h.UpdatedAt, &h.StartedAt, &h.StoppedAt, &h.ResetAt)
-	return h, err
-}
-
-// AddHelper stores a new helper.
-func (s *Store) AddHelper(h Helper) error {
-	t := now()
-	_, err := s.DB.Exec(`INSERT INTO helpers(`+helperCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		h.ID, h.ItemID, h.Status, h.Machine, h.Dir, h.Place, h.SessionName, h.SessionID, h.Error, h.Attempts, h.Tries, t, t, h.StartedAt, h.StoppedAt, h.ResetAt)
-	if err == nil {
-		s.bumpTalk()
-	}
-	return err
-}
-
-// GetHelper returns the helper, or ok=false.
-func (s *Store) GetHelper(id string) (Helper, bool, error) {
-	h, err := scanHelper(s.DB.QueryRow(`SELECT `+helperCols+` FROM helpers WHERE id=?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Helper{}, false, nil
-	}
-	return h, err == nil, err
-}
-
-// EditHelper changes a helper in one transaction. An error from fn cancels
-// the change.
-func (s *Store) EditHelper(id string, fn func(*Helper) error) (Helper, error) {
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return Helper{}, err
-	}
-	defer tx.Rollback()
-	h, err := scanHelper(tx.QueryRow(`SELECT `+helperCols+` FROM helpers WHERE id=?`, id))
-	if err != nil {
-		return Helper{}, fmt.Errorf("no such helper: %w", err)
-	}
-	if err := fn(&h); err != nil {
-		return h, err
-	}
-	h.UpdatedAt = now()
-	if _, err := tx.Exec(`UPDATE helpers SET status=?, machine=?, dir=?, place=?, session_name=?, session_id=?, error=?, attempts=?, tries=?, updated_at=?, started_at=?, stopped_at=?, reset_at=? WHERE id=?`,
-		h.Status, h.Machine, h.Dir, h.Place, h.SessionName, h.SessionID, h.Error, h.Attempts, h.Tries, h.UpdatedAt, h.StartedAt, h.StoppedAt, h.ResetAt, h.ID); err != nil {
-		return h, err
-	}
-	if err := tx.Commit(); err != nil {
-		return h, err
-	}
-	s.bumpTalk()
-	return h, nil
-}
-
-func (s *Store) helperList(where string, args ...any) ([]Helper, error) {
-	rows, err := s.DB.Query(`SELECT `+helperCols+` FROM helpers `+where+` ORDER BY created_at, rowid`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Helper
-	for rows.Next() {
-		h, err := scanHelper(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, h)
-	}
-	return out, rows.Err()
-}
-
-// Helpers lists helpers with any of the statuses, oldest first.
-func (s *Store) Helpers(statuses ...string) ([]Helper, error) {
-	var args []any
-	for _, st := range statuses {
-		args = append(args, st)
-	}
-	return s.helperList(`WHERE status IN (`+placeholders(len(statuses))+`)`, args...)
-}
-
-// HelpersOn lists an item's helpers, oldest first.
-func (s *Store) HelpersOn(itemID string) ([]Helper, error) {
-	return s.helperList(`WHERE item_id=?`, itemID)
-}
-
-// HelperSessionSeen ties a session to the helper it was started as, the
-// first time it reports in. Only the current run counts: a session from an
-// earlier try isn't the helper any more.
-func (s *Store) HelperSessionSeen(id, sessionID, machine, run string) error {
-	h, ok, err := s.GetHelper(id)
-	if err != nil || !ok || sessionID == "" || h.SessionID != "" || run != h.SessionName {
-		return err
-	}
-	_, err = s.EditHelper(id, func(x *Helper) error {
-		if x.SessionID != "" || run != x.SessionName {
-			return nil
-		}
-		x.SessionID = sessionID
-		if machine != "" {
-			x.Machine = machine
-		}
-		x.Status, x.Error = HelpRunning, ""
-		return nil
-	})
-	return err
 }

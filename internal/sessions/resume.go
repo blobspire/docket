@@ -20,7 +20,7 @@ var ideaOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}$`)
 // runOK is a tmux name docket gives a session it starts for an idea, or to
 // answer a question about an item: its id and the attempt, so a fresh try
 // never collides with an earlier session.
-var runOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}(-[0-9]{1,4})?$`)
+var runOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}(-[0-9]{1,6})?$`)
 
 // Tmux finds tmux even when PATH lacks it (launchd runs docket sync with
 // /usr/bin:/bin:/usr/sbin:/sbin; Homebrew puts tmux elsewhere).
@@ -166,16 +166,20 @@ func Stop(name string) error {
 
 // Resume restarts a finished session with prompt as its first message.
 func Resume(id, cwd, name, prompt, home string) error {
-	return ResumeIdea(id, cwd, name, "", prompt, home)
+	return ResumeIdea(id, cwd, name, "", prompt, home, nil)
 }
 
 // ResumeIdea is Resume for a session started for an idea or a question: it
-// keeps its DOCKET_IDEA or DOCKET_HELP.
-func ResumeIdea(id, cwd, name, idea, prompt, home string) error {
+// keeps its DOCKET_IDEA or DOCKET_HELP, and the claude flags (args) it was
+// started with. Without any, it runs in auto mode.
+func ResumeIdea(id, cwd, name, idea, prompt, home string, args []string) error {
 	if !idOK.MatchString(id) {
 		return fmt.Errorf("bad session id %q", id)
 	}
-	return Start(StartOpts{Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home, Args: []string{"--permission-mode", "auto"}})
+	if len(args) == 0 {
+		args = []string{"--permission-mode", "auto"}
+	}
+	return Start(StartOpts{Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home, Args: args})
 }
 
 func cleanName(name string) string {

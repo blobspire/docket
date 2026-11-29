@@ -27,7 +27,8 @@ type Server struct {
 	emailKick      chan struct{}
 	helpKick       chan struct{}
 	emailAskKick   chan struct{}
-	askMu          sync.Mutex // one question stored at a time, so a repeat is noticed
+	stopFn         func(m Machine, name string) error // tests replace how helpers' sessions are stopped
+	askMu          sync.Mutex                         // one question stored at a time, so a repeat is noticed
 	emailOutKick   chan struct{}
 	drafting       sync.WaitGroup // drafting sessions running
 	pullKick       map[string]chan struct{}

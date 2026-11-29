@@ -26,7 +26,7 @@ const emailAnswerSchema = `{"type":"object","properties":{"answer":{"type":"stri
 func (s *Server) requeueEmailAsks() {
 	qs, _ := s.st.Questions(store.ViaEmail, store.AskSent)
 	for _, q := range qs {
-		s.st.ClaimQuestion(q.ID, store.AskSent, store.AskWaiting, "", "")
+		s.st.PutBackQuestion(q.ID)
 	}
 }
 
@@ -37,15 +37,15 @@ func (s *Server) emailAskTick(ctx context.Context) {
 		return
 	}
 	for _, q := range qs {
-		if ctx.Err() != nil || !s.st.ClaimQuestion(q.ID, store.AskWaiting, store.AskSent, "", "") {
+		if ctx.Err() != nil || !s.st.TakeQuestion(q.ID) {
 			return
 		}
 		text, err := s.askEmail(ctx, q)
 		switch {
 		case ctx.Err() != nil: // docket is stopping: it's asked again at the next start
-			s.st.ClaimQuestion(q.ID, store.AskSent, store.AskWaiting, "", "")
+			s.st.PutBackQuestion(q.ID)
 		case err != nil:
-			s.st.ClaimQuestion(q.ID, store.AskSent, store.AskFailed, "", clipErr(err.Error()))
+			s.st.FailQuestion(q.ID, clipErr(err.Error()))
 			s.log.Printf("email question %s: %v", q.ID, err)
 		default:
 			if err := s.st.Answer(store.Talk{ID: ulid.New(time.Now()), ItemID: q.ItemID, Via: store.ViaEmail, Text: text}, []store.Talk{q}); err != nil {
@@ -94,7 +94,11 @@ func (s *Server) threadOf(it store.Item) (store.EmailThread, bool) {
 	if t, ok := s.st.ThreadByItem(it.ID); ok {
 		return t, true
 	}
-	if i, ok := s.st.IdeaByItem(it.ID); ok && isEmailIdea(i) {
+	i, ok := s.st.IdeaByItem(it.ID)
+	if !ok { // the idea has moved on to another item (it was researched, say)
+		i, ok, _ = s.st.GetIdea(strings.TrimPrefix(it.DedupeKey, "email-work:"))
+	}
+	if ok && isEmailIdea(i) {
 		return s.st.Thread(strings.TrimPrefix(i.Reason, emailIdeaMark))
 	}
 	return store.EmailThread{}, false

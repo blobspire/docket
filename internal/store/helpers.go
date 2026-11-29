@@ -1,0 +1,409 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// Helpers are the agents docket starts to answer questions about one item.
+//
+// A helper works through runs: each is one session docket starts, under its
+// own name ("help-abcdefgh-2"). A run is recorded before it's started and
+// kept until it's known to be stopped, so a session can't be forgotten.
+// Every step below that moves a run or its questions is one transaction:
+// docket can stop anywhere and carry on from a state that makes sense.
+
+// A helper's status.
+const (
+	HelpQueued   = "queued"   // waiting for a place to run
+	HelpAway     = "away"     // waiting for a laptop to wake up
+	HelpStarting = "starting" // its run is being started
+	HelpRunning  = "running"  // its run's session has reported in (it may be idle, or ended and resumable)
+	HelpFailed   = "failed"   // its run didn't start, or there's nowhere to run it
+)
+
+// Helper is an agent docket started to answer questions about one item.
+type Helper struct {
+	ID, ItemID, Status, Machine, Dir, Place, Run, SessionID, Error string
+	Runs                                                           int // runs started, ever (each gets its own name)
+	Tries                                                          int // runs started since the human last asked
+	CreatedAt, UpdatedAt, StartedAt                                int64
+	ResetAt                                                        int64 // when the human last asked: earlier failed starts no longer count
+}
+
+const helperCols = `id, item_id, status, machine, dir, place, run, session_id, error, runs, tries, created_at, updated_at, started_at, reset_at`
+
+func scanHelper(sc interface{ Scan(...any) error }) (Helper, error) {
+	var h Helper
+	err := sc.Scan(&h.ID, &h.ItemID, &h.Status, &h.Machine, &h.Dir, &h.Place, &h.Run, &h.SessionID, &h.Error, &h.Runs, &h.Tries, &h.CreatedAt, &h.UpdatedAt, &h.StartedAt, &h.ResetAt)
+	return h, err
+}
+
+func getHelper(tx *sql.Tx, id string) (Helper, error) {
+	h, err := scanHelper(tx.QueryRow(`SELECT `+helperCols+` FROM helpers WHERE id=?`, id))
+	if err != nil {
+		return h, fmt.Errorf("no such helper: %w", err)
+	}
+	return h, nil
+}
+
+// AskNew adds a question for a new helper, with the helper.
+func (s *Store) AskNew(q Talk, helperID string) error {
+	t := now()
+	q.Via, q.Status = helperID, AskWaiting
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO helpers(id, item_id, status, created_at, updated_at, reset_at) VALUES (?,?,?,?,?,?)`, helperID, q.ItemID, HelpQueued, t, t, t); err != nil {
+			return err
+		}
+		return insertTalk(tx, `INSERT`, q)
+	})
+	if err == nil {
+		s.bumpTalk()
+	}
+	return err
+}
+
+// AskHelper adds a question for a helper already on its item.
+func (s *Store) AskHelper(q Talk) error {
+	q.Status = AskWaiting
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := insertTalk(tx, `INSERT`, q); err != nil {
+			return err
+		}
+		return freshTries(tx, q.Via)
+	})
+	if err == nil {
+		s.bumpTalk()
+	}
+	return err
+}
+
+// freshTries gives a helper a full set of tries, on every machine, because
+// the human just asked. A failed one starts afresh: what was left of its
+// last run is stopped.
+func freshTries(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec(`UPDATE helpers SET tries=0, reset_at=?, updated_at=? WHERE id=?`, now(), now(), id); err != nil {
+		return err
+	}
+	h, err := getHelper(tx, id)
+	if err != nil || h.Status != HelpFailed {
+		return err
+	}
+	return leaveRun(tx, h)
+}
+
+// GetHelper returns the helper, or ok=false.
+func (s *Store) GetHelper(id string) (Helper, bool, error) {
+	h, err := scanHelper(s.DB.QueryRow(`SELECT `+helperCols+` FROM helpers WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Helper{}, false, nil
+	}
+	return h, err == nil, err
+}
+
+func (s *Store) helperList(where string, args ...any) ([]Helper, error) {
+	rows, err := s.DB.Query(`SELECT `+helperCols+` FROM helpers `+where+` ORDER BY created_at, rowid`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Helper
+	for rows.Next() {
+		h, err := scanHelper(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// Helpers lists helpers with any of the statuses, oldest first.
+func (s *Store) Helpers(statuses ...string) ([]Helper, error) {
+	var args []any
+	for _, st := range statuses {
+		args = append(args, st)
+	}
+	return s.helperList(`WHERE status IN (`+placeholders(len(statuses))+`)`, args...)
+}
+
+// HelpersOn lists an item's helpers, oldest first.
+func (s *Store) HelpersOn(itemID string) ([]Helper, error) {
+	return s.helperList(`WHERE item_id=?`, itemID)
+}
+
+// HelperWaits notes why a helper that has no run yet is waiting (status:
+// HelpQueued or HelpAway).
+func (s *Store) HelperWaits(id, status, why string) {
+	s.changed(`UPDATE helpers SET status=?, error=?, updated_at=? WHERE id=? AND status IN ('queued','away')`, status, why, now(), id)
+}
+
+// ---- runs ---------------------------------------------------------------------
+
+// Run states: a run is up (started, being started, or resumable) until
+// docket decides to stop it, and stopped once that has worked.
+const (
+	RunUp      = "up"
+	RunStop    = "stop"
+	RunStopped = "stopped"
+)
+
+// Run is one session docket started for a helper.
+type Run struct {
+	Name, HelperID, Machine, SessionID, State string
+	CreatedAt, TriedAt                        int64 // TriedAt: when docket last tried to stop it
+}
+
+func (s *Store) runs(where string, args ...any) []Run {
+	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, created_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		var r Run
+		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.CreatedAt, &r.TriedAt) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// RunsToStop are the runs still to be stopped.
+func (s *Store) RunsToStop() []Run { return s.runs(`WHERE state='stop'`) }
+
+// HelperRuns are all of a helper's runs, oldest first.
+func (s *Store) HelperRuns(helperID string) []Run { return s.runs(`WHERE helper_id=?`, helperID) }
+
+// RunsOfSession are the runs a session has been.
+func (s *Store) RunsOfSession(sessionID string) []Run {
+	if sessionID == "" {
+		return nil
+	}
+	return s.runs(`WHERE session_id=?`, sessionID)
+}
+
+// GetRun returns a run, or ok=false.
+func (s *Store) GetRun(name string) (Run, bool) {
+	rs := s.runs(`WHERE name=?`, name)
+	if len(rs) == 0 {
+		return Run{}, false
+	}
+	return rs[0], true
+}
+
+// StopRun asks for a run to be stopped, when it's up.
+func (s *Store) StopRun(name string) {
+	s.changed(`UPDATE helper_runs SET state='stop', tried_at=0 WHERE name=? AND state='up'`, name)
+}
+
+// RunStopTried records how a try at stopping a run went. One that was
+// wanted again meanwhile stays up.
+func (s *Store) RunStopTried(name string, stopped bool) {
+	state := RunStop
+	if stopped {
+		state = RunStopped
+	}
+	s.changed(`UPDATE helper_runs SET state=?, tried_at=? WHERE name=? AND state='stop'`, state, now(), name)
+}
+
+// StartRun claims a waiting helper for a new run, and gives that run the
+// helper's waiting questions (they're in the message it starts with). ok is
+// false when the helper or its questions have moved on.
+func (s *Store) StartRun(id, machine, dir, place string) (h Helper, qs []Talk, ok bool, err error) {
+	t := now()
+	err = s.inTx(func(tx *sql.Tx) error {
+		h, err = getHelper(tx, id)
+		if err != nil || (h.Status != HelpQueued && h.Status != HelpAway) {
+			return err
+		}
+		h.Runs++
+		h.Tries++
+		h.Run = fmt.Sprintf("%s-%d", id, h.Runs) // never an earlier run's name
+		res, err := tx.Exec(`UPDATE talk SET status='sent', error='', run=?, delivery_id='', sent_at=?, got_at=0,
+			had=CASE WHEN had='' THEN ' ' ELSE had END || ? || ' ' WHERE via=? AND who='you' AND status='waiting'`, h.Run, t, h.Run, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil // nothing to ask it
+		}
+		h.Status, h.Machine, h.Dir, h.Place, h.SessionID, h.Error, h.StartedAt, h.UpdatedAt = HelpStarting, machine, dir, place, "", "", t, t
+		if _, err := tx.Exec(`UPDATE helpers SET status=?, machine=?, dir=?, place=?, run=?, session_id='', error='', runs=?, tries=?, started_at=?, updated_at=? WHERE id=?`,
+			h.Status, machine, dir, place, h.Run, h.Runs, h.Tries, t, t, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO helper_runs(name, helper_id, machine, state, created_at) VALUES (?,?,?,'up',?)`, h.Run, id, machine, t); err != nil {
+			return err
+		}
+		ok = true
+		return nil
+	})
+	if err != nil || !ok {
+		return h, nil, false, err
+	}
+	s.bumpTalk()
+	qs, err = s.talk(`WHERE via=? AND run=? AND status='sent'`, id, h.Run)
+	return h, qs, err == nil, err
+}
+
+// UndoRun takes back a run that certainly never started: its questions wait
+// again, as if it hadn't been tried.
+func (s *Store) UndoRun(name string) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE helpers SET status='queued', run='', session_id='', error='', tries=MAX(tries-1,0), updated_at=? WHERE run=? AND status='starting'`, now(), name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil // it reported in after all, or docket moved on
+		}
+		if _, err := tx.Exec(`UPDATE talk SET status='waiting', run='', sent_at=0, had=CASE WHEN replace(had, ' ' || ? || ' ', ' ')=' ' THEN '' ELSE replace(had, ' ' || ? || ' ', ' ') END
+			WHERE run=? AND who='you' AND status='sent'`, name, name, name); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`DELETE FROM helper_runs WHERE name=?`, name)
+		return err
+	})
+	s.bumpTalk()
+	return err
+}
+
+// RunSeen ties a session to the run it reports in as, the first time it
+// does. Only a helper's current run counts. One docket had given up on (it
+// took too long) takes its questions back.
+func (s *Store) RunSeen(helperID, sessionID, machine, name string) error {
+	if sessionID == "" || name == "" {
+		return nil
+	}
+	h, ok, err := s.GetHelper(helperID)
+	if err != nil || !ok || h.Run != name || h.SessionID != "" {
+		return err // the usual case: nothing to write
+	}
+	err = s.inTx(func(tx *sql.Tx) error {
+		t := now()
+		res, err := tx.Exec(`UPDATE helpers SET status='running', session_id=?, error='', machine=CASE WHEN ?<>'' THEN ? ELSE machine END, updated_at=?
+			WHERE id=? AND run=? AND session_id='' AND status IN ('starting','failed')`, sessionID, machine, machine, t, helperID, name)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE helper_runs SET session_id=? WHERE name=?`, sessionID, name); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE talk SET got_at=?, error=CASE WHEN status='failed' THEN '' ELSE error END, status=CASE WHEN status='failed' THEN 'sent' ELSE status END
+			WHERE run=? AND who='you' AND status IN ('sent','failed') AND delivery_id=''`, t, name)
+		return err
+	})
+	s.bumpTalk()
+	return err
+}
+
+// FollowUp sends a waiting question to a helper's running session, with the
+// delivery that carries it (which resumes a session that has ended). A stop
+// docket had planned for that run is called off. It reports whether it did:
+// not if the question or the helper has moved on.
+func (s *Store) FollowUp(q Talk, h Helper, d Delivery) bool {
+	did := false
+	d.TalkID = q.ID
+	err := s.inTx(func(tx *sql.Tx) error {
+		cur, err := getHelper(tx, h.ID)
+		if err != nil || cur.Status != HelpRunning || cur.Run != h.Run {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE talk SET status='sent', error='', run=?, delivery_id=?, sent_at=? WHERE id=? AND who='you' AND status='waiting'`, h.Run, d.ID, now(), q.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if err := insertDelivery(tx, d); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE starts SET status='expired', error='withdrawn: it was asked something' WHERE op='stop' AND name=? AND status='pending'`, h.Run); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE helper_runs SET state='up' WHERE name=?`, h.Run); err != nil {
+			return err
+		}
+		did = true
+		return nil
+	})
+	if err != nil || !did {
+		return false
+	}
+	s.bumpTalk()
+	return true
+}
+
+// leaveRun moves a helper on from its run, to wait for a new one. The run is
+// to be stopped. Questions it never got wait for the next run; ones it got
+// and hasn't answered fail, since doing them twice could do harm.
+func leaveRun(tx *sql.Tx, h Helper) error {
+	for _, x := range []struct {
+		q    string
+		args []any
+	}{
+		{`UPDATE helper_runs SET state='stop', tried_at=0 WHERE name=? AND state='up'`, []any{h.Run}},
+		{`UPDATE deliveries SET status='dropped', error='another session has it instead' WHERE status IN ('pending','sent')
+			AND id IN (SELECT delivery_id FROM talk WHERE via=? AND who='you' AND status='sent' AND had='' AND delivery_id<>'')`, []any{h.ID}},
+		{`UPDATE talk SET status='waiting', run='', delivery_id='', sent_at=0 WHERE via=? AND who='you' AND status='sent' AND had=''`, []any{h.ID}},
+		{`UPDATE talk SET status='failed', error='docket lost touch with the agent that has it', seen_at=0 WHERE via=? AND who='you' AND status='sent'`, []any{h.ID}},
+		{`UPDATE helpers SET status='queued', run='', session_id='', error='', updated_at=? WHERE id=?`, []any{now(), h.ID}},
+	} {
+		if _, err := tx.Exec(x.q, x.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LeaveRun moves a helper on from its current run (see leaveRun), if that's
+// still its run.
+func (s *Store) LeaveRun(h Helper) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		cur, err := getHelper(tx, h.ID)
+		if err != nil || cur.Run != h.Run || cur.Status != h.Status {
+			return err
+		}
+		return leaveRun(tx, cur)
+	})
+	s.bumpTalk()
+	return err
+}
+
+// FailHelper gives up on a helper, if it's still at the stage it was seen
+// at, and on its unanswered questions. It keeps its run: if that session
+// reports in after all, it carries on.
+func (s *Store) FailHelper(h Helper, why string) bool {
+	did := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE helpers SET status='failed', error=?, updated_at=? WHERE id=? AND status=? AND run=?`, why, now(), h.ID, h.Status, h.Run)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		did = true
+		_, err = tx.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE via=? AND who='you' AND status IN ('waiting','sent')`, why, h.ID)
+		return err
+	})
+	if err != nil || !did {
+		return false
+	}
+	s.bumpTalk()
+	return true
+}
+
+// StopUnseenRuns stops what's left of runs docket gave up on, when their
+// session hasn't reported in for that long (seconds): one stuck on its first
+// screen would otherwise stay open for good.
+func (s *Store) StopUnseenRuns(after int64) {
+	s.changed(`UPDATE helper_runs SET state='stop', tried_at=0 WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
+}

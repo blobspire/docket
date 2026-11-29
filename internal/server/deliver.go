@@ -37,6 +37,7 @@ type Action struct {
 	Project string // for reclassify
 	Urgency string // for reclassify
 	To      string // for ask: which agent (askTarget.Via; "" for the default). For ask-retry: the question
+	ID      string // for ask: the sender's name for this send, so sending it again asks once
 	// For undo: only if this is still the latest decision (0: whatever is).
 	Decision int64
 }
@@ -67,7 +68,7 @@ func (s *Server) decide(id string, a Action) error {
 	// leaves the item where it is.
 	switch a.Kind {
 	case "ask":
-		return s.Ask(it, a.Text, a.To, false)
+		return s.Ask(it, a.ID, a.Text, a.To, false)
 	case "ask-retry":
 		return s.RetryAsk(it.ID, a.To)
 	}
@@ -576,8 +577,8 @@ func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d sto
 func (s *Server) resumeName(sess store.Session) (name, idea string) {
 	if store.IsHelper(sess.Idea) {
 		run := sess.Idea
-		if h, ok, _ := s.st.GetHelper(sess.Idea); ok && h.SessionID == sess.ID && h.SessionName != "" {
-			run = h.SessionName
+		if h, ok, _ := s.st.GetHelper(sess.Idea); ok && h.SessionID == sess.ID && h.Run != "" {
+			run = h.Run
 		}
 		return run, sess.Idea
 	}
@@ -605,8 +606,8 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	}
 	name, idea := s.resumeName(sess)
 	args := []string{"session", "resume", "--id", d.SessionID, "--cwd", sess.Cwd, "--name", name}
-	if idea != "" {
-		args = append(args, "--idea", idea)
+	if idea != "" { // one docket started keeps the model and permissions it started with
+		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
 	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), args...); err != nil {
 		s.st.DeliveryFailed(d.ID, err.Error())

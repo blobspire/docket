@@ -131,7 +131,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   live_only INTEGER NOT NULL DEFAULT 0,
   quiet INTEGER NOT NULL DEFAULT 0,
   question TEXT NOT NULL DEFAULT '',
-  answered_at INTEGER NOT NULL DEFAULT 0
+  answered_at INTEGER NOT NULL DEFAULT 0,
+  talk_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS deliveries_status ON deliveries(status);
 CREATE TABLE IF NOT EXISTS decisions (
@@ -401,6 +402,7 @@ var added = []struct{ table, column, ddl string }{
 	{"dictations", "ask_item", "TEXT NOT NULL DEFAULT ''"},
 	{"dictations", "ask_to", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "talk_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -1296,21 +1298,26 @@ type Delivery struct {
 	// when the agent's answer was added to the item (0: not yet).
 	Question   string
 	AnsweredAt int64
+	TalkID     string // the question it carries (Talk.ID)
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, talk_id`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.TalkID)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question)
+	return s.inTx(func(tx *sql.Tx) error { return insertDelivery(tx, d) })
+}
+
+func insertDelivery(tx *sql.Tx, d Delivery) error {
+	_, err := tx.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, talk_id) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.TalkID)
 	return err
 }
 
@@ -1360,6 +1367,15 @@ func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
 	return n == 1
 }
 
+// GetDelivery returns a delivery, or ok=false.
+func (s *Store) GetDelivery(id string) (Delivery, bool) {
+	ds, err := s.deliveries(`WHERE id=?`, id)
+	if err != nil || len(ds) == 0 {
+		return Delivery{}, false
+	}
+	return ds[0], true
+}
+
 func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
 	return s.deliveries(`WHERE item_id=? ORDER BY created_at`, itemID)
 }
@@ -1377,14 +1393,24 @@ func (s *Store) DeliveryFailed(id, msg string) error {
 }
 
 // ConfirmDelivery marks the delivery with this nonce confirmed and its item delivered.
-func (s *Store) ConfirmDelivery(nonce string) (bool, error) {
-	var id, itemID string
-	err := s.DB.QueryRow(`SELECT id, item_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID)
+func (s *Store) ConfirmDelivery(nonce string) (bool, error) { return s.ConfirmDeliveryBy(nonce, "") }
+
+// ConfirmDeliveryBy is ConfirmDelivery by a session ("" if it didn't say
+// which). A question it carries is that session's from then on.
+func (s *Store) ConfirmDeliveryBy(nonce, sid string) (bool, error) {
+	var id, itemID, talkID, to string
+	err := s.DB.QueryRow(`SELECT id, item_id, talk_id, session_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID, &talkID, &to)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if talkID != "" {
+		if err := s.inTx(func(tx *sql.Tx) error { return gotQuestion(tx, id, talkID, to, sid) }); err != nil {
+			return false, err
+		}
+		s.bumpTalk()
 	}
 	t := now()
 	res, err := s.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE id=? AND status!='confirmed'`, t, id)

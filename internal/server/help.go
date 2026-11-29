@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,17 +22,21 @@ import (
 // By default the question goes to the agent that filed the item, which has
 // the context. When there isn't one (docket filed the item), or it can't be
 // reached now, docket starts one: a helper, in the project's folder, told
-// everything about the item. Anything an email wrote goes only to the
-// locked-down email agent (email_ask.go). Asking never answers the item,
-// approves anything or moves it.
+// everything about the item. Nothing an email wrote ever goes to a helper:
+// it goes to the locked-down email agent (email_ask.go), or, once you've
+// approved the work it proposed, to the session building that. Asking never
+// answers the item, approves anything or moves it.
 
 const (
-	helpStartWithin = 6 * time.Minute  // a helper's session that hasn't reported in by then didn't start
-	helpLaptopStart = 30 * time.Minute // a laptop took a start and never said how it went
-	helpNudgeAfter  = 3 * time.Minute  // idle this long without adding its answer: remind it, once
-	helpGiveUpAfter = 30 * time.Minute // still idle, still nothing: it isn't going to answer
-	helpStopAfter   = 30 * time.Minute // idle with nothing left to answer: stop its session
-	helpTries       = 4                // failed attempts to reach its session before another starts, and the most that start unasked
+	helpStartWithin = 6 * time.Minute    // a run that hasn't reported in by then didn't start
+	helpLaptopStart = 30 * time.Minute   // a laptop took a start and never said how it went
+	helpUnread      = 15 * time.Minute   // a follow-up its session could have read by now
+	helpNudgeAfter  = 3 * time.Minute    // quiet this long without adding its answer: remind it, once
+	helpGiveUpAfter = 30 * time.Minute   // still quiet, still nothing: it isn't going to answer
+	helpStopAfter   = 30 * time.Minute   // quiet with nothing left to answer: stop its run
+	helpTries       = 4                  // failed tries at reaching a session before another starts, and the most that start unasked
+	askDay          = 24 * time.Hour     // an agent has had a question this long: no answer is expected
+	askWeek         = 7 * 24 * time.Hour // a question hasn't reached anyone in this long
 )
 
 // maxQuestion bounds what the human types (or dictates) to an agent.
@@ -50,22 +55,18 @@ type askTarget struct {
 // askTargets are the agents that can take a question about an item, the
 // default first.
 func (s *Server) askTargets(it store.Item) []askTarget {
-	if s.emailOnly(it) {
-		if !s.cfg.Email.On() {
-			return nil
-		}
-		return []askTarget{{store.ViaEmail, "The email agent", "It can read the email and the project's code, and nothing else: it answers, but can't do anything."}}
+	if s.fromEmail(it) {
+		return s.emailTargets(it)
 	}
 	fresh := askTarget{askNew, "A new agent", s.freshDetail(it)}
 	own, ready, hasOwn := s.ownTarget(it)
 	helper, hasHelper := s.helperTarget(it)
 
 	lastVia := ""
-	if talk, _ := s.st.TalkOn(it.ID); len(talk) > 0 {
-		for _, m := range talk {
-			if m.Who == "you" {
-				lastVia = m.Via
-			}
+	talk, _ := s.st.TalkOn(it.ID)
+	for _, m := range talk {
+		if m.Who == "you" {
+			lastVia = m.Via
 		}
 	}
 	var out []askTarget
@@ -86,16 +87,29 @@ func (s *Server) askTargets(it store.Item) []askTarget {
 	return out
 }
 
-// emailOnly reports an item written from an email, which only the
-// locked-down email agent may read: a reply, or proposed work nobody has
-// approved. Once a proposal is approved and its build session is running,
-// that session (which got the approved plan, never the email) is its agent.
-func (s *Server) emailOnly(it store.Item) bool {
-	if it.Kind != "email" && it.Source != SrcEmail && it.Project != emailProject {
-		return false
+// fromEmail reports an item written from an email: a reply, or work one led
+// docket to propose (approved or not). Its text can hold the sender's words,
+// so it never goes to a helper.
+func (s *Server) fromEmail(it store.Item) bool {
+	return it.Kind == "email" || it.Source == SrcEmail || it.Project == emailProject
+}
+
+// emailTargets are who can take a question about an item written from an
+// email: the session building work you approved (which got the approved
+// plan, never the email), and the email agent, which can only read.
+func (s *Server) emailTargets(it store.Item) []askTarget {
+	var out []askTarget
+	if s.cfg.Email.On() {
+		out = append(out, askTarget{store.ViaEmail, "The email agent", "It can read the email and the project's code, and nothing else: it answers, but can't do anything."})
 	}
-	_, building := s.buildSession(it)
-	return !building
+	if _, building := s.buildSession(it); building {
+		if own, ready, ok := s.ownTarget(it); ok && ready {
+			out = append([]askTarget{own}, out...)
+		} else if ok {
+			out = append(out, own)
+		}
+	}
+	return out
 }
 
 // buildSession is the session building an approved email proposal.
@@ -113,8 +127,8 @@ func (s *Server) buildSession(it store.Item) (store.Session, bool) {
 
 // ownSession is the session that filed an item (or is building it).
 func (s *Server) ownSession(it store.Item) (store.Session, bool) {
-	if sess, ok := s.buildSession(it); ok {
-		return sess, true
+	if s.fromEmail(it) {
+		return s.buildSession(it)
 	}
 	if it.SessionID == "" || it.Source != ingest.SrcCLI || it.Kind == "rule" {
 		return store.Session{}, false
@@ -128,8 +142,9 @@ func (s *Server) ownSession(it store.Item) (store.Session, bool) {
 }
 
 // ownTarget is the agent that filed an item. ready is false when a question
-// would only wait there: its laptop is asleep, or the session ended on one
-// (docket can't resume it there), or docket hasn't heard from it.
+// would only wait there: its machine is asleep or can't be reached, its
+// session ended on a laptop (where docket can't resume it), or docket hasn't
+// heard from it.
 func (s *Server) ownTarget(it store.Item) (t askTarget, ready, ok bool) {
 	sess, ok := s.ownSession(it)
 	if !ok {
@@ -152,10 +167,12 @@ func (s *Server) ownTarget(it store.Item) (t askTarget, ready, ok bool) {
 		t.Detail = on + ". Its session ended, so it only gets this if you resume it."
 	case sess.State == "ended" && !resumable(m, sess):
 		return t, false, false
-	case sess.State == "ended":
+	case sess.State == "ended" && !s.downMachines()[m.Name]:
 		t.Detail, ready = on+". Its session ended; docket resumes it.", true
 	case m.Mode == "push" && !s.awakeMachines()[m.Name]:
 		t.Detail = on + ", which is asleep: it gets this when " + m.Name + " wakes up."
+	case s.downMachines()[m.Name]:
+		t.Detail = on + ", which docket can't reach: it gets this when docket can."
 	case sess.State == "":
 		t.Detail = on + ". docket hasn't heard from its session."
 	case sess.State == "busy":
@@ -209,16 +226,29 @@ func resumable(m Machine, sess store.Session) bool {
 	return m.Mode != "push" && sess.Cwd != "" && (sess.Kind == "" || sess.Kind == "interactive" || sess.Kind == "bg")
 }
 
-// Ask sends the human's words about an item to an agent: to is one of
-// askTargets' Via ("" for the default); voice says it was dictated. It
-// changes nothing about the item.
-func (s *Server) Ask(it store.Item, q, to string, voice bool) error {
+var askIDOK = regexp.MustCompile(`^ask-[0-9a-z]{12,32}$`)
+
+// Ask sends the human's words about an item to an agent, and changes nothing
+// about the item. to is one of askTargets' Via ("" for the default). id is
+// the sender's name for this send: sending it again (because the reply to the
+// first try got lost, say) asks once. voice says it was dictated.
+func (s *Server) Ask(it store.Item, id, q, to string, voice bool) error {
 	q = strings.TrimSpace(q)
 	switch {
 	case q == "":
 		return errors.New("type your question first")
 	case utf8.RuneCountInString(q) > maxQuestion:
 		return fmt.Errorf("keep it under %d characters", maxQuestion)
+	}
+	s.askMu.Lock()
+	defer s.askMu.Unlock()
+	if !askIDOK.MatchString(id) {
+		id = ulid.New(time.Now())
+	} else if was, ok := s.st.GetTalk(id); ok {
+		if was.ItemID == it.ID && was.Text == q {
+			return nil
+		}
+		id = ulid.New(time.Now()) // edited since: it's another question
 	}
 	targets := s.askTargets(it)
 	if len(targets) == 0 {
@@ -232,32 +262,19 @@ func (s *Server) Ask(it store.Item, q, to string, voice bool) error {
 		}
 		t = targets[i]
 	}
-	s.askMu.Lock()
-	defer s.askMu.Unlock()
-	// A retry of a send whose reply got lost is the same question.
-	talk, _ := s.st.TalkOn(it.ID)
-	for _, m := range talk {
-		if m.Who == "you" && m.Text == q && (m.Status == store.AskWaiting || m.Status == store.AskSent) && time.Since(time.Unix(m.CreatedAt, 0)) < time.Minute {
-			return nil
-		}
-	}
-	msg := store.Talk{ID: ulid.New(time.Now()), ItemID: it.ID, Who: "you", Via: t.Via, Text: q, Status: store.AskWaiting, Voice: voice}
+	msg := store.Talk{ID: id, ItemID: it.ID, Who: "you", Via: t.Via, Text: q, Status: store.AskWaiting, Voice: voice}
 	switch t.Via {
 	case store.ViaOwn:
 		return s.askOwn(it, msg)
 	case store.ViaEmail:
 		defer kick(s.emailAskKick)
+		return s.st.AddTalk(msg)
 	case askNew:
-		h := store.Helper{ID: ulid.ShortID("help"), ItemID: it.ID, Status: store.HelpQueued}
-		if err := s.st.AddHelper(h); err != nil {
-			return err
-		}
-		msg.Via = h.ID
 		defer kick(s.helpKick)
-	default:
-		defer kick(s.helpKick)
+		return s.st.AskNew(msg, ulid.ShortID("help"))
 	}
-	return s.st.AddTalk(msg)
+	defer kick(s.helpKick)
+	return s.st.AskHelper(msg)
 }
 
 // askOwn sends a question to the agent that filed its item, by the same
@@ -296,15 +313,9 @@ func (s *Server) askOwn(it store.Item, q store.Talk) error {
 	nonce := randomNonce()
 	d := store.Delivery{ID: ulid.New(time.Now()), ItemID: it.ID, Machine: sess.Machine, SessionID: sess.ID, Nonce: nonce,
 		Text: fmt.Sprintf("[docket %s #%s] %s", it.ID, nonce, msg), Kind: "ask", Question: q.Text}
-	q.DeliveryID, q.SessionID, q.Machine, q.Status, q.SentAt = d.ID, sess.ID, sess.Machine, store.AskSent, time.Now().Unix()
-	if err := s.st.AddTalk(q); err != nil {
-		return err
-	}
-	if err := s.add(d); err != nil {
-		s.st.ClaimQuestion(q.ID, store.AskSent, store.AskFailed, "", "docket couldn't send it: "+err.Error())
-		return err
-	}
-	return nil
+	q.SessionID, q.Machine = sess.ID, sess.Machine
+	defer s.kickDeliver()
+	return s.st.AskOwn(q, d)
 }
 
 // voiceNote warns an agent that a question was dictated, and how names that
@@ -320,8 +331,8 @@ func (s *Server) voiceNote(q store.Talk) string {
 	return note + ")"
 }
 
-// RetryAsk tries again on a question that failed. A helper starts afresh,
-// with the conversation so far.
+// RetryAsk asks again what an agent didn't answer. Only the background loop
+// starts and stops sessions, so this just says to.
 func (s *Server) RetryAsk(itemID, questionID string) error {
 	q, ok := s.st.GetTalk(questionID)
 	if !ok || q.ItemID != itemID || q.Who != "you" || q.Status != store.AskFailed {
@@ -332,28 +343,29 @@ func (s *Server) RetryAsk(itemID, questionID string) error {
 		return errors.New("no such item")
 	}
 	switch {
-	case store.IsHelper(q.Via) && !s.emailOnly(it):
-		h, ok, _ := s.st.GetHelper(q.Via)
-		if !ok {
-			return errors.New("that agent is gone: ask again")
-		}
-		s.st.ClaimQuestion(q.ID, store.AskFailed, store.AskWaiting, "", "")
-		s.restartHelper(context.Background(), h, true)
-		kick(s.helpKick)
-		return nil
+	case store.IsHelper(q.Via) && !s.fromEmail(it):
+		defer kick(s.helpKick)
 	case q.Via == store.ViaEmail:
-		s.st.ClaimQuestion(q.ID, store.AskFailed, store.AskWaiting, "", "")
-		kick(s.emailAskKick)
-		return nil
+		defer kick(s.emailAskKick)
+	default:
+		return errors.New("ask it again instead")
 	}
-	return errors.New("ask it again instead")
+	if !s.st.RetryQuestion(q.ID) {
+		return errors.New("it's already being tried again")
+	}
+	return nil
 }
 
 // ---- helpers -----------------------------------------------------------------
 
+// helpTick moves every helper along. It's the only thing that starts or
+// stops their sessions, one at a time, so a start and a stop never cross.
 func (s *Server) helpTick(ctx context.Context) {
-	s.watchHelpers(ctx)
-	s.sendToHelpers(ctx)
+	s.st.SweepQuestions(int64(askDay.Seconds()), int64(askWeek.Seconds()))
+	s.st.StopUnseenRuns(int64(askDay.Seconds()))
+	s.sendToHelpers()
+	s.watchHelpers()
+	s.stopRuns(ctx)
 	s.placeHelpers(ctx)
 }
 
@@ -363,44 +375,36 @@ func (s *Server) openQuestions(h store.Helper) []store.Talk {
 	return qs
 }
 
-// restartHelper puts a helper back in the queue to start a new session,
-// which gets the conversation so far. fresh: the human just asked (again),
-// so it gets a full set of tries, on every machine.
-func (s *Server) restartHelper(ctx context.Context, h store.Helper, fresh bool) {
-	if h.SessionName != "" {
-		s.stopRun(ctx, h.Machine, h.SessionName, h.ID)
+// downMachines are the machines the server reaches itself (not laptops,
+// which come to it) that it can't reach now.
+func (s *Server) downMachines() map[string]bool {
+	out := map[string]bool{}
+	ms, _ := s.st.Machines()
+	for _, m := range ms {
+		if cm, ok := s.cfg.Machine(m.Name); ok && cm.Mode == "pull" && m.FailingSince > 0 {
+			out[m.Name] = true
+		}
 	}
-	for _, q := range s.openQuestions(h) {
-		if q.Status != store.AskSent {
-			continue
-		}
-		if q.DeliveryID != "" {
-			s.st.DeliveryDropped(q.DeliveryID, "a new session has it instead")
-		}
-		s.st.ClaimQuestion(q.ID, store.AskSent, store.AskWaiting, "", "")
-	}
-	s.st.EditHelper(h.ID, func(x *store.Helper) error {
-		x.Status, x.SessionID, x.Error, x.StartedAt, x.StoppedAt = store.HelpQueued, "", "", 0, 0
-		if fresh {
-			x.ResetAt, x.Tries = time.Now().Unix(), 0
-		}
-		return nil
-	})
+	return out
 }
 
-// helperFailed gives up on a helper and the questions it had.
-func (s *Server) helperFailed(h store.Helper, why string) {
-	s.st.EditHelper(h.ID, func(x *store.Helper) error {
-		x.Status, x.Error = store.HelpFailed, why
-		return nil
-	})
-	s.st.FailQuestions(h.ID, why)
-	s.log.Printf("helper %s: %s", h.ID, why)
+// upNow reports that a machine's sessions can get a message now.
+func (s *Server) upNow(m Machine) bool {
+	if m.Mode == "push" {
+		return s.awakeMachines()[m.Name]
+	}
+	return m.Name != "" && !s.downMachines()[m.Name]
+}
+
+func (s *Server) failHelper(h store.Helper, why string) {
+	if s.st.FailHelper(h, why) {
+		s.log.Printf("helper %s: %s", h.ID, why)
+	}
 }
 
 // watchHelpers notices starts that failed, sessions that ended or went quiet
-// without answering, and idle ones with nothing left to do.
-func (s *Server) watchHelpers(ctx context.Context) {
+// without answering, and quiet ones with nothing left to do.
+func (s *Server) watchHelpers() {
 	hs, err := s.st.Helpers(store.HelpStarting, store.HelpRunning)
 	if err != nil {
 		return
@@ -408,111 +412,111 @@ func (s *Server) watchHelpers(ctx context.Context) {
 	now := time.Now()
 	for _, h := range hs {
 		if h.Status == store.HelpStarting {
-			s.watchHelperStart(ctx, h, now)
+			s.watchHelperStart(h, now)
 		} else {
-			s.watchHelperRun(ctx, h, now)
+			s.watchHelperRun(h, now)
 		}
 	}
 }
 
-func (s *Server) watchHelperStart(ctx context.Context, h store.Helper, now time.Time) {
+func (s *Server) watchHelperStart(h store.Helper, now time.Time) {
 	took := now.Sub(time.Unix(h.StartedAt, 0))
-	quiet := fmt.Sprintf("its session on %s never reported in (check `tmux attach -t %s` there)", h.Machine, h.SessionName)
+	quiet := fmt.Sprintf("its session on %s never reported in (check `tmux attach -t %s` there)", h.Machine, h.Run)
 	if m, _ := s.cfg.Machine(h.Machine); m.Mode != "push" {
 		if took > helpStartWithin {
-			s.helperFailed(h, quiet)
+			s.failHelper(h, quiet)
 		}
 		return
 	}
 	starts, _ := s.st.StartsForIdea(h.ID)
 	for _, st := range starts {
-		if st.Op != "start" || st.Name != h.SessionName {
+		if st.Op != "start" || st.Name != h.Run {
 			continue
 		}
 		switch {
-		case st.Status == "failed":
-			s.restartHelper(ctx, h, false) // placement skips a machine its start failed on
-		case st.Status == "pending" && !s.awakeMachines()[h.Machine] && s.st.ExpireStart(st.ID):
-			s.restartHelper(ctx, h, false) // it went to sleep before taking it
+		case st.Status == "failed", // the laptop said why (placement skips it for this helper now)
+			st.Status == "expired", // withdrawn, before docket could say so here
+			st.Status == "pending" && !s.awakeMachines()[h.Machine] && s.st.ExpireStart(st.ID): // it went to sleep before taking it
+			s.st.UndoRun(h.Run)
 		case st.Status == "started" && took > 2*helpStartWithin, st.Status == "sent" && took > helpLaptopStart:
-			s.helperFailed(h, quiet)
+			s.failHelper(h, quiet)
 		}
 		return
 	}
-	s.restartHelper(ctx, h, false) // docket stopped before handing the start out
+	s.st.UndoRun(h.Run) // docket stopped before handing the start out
 }
 
-func (s *Server) watchHelperRun(ctx context.Context, h store.Helper, now time.Time) {
+func (s *Server) watchHelperRun(h store.Helper, now time.Time) {
 	sess, known, _ := s.st.GetSession(h.SessionID)
-	idle := time.Duration(0)
-	if known && sess.State == "idle" {
-		idle = now.Sub(time.Unix(sess.LastEventAt, 0))
-	}
+	var got []store.Talk // what this run has and hasn't answered
+	var since int64      // when it last got one
+	var unread []store.Talk
 	qs := s.openQuestions(h)
-	if len(qs) == 0 {
-		// Nothing left to do. (A follow-up resumes it, or starts afresh.)
-		if idle > helpStopAfter && h.StoppedAt < sess.LastEventAt {
-			s.stopRun(ctx, firstNonEmptyStr(sess.Machine, h.Machine), h.SessionName, h.ID)
-			s.st.EditHelper(h.ID, func(x *store.Helper) error { x.StoppedAt = now.Unix(); return nil })
+	for _, q := range qs {
+		switch {
+		case q.Status != store.AskSent:
+		case q.HadBy(h.Run, h.SessionID):
+			got, since = append(got, q), max(since, q.SentAt, q.GotAt)
+		case q.Had == "":
+			unread = append(unread, q)
 		}
-		return
 	}
-	ds, _ := s.st.ItemDeliveries(h.ItemID)
-	byID := map[string]store.Delivery{}
-	for _, d := range ds {
-		byID[d.ID] = d
+	// Quiet: not working, and not waiting on something in its session. It's
+	// measured from the later of its last event and when docket heard it got
+	// a question (its clock, and late events, can't be trusted to agree).
+	quiet := time.Duration(0)
+	if known && sess.State != "busy" && sess.State != "waiting" && sess.State != "ended" {
+		quiet = now.Sub(time.Unix(max(sess.LastEventAt, since), 0))
+	}
+	switch {
+	case len(qs) == 0:
+		if quiet > helpStopAfter {
+			s.st.StopRun(h.Run) // a follow-up resumes it, or starts another
+		}
+	case len(got) > 0:
+		// What it has comes first: until that's settled, it keeps its run.
+		last := got[len(got)-1]
+		nudged := s.st.Get("help:nudged:"+h.ID) == last.ID
+		why := ""
+		switch {
+		case known && sess.State == "ended" && now.Sub(time.Unix(sess.EndedAt, 0)) > 2*time.Minute:
+			why = "the agent's session ended before it answered"
+		case nudged && quiet > helpGiveUpAfter:
+			why = "the agent stopped without adding an answer; its session shows what it found"
+		case !nudged && quiet > helpNudgeAfter:
+			s.st.Set("help:nudged:"+h.ID, last.ID)
+			nonce := randomNonce()
+			s.add(store.Delivery{ID: ulid.New(now), ItemID: h.ItemID, Machine: sess.Machine, SessionID: sess.ID, Nonce: nonce, Kind: "note",
+				Text: fmt.Sprintf("[docket %s #%s] %s hasn't got your answer: only what you add to the item reaches them. If you have it, run: docket add %s --why \"<your answer>\". If you're still working on it, carry on, and add it when you're done.",
+					h.ItemID, nonce, s.cfg.Person, h.ItemID)})
+		}
+		if why != "" {
+			for _, q := range got {
+				s.st.FailQuestion(q.ID, why)
+			}
+		}
+	case len(unread) > 0 && s.unreachable(h, sess, unread[0], now):
+		s.st.LeaveRun(h)
+	}
+}
+
+// unreachable reports that a follow-up isn't getting to its session, so
+// another one should have it.
+func (s *Server) unreachable(h store.Helper, sess store.Session, q store.Talk, now time.Time) bool {
+	d, ok := s.st.GetDelivery(q.DeliveryID)
+	if !ok || d.Status == "dropped" || d.Status == "pending" && d.Attempts >= helpTries {
+		return true
 	}
 	m, _ := s.cfg.Machine(h.Machine)
-	ended := known && sess.State == "ended" && now.Sub(time.Unix(sess.EndedAt, 0)) > 2*time.Minute
-	var has []store.Talk // what the session has and hasn't answered
-	var since int64      // when it got the last of them
-	for _, q := range qs {
-		if q.Status != store.AskSent {
-			continue
-		}
-		d, ok := byID[q.DeliveryID]
-		switch {
-		case q.DeliveryID == "": // in the message it started with
-			has, since = append(has, q), max(since, q.SentAt)
-		case !ok: // docket stopped before it was queued: send it again
-			s.st.ClaimQuestion(q.ID, store.AskSent, store.AskWaiting, "", "")
-		case d.Status == "confirmed":
-			has, since = append(has, q), max(since, d.ConfirmedAt)
-		case d.Status == "pending" && d.Attempts >= helpTries,
-			ended && m.Mode == "push" && now.Sub(time.Unix(d.CreatedAt, 0)) > 5*time.Minute:
-			// Its session can't be reached (or resumed): start another.
-			s.restartHelper(ctx, h, false)
-			return
-		}
+	if d.Status == "pending" && d.SentAt == 0 && !s.upNow(m) {
+		return false // it goes when the machine is back
 	}
-	if len(has) == 0 {
-		return
-	}
-	last := has[len(has)-1]
-	nudged := s.st.Get("help:nudged:"+h.ID) == last.ID
-	switch {
-	case ended:
-		for _, q := range has {
-			s.st.ClaimQuestion(q.ID, store.AskSent, store.AskFailed, "", "the agent's session ended before it answered")
-		}
-	case idle == 0 || sess.LastEventAt < since:
-		// Working on it, or hasn't started yet.
-	case !nudged && idle > helpNudgeAfter:
-		s.st.Set("help:nudged:"+h.ID, last.ID)
-		nonce := randomNonce()
-		s.add(store.Delivery{ID: ulid.New(now), ItemID: h.ItemID, Machine: sess.Machine, SessionID: sess.ID, Nonce: nonce, Kind: "note",
-			Text: fmt.Sprintf("[docket %s #%s] %s hasn't got your answer: only what you add to the item reaches them. If you have it, run: docket add %s --why \"<your answer>\". If you're still working on it, carry on, and add it when you're done.",
-				h.ItemID, nonce, s.cfg.Person, h.ItemID)})
-	case nudged && idle > helpGiveUpAfter:
-		for _, q := range has {
-			s.st.ClaimQuestion(q.ID, store.AskSent, store.AskFailed, "", "the agent stopped without adding an answer; its session shows what it found")
-		}
-	}
+	return s.upNow(m) && now.Sub(time.Unix(max(q.SentAt, d.SentAt), 0)) > helpUnread
 }
 
 // sendToHelpers delivers follow-ups to helpers already running. One whose
 // session ended is resumed where docket can, and replaced where it can't.
-func (s *Server) sendToHelpers(ctx context.Context) {
+func (s *Server) sendToHelpers() {
 	qs, err := s.st.Questions("", store.AskWaiting)
 	if err != nil {
 		return
@@ -526,148 +530,233 @@ func (s *Server) sendToHelpers(ctx context.Context) {
 		case err != nil:
 			continue
 		case !ok:
-			s.st.ClaimQuestion(q.ID, store.AskWaiting, store.AskFailed, "", "its agent is gone; ask again")
+			s.st.FailQuestion(q.ID, "its agent is gone; ask again")
 			continue
 		case h.Status == store.HelpFailed:
-			s.restartHelper(ctx, h, true)
+			s.st.LeaveRun(h)
 			continue
 		case h.Status != store.HelpRunning:
-			continue // its session starts with these, or gets them once it's up
+			continue // its run starts with these, or gets them once it's up
 		}
 		sess, known, _ := s.st.GetSession(h.SessionID)
 		m, _ := s.cfg.Machine(sess.Machine)
 		if !known || (sess.State == "ended" && !resumable(m, sess)) {
-			s.restartHelper(ctx, h, true)
+			s.st.LeaveRun(h)
 			continue
 		}
 		nonce := randomNonce()
 		d := store.Delivery{ID: ulid.New(time.Now()), ItemID: h.ItemID, Machine: sess.Machine, SessionID: sess.ID, Nonce: nonce, Kind: "ask", Question: q.Text,
 			Text: fmt.Sprintf("[docket %s #%s] %s follows up:\n\n%s%s\n\nAnswer onto the item as before: docket add %s --why \"<your answer>\".", h.ItemID, nonce, s.cfg.Person, q.Text, s.voiceNote(q), h.ItemID)}
-		if s.st.ClaimQuestion(q.ID, store.AskWaiting, store.AskSent, d.ID, "") {
-			s.add(d)
+		if s.st.FollowUp(q, h, d) {
+			s.kickDeliver()
 		}
 	}
 }
 
-// placeHelpers starts sessions for waiting helpers, a few at a time. They
-// have their own limit, so a question never waits behind builds. A helper
-// that has answered everything doesn't count, even while its session is up.
+// stopRuns stops the runs docket is done with, trying again every minute
+// until each is known to be stopped. A laptop does it at its next sync,
+// after any start of that run it was given first.
+func (s *Server) stopRuns(ctx context.Context) {
+	for _, r := range s.st.RunsToStop() {
+		m, ok := s.cfg.Machine(r.Machine)
+		switch {
+		case !ok, time.Since(time.Unix(r.CreatedAt, 0)) > 30*24*time.Hour: // gone, or it never will
+			s.st.RunStopTried(r.Name, true)
+			continue
+		case time.Since(time.Unix(r.TriedAt, 0)) < time.Minute:
+			continue
+		case m.Mode == "push":
+			err := s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "stop", Name: r.Name, IdeaID: r.HelperID})
+			s.st.RunStopTried(r.Name, err == nil)
+			continue
+		}
+		err := s.stopSession(ctx, m, r.Name)
+		s.st.RunStopTried(r.Name, err == nil)
+		if err != nil {
+			s.log.Printf("helper %s: stop %s on %s: %v (docket keeps trying)", r.HelperID, r.Name, m.Name, err)
+		} else if r.SessionID != "" {
+			s.st.PatchSession(r.SessionID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
+		}
+	}
+}
+
+// stopSession ends one session docket started, on a machine the server can
+// reach. Ending one that's gone already works.
+func (s *Server) stopSession(ctx context.Context, m Machine, name string) error {
+	if s.stopFn != nil {
+		return s.stopFn(m, name)
+	}
+	if s.startFn != nil { // tests replace starts; they never stop real sessions
+		return nil
+	}
+	_, err := s.remote(ctx, m, nil, "session", "stop", "--name", name)
+	return err
+}
+
+// placeHelpers starts runs for waiting helpers, a few at a time. They have
+// their own limit, so a question never waits behind builds. Only agents at
+// work count: not one that has answered everything, is waiting for the
+// human in its session, or is on a laptop that's asleep.
 func (s *Server) placeHelpers(ctx context.Context) {
 	hs, err := s.st.Helpers(store.HelpQueued, store.HelpAway, store.HelpStarting, store.HelpRunning)
 	if err != nil {
 		return
 	}
-	busy := 0
+	working := 0
 	for _, h := range hs {
-		if h.Status == store.HelpStarting || h.Status == store.HelpRunning && len(s.openQuestions(h)) > 0 {
-			busy++
+		if s.atWork(h) {
+			working++
 		}
 	}
 	for _, h := range hs {
 		if h.Status != store.HelpQueued && h.Status != store.HelpAway || ctx.Err() != nil {
 			continue
 		}
-		if h.Status == store.HelpAway && time.Since(time.Unix(h.UpdatedAt, 0)) < time.Minute {
+		if h.Status == store.HelpAway && time.Since(time.Unix(h.UpdatedAt, 0)) < awayRetry(h) {
 			continue
 		}
 		if qs, _ := s.st.Questions(h.ID, store.AskWaiting); len(qs) == 0 {
 			continue
 		}
-		if busy >= s.cfg.Ask.MaxRunning {
-			return
+		if working >= s.cfg.Ask.MaxRunning {
+			if h.Error != waitsItsTurn {
+				s.st.HelperWaits(h.ID, store.HelpQueued, waitsItsTurn)
+			}
+			continue
 		}
 		if s.placeHelper(ctx, h) {
-			busy++
+			working++
 		}
+		s.sendToHelpers() // a start can take a while: don't hold up follow-ups
 	}
 }
 
-// placeHelper finds a machine for a helper and starts its session there. A
-// machine where Claude is signed out is skipped for the next best one. It
-// reports whether a start went out.
+const waitsItsTurn = "waiting for another agent to finish"
+
+// awayRetry is how long until docket looks for a place again for a helper
+// that's waiting for a laptop. Waiting because Claude is signed out
+// elsewhere costs a sign-in check each time, so that's rarer.
+func awayRetry(h store.Helper) time.Duration {
+	if strings.Contains(h.Error, "signed out") {
+		return 10 * time.Minute
+	}
+	return time.Minute
+}
+
+func (s *Server) atWork(h store.Helper) bool {
+	switch {
+	case h.Status == store.HelpStarting:
+		return true
+	case h.Status != store.HelpRunning || len(s.openQuestions(h)) == 0:
+		return false
+	}
+	sess, _, _ := s.st.GetSession(h.SessionID)
+	m, _ := s.cfg.Machine(h.Machine)
+	return sess.State != "waiting" && (m.Mode != "push" || s.awakeMachines()[m.Name])
+}
+
+// placeHelper finds a machine for a helper and starts a run there, moving on
+// to the next best one when a run certainly didn't start. It reports whether
+// a start went out.
 func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 	it, ok, err := s.st.GetItem(h.ItemID)
 	if err != nil {
 		return false
 	}
-	if !ok || s.emailOnly(it) { // never reached: Ask checks first
-		s.helperFailed(h, "this item can't go to a new agent")
+	if !ok || s.fromEmail(it) { // Ask checks first; this is the last line
+		s.failHelper(h, "this item can't go to a new agent")
 		return false
 	}
 	skip := s.failedStarts(h.ID, h.ResetAt)
 	if h.Tries >= helpTries {
-		s.helperFailed(h, firstNonEmptyStr(signInHint(skip), fmt.Sprintf("its session didn't work after %d tries", h.Tries)))
+		s.failHelper(h, firstNonEmptyStr(signInHint(skip), fmt.Sprintf("its session didn't work after %d tries", h.Tries)))
 		return false
+	}
+	for m := range s.downMachines() {
+		skip[m] = "docket can't reach it"
+	}
+	for _, r := range s.st.HelperRuns(h.ID) {
+		if r.State == store.RunStop {
+			skip[r.Machine] = "an earlier session there hasn't been stopped yet"
+		}
 	}
 	for {
 		sp, away, err := s.helperSpot(ctx, it, skip)
 		if _, again := skip[sp.m.Name]; err == nil && away == "" && again {
 			err = errors.New("there's nowhere else to run it")
 		}
-		if err != nil {
-			s.helperFailed(h, firstNonEmptyStr(signInHint(skip), err.Error()))
+		switch {
+		case err != nil:
+			s.failHelper(h, noPlace(skip, err))
 			return false
-		}
-		if away != "" {
+		case away != "":
 			note := "waiting for " + away + " to wake up"
 			if hint := signInHint(skip); hint != "" {
 				note += ". " + hint
 			}
-			s.st.EditHelper(h.ID, func(x *store.Helper) error {
-				if x.Status == store.HelpQueued || x.Status == store.HelpAway {
-					x.Status, x.Error = store.HelpAway, note
-				}
-				return nil
-			})
+			s.st.HelperWaits(h.ID, store.HelpAway, note)
 			return false
 		}
-		if err := s.startHelper(ctx, h.ID, it, sp); err == nil {
+		run, qs, ok, err := s.st.StartRun(h.ID, sp.m.Name, sp.dir, sp.describe())
+		if err != nil || !ok {
+			return false // it moved on
+		}
+		err = s.startRun(ctx, it, run, sp, qs)
+		switch {
+		case err == nil:
 			return true
-		} else if !sessions.IsSignedOut(err.Error()) {
-			s.helperFailed(h, "couldn't start an agent on "+sp.m.Name+": "+err.Error())
+		case !neverStarted(sp.m, err):
+			s.failHelper(run, fmt.Sprintf("docket can't tell whether an agent started on %s (%v). If one did, its answer still comes.", sp.m.Name, err))
 			return false
 		}
-		// It never started: that isn't one of its tries.
-		skip[sp.m.Name] = sessions.SignedOut
-		s.restartHelper(ctx, store.Helper{ID: h.ID}, false)
-		s.st.EditHelper(h.ID, func(x *store.Helper) error { x.Tries--; return nil })
+		s.log.Printf("helper %s: didn't start on %s: %v", h.ID, sp.m.Name, err)
+		skip[sp.m.Name] = err.Error()
+		if err := s.st.UndoRun(run.Run); err != nil {
+			return false
+		}
+		if h, ok, err = s.st.GetHelper(h.ID); err != nil || !ok {
+			return false
+		}
 	}
 }
 
-// startHelper claims a waiting helper, gives it its waiting questions, and
-// starts its session.
-func (s *Server) startHelper(ctx context.Context, id string, it store.Item, sp spot) error {
-	run := ""
-	h, err := s.st.EditHelper(id, func(x *store.Helper) error {
-		if x.Status != store.HelpQueued && x.Status != store.HelpAway {
-			return errors.New("already started")
-		}
-		x.Attempts++
-		x.Tries++
-		run = fmt.Sprintf("%s-%d", x.ID, x.Attempts) // never an earlier try's session
-		x.Status, x.Error, x.SessionID, x.StoppedAt = store.HelpStarting, "", "", 0
-		x.Machine, x.Dir, x.Place, x.SessionName, x.StartedAt = sp.m.Name, sp.dir, sp.describe(), run, time.Now().Unix()
-		return nil
-	})
-	if err != nil {
-		return err
-	}
+// startRun starts a run's session, with its questions in its first message.
+func (s *Server) startRun(ctx context.Context, it store.Item, h store.Helper, sp spot, qs []store.Talk) error {
 	talk, _ := s.st.TalkOn(it.ID)
-	var now []store.Talk
-	for _, q := range talk {
-		if q.Who == "you" && q.Via == id && q.Status == store.AskWaiting {
-			now = append(now, q)
-		}
-	}
-	prompt := s.helpPrompt(it, h, sp, talk, now)
-	for _, q := range now {
-		s.st.ClaimQuestion(q.ID, store.AskWaiting, store.AskSent, "", "")
-	}
+	prompt := s.helpPrompt(it, h, sp, talk, qs)
 	args := s.ideaClaudeArgs()
 	if sp.m.Mode == "push" {
-		return s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: sp.m.Name, Op: "start", Name: run, Cwd: sp.dir, IdeaID: id, Prompt: prompt, Args: args})
+		return s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: sp.m.Name, Op: "start", Name: h.Run, Cwd: sp.dir, IdeaID: h.ID, Prompt: prompt, Args: args})
 	}
-	return s.startSession(ctx, sp.m, prompt, append([]string{"session", "start", "--name", run, "--cwd", sp.dir, "--idea", id, "--"}, args...))
+	return s.startSession(ctx, sp.m, prompt, append([]string{"session", "start", "--name", h.Run, "--cwd", sp.dir, "--idea", h.ID, "--"}, args...))
+}
+
+// noStart matches errors that mean no session was started: docket on that
+// machine refused to start it, or wasn't reached at all.
+var noStart = regexp.MustCompile(`(^|\s)docket: |ssh: connect to host|Could not resolve hostname|Host key verification failed|Permission denied \(|command not found|No such file or directory`)
+
+// neverStarted reports that a failed start certainly started nothing, so
+// it's safe to start somewhere else. A lost connection could have come after
+// it did.
+func neverStarted(m Machine, err error) bool {
+	return m.Mode != "pull" || sessions.IsSignedOut(err.Error()) || noStart.MatchString(err.Error())
+}
+
+// noPlace says why there's nowhere to run a helper: where to sign in, if
+// that's it, else what went wrong on each machine docket tried.
+func noPlace(skip map[string]string, err error) string {
+	if hint := signInHint(skip); hint != "" {
+		return hint
+	}
+	var out []string
+	for name, why := range skip {
+		out = append(out, name+" ("+clipErr(why)+")")
+	}
+	if len(out) == 0 {
+		return err.Error()
+	}
+	slices.Sort(out)
+	return "there's nowhere to run it: couldn't use " + strings.Join(out, " or ")
 }
 
 // signInHint says where to sign in, when Claude being signed out is why

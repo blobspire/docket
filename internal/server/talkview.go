@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/blobspire/docket/internal/store"
 )
@@ -110,18 +111,21 @@ func (s *Server) askStage(t store.Talk, d store.Delivery, h store.Helper) string
 	}
 	switch h.Status {
 	case store.HelpQueued:
-		return "starting an agent"
+		return firstNonEmptyStr(h.Error, "starting an agent")
 	case store.HelpAway:
 		return firstNonEmptyStr(h.Error, "waiting for a machine")
 	case store.HelpStarting:
 		return "starting an agent on " + h.Machine
 	}
-	if t.Status == store.AskWaiting || t.DeliveryID != "" && d.Status != "confirmed" {
+	if t.Status == store.AskWaiting || t.Had == "" {
 		if d.Error != "" {
 			return "not delivered yet: " + d.Error
 		}
-		if m, _ := s.cfg.Machine(h.Machine); m.Mode == "push" && !s.awakeMachines()[m.Name] {
-			return "waiting for " + m.Name + " to wake up"
+		if m, _ := s.cfg.Machine(h.Machine); !s.upNow(m) {
+			if m.Mode == "push" {
+				return "waiting for " + m.Name + " to wake up"
+			}
+			return "waiting until docket can reach " + h.Machine
 		}
 		return "on its way to the agent on " + h.Machine
 	}
@@ -207,8 +211,11 @@ func (s *Server) askDictation(d store.Dictation) {
 	}
 	if err == nil {
 		voice := d.Source == "voice"
-		err = s.Ask(it, d.Text, d.AskTo, voice)
-		if err != nil && d.AskTo != "" && s.Ask(it, d.Text, "", voice) == nil {
+		// Its id comes from the dictation's, so a crash after it's asked
+		// doesn't ask it twice.
+		id := "ask-" + strings.Repeat("0", 8) + strings.TrimPrefix(d.ID, "dict-")
+		err = s.Ask(it, id, d.Text, d.AskTo, voice)
+		if err != nil && d.AskTo != "" && s.Ask(it, id, d.Text, "", voice) == nil {
 			err = nil // the agent picked while talking can't take it any more; the default can
 		}
 	}

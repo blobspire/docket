@@ -788,7 +788,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	a := Action{Kind: r.FormValue("action"), Text: r.FormValue("text"), To: r.FormValue("to"), Project: r.FormValue("project"), Urgency: r.FormValue("urgency")}
+	a := Action{Kind: r.FormValue("action"), Text: r.FormValue("text"), To: r.FormValue("to"), ID: r.FormValue("id"), Project: r.FormValue("project"), Urgency: r.FormValue("urgency")}
 	a.Decision, _ = strconv.ParseInt(r.FormValue("decision"), 10, 64)
 	if o := r.FormValue("option"); o != "" {
 		a.Option, _ = strconv.Atoi(o)

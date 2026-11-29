@@ -102,7 +102,7 @@ Used by the server and the plugin:
   docket mailbox put | rules put | context put
   docket sessions --json | quota | usage [--json] [--since 7d]
   docket statusline [-- <your statusline command>]   record quota as Claude Code renders its status line
-  docket session send --pane <%id> [--check] | resume --id <id> --cwd <dir> --name <name> [--idea <id>]
+  docket session send --pane <%id> [--check] | resume --id <id> --cwd <dir> --name <name> [--idea <id>] [-- <claude flags>]
   docket session start --name <n> --cwd <dir> [--lead <l>] [--idea <id>] [--resume <id>] [-- <claude flags>]
   docket session stop --name <idea-id>
   docket hook <Event>
@@ -354,7 +354,7 @@ func sessionCmd(args []string, stdin io.Reader) error {
 			return err
 		}
 		home, _ := os.UserHomeDir()
-		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home)
+		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home, fs.Args())
 	case "stop":
 		name := fs.String("name", "", "tmux session name (only idea-… and help-… sessions)")
 		if err := fs.Parse(args[1:]); err != nil {
