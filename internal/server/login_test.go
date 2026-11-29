@@ -580,6 +580,8 @@ func TestAClosedAlertWaitsForTheNextCheck(t *testing.T) {
 // A retry sorts; it doesn't check mail, and the page doesn't say it did.
 func TestARetryIsntShownAsAMailCheck(t *testing.T) {
 	e, addr, _ := triageEnv(t)
+	// The next check is hours off, whatever time the test runs at.
+	e.s.cfg.Email.Schedule = []string{"daily@" + e.s.cfg.Now().Add(5*time.Hour).Format("15:04")}
 	f := newScripted(t, e)
 	inbox(t, addr, 1)
 	f.say("default", expiredLogin)
