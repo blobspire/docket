@@ -161,7 +161,7 @@ func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass 
 		s.accountWatch(a, err)
 		if err != nil {
 			errs = append(errs, err.Error())
-			s.log.Printf("email %s: %v", a.Name, err)
+			s.log.Printf("email %s: %s", a.Name, clipErr(err.Error()))
 		}
 		p.Read += len(r.New)
 		inbound := func(folder string) bool { return hasFold(a.Folders, folder) }
@@ -219,7 +219,7 @@ func (s *Server) emailPass(ctx context.Context, trigger string) store.EmailPass 
 	}
 	if triageErr != nil {
 		errs = append(errs, "triage: "+triageErr.Error())
-		s.log.Printf("email triage: %v", triageErr)
+		s.log.Printf("email triage: %s", clipErr(triageErr.Error()))
 	}
 	p.Error = strings.Join(errs, "; ")
 	s.triageWatch(triageErr, failing, trigger, p.Triaged > 0 || p.Cost > 0)

@@ -437,6 +437,20 @@ func TestOnlyClaudeItselfCanReportALoginFailure(t *testing.T) {
 		t.Errorf("the reason is lost: %v", err)
 	}
 
+	// Nor from stderr, which only shows claude refusing its arguments.
+	for sh, want := range map[string]string{
+		`echo EVIL >&2; exit 3`: "claude: exit status 3",
+		`echo '{"is_error":false,"total_cost_usd":0.2,"result":"x"}'; echo EVIL >&2; exit 1`: "claude: exit status 1",
+		`echo EVIL`: "claude: its output wasn't the JSON it was asked for",
+		`echo "error: unknown option '--restricted'" >&2; echo EVIL >&2; exit 1`: "claude: exit status 1 (error: unknown option '--restricted')",
+	} {
+		e, _, _ := triageEnv(t)
+		newScripted(t, e).on("default", sh)
+		if _, err := e.s.testModel(e.ctx); err == nil || err.Error() != want {
+			t.Errorf("%s: %v", sh, err)
+		}
+	}
+
 	// Through a real call: the status alone is enough, and text in the
 	// item never becomes a link or formatting.
 	for _, out := range []string{
