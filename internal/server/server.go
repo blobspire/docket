@@ -26,6 +26,7 @@ type Server struct {
 	ideasKick      chan struct{}
 	emailKick      chan struct{}
 	helpKick       chan struct{}
+	followKick     chan struct{}
 	emailAskKick   chan struct{}
 	stopFn         func(m Machine, name string) error // tests replace how helpers' sessions are stopped
 	askMu          sync.Mutex                         // one question stored at a time, so a repeat is noticed
@@ -52,7 +53,7 @@ func Open(cfg *Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, st: st, log: log.New(os.Stderr, "docket: ", log.LstdFlags),
-		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), helpKick: make(chan struct{}, 1), emailAskKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
+		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), helpKick: make(chan struct{}, 1), followKick: make(chan struct{}, 1), emailAskKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
 		pullKick: map[string]chan struct{}{}, hold: undoHold}
 	for _, m := range cfg.Machines {
 		s.pullKick[m.Name] = make(chan struct{}, 1)
@@ -147,7 +148,7 @@ func (s *Server) Run(ctx context.Context) error {
 		} else if n > 0 {
 			s.kickDeliver()
 			s.kickIdeas() // a proposal, a session reporting in, a start's result
-			kick(s.helpKick)
+			s.kickHelpers()
 		}
 	})
 	loop("deliver", 5*time.Second, s.deliverKick, s.deliverAll)
@@ -156,6 +157,7 @@ func (s *Server) Run(ctx context.Context) error {
 	loop("transcribe", 20*time.Second, s.transcribeKick, s.transcribeTick)
 	loop("ideas", 30*time.Second, s.ideasKick, s.ideasTick)
 	loop("helpers", 15*time.Second, s.helpKick, s.helpTick)
+	loop("follow-ups", 15*time.Second, s.followKick, s.followTick)
 	s.requeueEmailAsks() // questions the email agent was on when docket stopped
 	loop("email-ask", 30*time.Second, s.emailAskKick, s.emailAskTick)
 	s.st.RequeueStale(time.Now().Unix()) // drafts that were running when docket stopped

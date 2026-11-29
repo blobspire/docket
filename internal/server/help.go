@@ -270,10 +270,10 @@ func (s *Server) Ask(it store.Item, id, q, to string, voice bool) error {
 		defer kick(s.emailAskKick)
 		return s.st.AddTalk(msg)
 	case askNew:
-		defer kick(s.helpKick)
+		defer s.kickHelpers()
 		return s.st.AskNew(msg, ulid.ShortID("help"))
 	}
-	defer kick(s.helpKick)
+	defer s.kickHelpers()
 	return s.st.AskHelper(msg)
 }
 
@@ -281,7 +281,9 @@ func (s *Server) Ask(it store.Item, id, q, to string, voice bool) error {
 // paths as an answer (waking or resuming its session). It's a delivery of
 // its own kind, so it changes nothing about the item.
 func (s *Server) askOwn(it store.Item, q store.Talk) error {
-	if it.Status == "answered" {
+	// (Approved email work stays answered while it's built: nothing is on
+	// its way to anyone.)
+	if it.Status == "answered" && it.SessionID != "" {
 		return errors.New("your answer is still on its way to the agent: ask once it has arrived, or ask a new agent")
 	}
 	sess, ok := s.ownSession(it)
@@ -344,7 +346,7 @@ func (s *Server) RetryAsk(itemID, questionID string) error {
 	}
 	switch {
 	case store.IsHelper(q.Via) && !s.fromEmail(it):
-		defer kick(s.helpKick)
+		defer s.kickHelpers()
 	case q.Via == store.ViaEmail:
 		defer kick(s.emailAskKick)
 	default:
@@ -357,6 +359,17 @@ func (s *Server) RetryAsk(itemID, questionID string) error {
 }
 
 // ---- helpers -----------------------------------------------------------------
+
+// kickHelpers runs both helper loops now.
+func (s *Server) kickHelpers() {
+	kick(s.followKick)
+	kick(s.helpKick)
+}
+
+// followTick sends follow-ups. It has its own loop, so they don't wait while
+// another helper's session is being started. (Each step it takes is one
+// transaction that checks nothing has moved on.)
+func (s *Server) followTick(context.Context) { s.sendToHelpers() }
 
 // helpTick moves every helper along. It's the only thing that starts or
 // stops their sessions, one at a time, so a start and a stop never cross.
@@ -505,15 +518,22 @@ func (s *Server) watchHelperRun(h store.Helper, now time.Time) {
 // another one should have it.
 func (s *Server) unreachable(h store.Helper, sess store.Session, q store.Talk, now time.Time) bool {
 	d, ok := s.st.GetDelivery(q.DeliveryID)
-	if !ok || d.Status == "dropped" || d.Status == "pending" && d.Attempts >= helpTries {
-		return true
-	}
 	m, _ := s.cfg.Machine(h.Machine)
-	if d.Status == "pending" && d.SentAt == 0 && !s.upNow(m) {
-		return false // it goes when the machine is back
+	waited := now.Sub(time.Unix(max(q.SentAt, d.SentAt), 0)) > helpUnread
+	switch {
+	case !ok || d.Status == "dropped":
+		return true
+	case m.Mode == "push" && !s.awakeMachines()[m.Name]:
+		return false // it goes when the laptop wakes up
+	case d.Status == "pending" && d.Attempts >= helpTries && !connRE.MatchString(d.Error):
+		return true // docket there can't do it (resume the session, say)
 	}
-	return s.upNow(m) && now.Sub(time.Unix(max(q.SentAt, d.SentAt), 0)) > helpUnread
+	return waited // a short outage sorts itself out; a longer one gets another session
 }
+
+// connRE matches errors from not getting through to a machine, as opposed
+// to docket there refusing.
+var connRE = regexp.MustCompile(`(?i)ssh: |connection (closed|reset|refused|timed out)|operation timed out|timeout, server|broken pipe|no route to host|network is unreachable`)
 
 // sendToHelpers delivers follow-ups to helpers already running. One whose
 // session ended is resumed where docket can, and replaced where it can't.
@@ -628,7 +648,6 @@ func (s *Server) placeHelpers(ctx context.Context) {
 		if s.placeHelper(ctx, h) {
 			working++
 		}
-		s.sendToHelpers() // a start can take a while: don't hold up follow-ups
 	}
 }
 
@@ -673,12 +692,15 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 		s.failHelper(h, firstNonEmptyStr(signInHint(skip), fmt.Sprintf("its session didn't work after %d tries", h.Tries)))
 		return false
 	}
+	var passing []string // what's only in the way for now
 	for m := range s.downMachines() {
 		skip[m] = "docket can't reach it"
+		passing = append(passing, "waiting until docket can reach "+m)
 	}
 	for _, r := range s.st.HelperRuns(h.ID) {
-		if r.State == store.RunStop {
+		if _, skipped := skip[r.Machine]; r.State == store.RunStop && !skipped {
 			skip[r.Machine] = "an earlier session there hasn't been stopped yet"
+			passing = append(passing, "waiting to stop its earlier session on "+r.Machine)
 		}
 	}
 	for {
@@ -686,16 +708,19 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 		if _, again := skip[sp.m.Name]; err == nil && away == "" && again {
 			err = errors.New("there's nowhere else to run it")
 		}
+		if away != "" {
+			passing = append([]string{"waiting for " + away + " to wake up"}, passing...)
+		}
 		switch {
-		case err != nil:
-			s.failHelper(h, noPlace(skip, err))
-			return false
-		case away != "":
-			note := "waiting for " + away + " to wake up"
+		case (err != nil || away != "") && len(passing) > 0 && s.mayWaitFor(it, away, skip):
+			note := passing[0]
 			if hint := signInHint(skip); hint != "" {
 				note += ". " + hint
 			}
 			s.st.HelperWaits(h.ID, store.HelpAway, note)
+			return false
+		case err != nil:
+			s.failHelper(h, noPlace(skip, err))
 			return false
 		}
 		run, qs, ok, err := s.st.StartRun(h.ID, sp.m.Name, sp.dir, sp.describe())
@@ -719,6 +744,30 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 			return false
 		}
 	}
+}
+
+// mayWaitFor reports that waiting could help: for the laptop placement named
+// (away), or for a machine that's only out of reach for now and could run
+// this item's agent.
+func (s *Server) mayWaitFor(it store.Item, away string, skip map[string]string) bool {
+	if away != "" {
+		return true
+	}
+	project := it.Project
+	if aboutDocket(it) {
+		project = s.cfg.Ask.DocketProject
+	}
+	homes, _ := s.st.ProjectHomes(project)
+	local, _ := s.localMachine()
+	for name, why := range skip {
+		if sessions.IsSignedOut(why) || !strings.Contains(why, "reach it") && !strings.Contains(why, "hasn't been stopped") {
+			continue
+		}
+		if name == local.Name || slices.ContainsFunc(homes, func(h store.Home) bool { return h.Machine == name }) {
+			return true
+		}
+	}
+	return false
 }
 
 // startRun starts a run's session, with its questions in its first message.
