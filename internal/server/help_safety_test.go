@@ -135,7 +135,7 @@ func TestAHelpersPromptDoesntLeadToEmail(t *testing.T) {
 	}
 	for _, key := range []string{"email-triage", "email-account:test"} {
 		p := prompt(store.Item{ID: "dk-mailalr8", DedupeKey: key, Title: "Alert", Body: "EVIL"})
-		if strings.Contains(p, "EVIL") || strings.Contains(p, "docket.example") || strings.Contains(p, "journalctl") || !strings.Contains(p, "docket server email-check") {
+		if strings.Contains(p, "EVIL") || strings.Contains(p, "docket.example") || strings.Contains(p, "journalctl") || strings.Contains(p, "email-check") {
 			t.Fatalf("%s:\n%s", key, p)
 		}
 	}

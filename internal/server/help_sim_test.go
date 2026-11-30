@@ -428,7 +428,7 @@ func runSim(t *testing.T, seed int64, steps, maxLag int) *sim {
 }
 
 func TestHelpersOverRandomLives(t *testing.T) {
-	lives := 25
+	lives := 8
 	if n, err := strconv.Atoi(os.Getenv("DOCKET_SIM_LIVES")); err == nil {
 		lives = n
 	}

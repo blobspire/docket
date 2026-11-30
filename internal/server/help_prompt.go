@@ -257,7 +257,7 @@ func (s *Server) docketHints(it store.Item, sp spot) string {
 		b.WriteString("docket filed this alert itself, and this folder is docket's code. It may be newer or older than what's running: compare `docket version`.\n")
 	}
 	if strings.HasPrefix(it.DedupeKey, "email-") {
-		fmt.Fprintf(&b, "- docket's server runs on %s. Don't read its log for this, or check or sign in to a mailbox (`docket server email-check` does): what they print can quote an email. If the answer needs that, say so.\n", server)
+		fmt.Fprintf(&b, "- docket's server runs on %s. Don't read its log for this, and don't check or sign in to a mailbox, with docket or anything else: what they print can quote an email. If the answer needs that, say so.\n", server)
 	} else {
 		fmt.Fprintf(&b, "- docket's server runs on %s. Its log%s, if it runs as a systemd user service (always leave out the lines about email, as this does): `journalctl --user -u docket --since \"2 days ago\" --no-pager | grep -vi email`\n", server, on)
 	}

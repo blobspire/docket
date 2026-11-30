@@ -24,9 +24,9 @@ It's told to:
 - answer with `docket add`, the only thing that reaches you;
 - never pick one of the item's options for you, and close the item only if doing what you asked settles it.
 
-Whatever it's told, docket makes sure of two things: a new agent can't close docket's own alerts (docket does, once they clear), a rule or an email, and when it closes another agent's item, that agent is told.
+Whatever it's told, docket makes sure of this: a new agent can't close docket's own alerts (docket does, once they clear), a rule, or anything written from an email (a reply, or work it led docket to propose). It can't settle ideas either. When it closes another agent's item, that agent is told, even if the new agent had added to the item first.
 
-What agents wrote (the item, earlier answers) is fenced off in its first message as information, with a marker those agents couldn't know. The marker also shows who wrote each turn of the conversation, so one agent can't speak for you to the next.
+What agents wrote or named (the item, who filed it, earlier answers) is fenced off in its first message as information, with a marker those agents couldn't know. The marker also shows which words are yours, so one agent can't speak for you to the next.
 
 ## Where it runs
 
@@ -45,15 +45,22 @@ mode = "push"
 reaches = ["server"]          # `ssh server` works from here
 ```
 
-New agents run with the `[ideas]` model and `claude_args`, and keep them when a follow-up resumes them. Only agents at work count toward `max_running`: not one that's waiting for you in its session, or on a laptop that's asleep.
+New agents run with the `[ideas]` model and `claude_args`, and keep them when a follow-up resumes them. Only agents at work count toward `max_running`: not one that's waiting for you in its session, or on a machine that's asleep or out of reach.
 
 ## While you wait
 
 - The conversation is on the item: each question says where it is (starting, working, waiting for you in its session, not delivered). The open item updates itself, part by part, without touching what you're typing or reading. **Open session** shows the whole session.
 - The item's row says **Asked**, then **New answer** until you've seen it. An answer on an item that's off your docket shows at the top of the page instead. Nothing pushes your phone.
-- **One agent at a time has a question.** docket keeps track of which sessions received it, and only those can answer it. Once one has it, docket never gives it to another on its own, since doing something twice could do harm. A follow-up that hasn't been read can move to a new session, which gets the conversation so far.
-- **Every question ends somewhere.** A new agent that stops without adding its answer is reminded once. If its session ends first, or it stays quiet, the question says so and offers **Try again** (your filing agent's own questions don't: just ask again). So does one that an agent has had for a day, or that hasn't reached one in a week. **Try again** never interrupts an agent that's working on something else you asked. A late answer still lands.
-- A new agent that has answered everything is stopped after 30 quiet minutes. A follow-up resumes it. On a laptop, where docket can't resume it, a new session picks up the conversation. When docket is done with a session, it keeps trying until it's stopped, even if the machine is away for days, and it starts no other one for that conversation on the same machine until then.
+- **Only you can give a question to a second agent.** Doing something twice could do harm. So once an agent might have your question, docket never hands it to another by itself, even when it hears nothing: a lost connection, or a machine that's out of reach, doesn't prove the agent didn't get it. docket keeps track of which sessions got it, and only those can answer it.
+- **Every question ends somewhere.** A new agent that stops without adding its answer is reminded once. The question says what went wrong, and offers **Try again**, when:
+  - its session ended first, or stayed quiet for two hours after the reminder;
+  - it couldn't get the question, or hadn't read it after half an hour (not counting time its machine is asleep or out of reach);
+  - it has had the question for a day, or the question hasn't reached an agent in a week.
+
+  The answer still lands if it comes after all. If a question turns out to have got there late, it goes back to waiting for its answer. Your filing agent's own questions have no Try again: just ask again.
+- **Try again starts a new session** with the conversation so far, and stops the old one, whatever it's doing. But if the agent is working on something else you asked, it isn't interrupted: it gets the question as a follow-up.
+- **Idle agents are stopped.** Once a new agent has answered everything and been quiet for half an hour, docket has its machine stop it, but only if the session is idle there when it looks: not working, not waiting for you, not being watched, and with nothing new in its conversation for 10 minutes. One that never answered something gets a day, since it may still be working on it. A follow-up resumes a stopped agent. On a laptop, where docket can't resume it, a new session picks up the conversation.
+- **A session counts as stopped only once its machine says so.** docket keeps asking until then, even if the machine is away for days, and starts no other session for that conversation on the same machine.
 - The conversation is kept apart from the item's text, so it survives the item being filed again or an alert being re-checked.
 
 ## Email
@@ -62,6 +69,7 @@ An email can be written to steer an AI, so nothing written from one reaches an a
 
 - Questions about an email reply, or about work an email proposes, go to the same locked-down agent that drafts replies. It can read the thread and a read-only copy of the project's code, and has no shell, web or mail. It can answer; it can't do anything. Use **Ask for changes** to change a reply.
 - Its answers are shown as plain text (no links or formatting), and never go into another agent's prompt.
-- Once you approve proposed work and its build session is running, you can also ask that session, which got the approved plan and never the email. Approved or not, it's never offered to a new agent: the item names the sender and the email's subject.
-- A question about an email alert gives the agent docket's own facts about recent checks, never the error, which could quote an email, and doesn't point it at docket's log. Its first message never links to docket's pages, some of which show email. For other alerts, the command it's given to read the log leaves out every line about email.
+- Once you approve proposed work and its build session is running, you can also ask that session, which got the approved plan and never the email. It has to be a build docket started after you chose to build it: an agent that takes up work you only saved for later doesn't get your questions. If you undo the choice, the build is stopped, and nothing resumes it. Approved or not, email work is never offered to a new agent: the item names the sender and the email's subject.
+- A question about an email alert gives the agent docket's own facts about recent checks, never the error, which could quote an email. It's told not to read docket's log for this, or check or sign in to a mailbox. For other alerts, the command it's given to read the log leaves out every line about email.
+- docket never adds a link to its own pages, some of which show email, to a new agent's first message. A link an agent wrote stays in.
 - Every new agent is told never to open email, docket's pages, or its database, which holds email. That part is an instruction, not a barrier: a new agent runs with your user's access (see [SECURITY.md](../SECURITY.md#asking-an-agent)).
