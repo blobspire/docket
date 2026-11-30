@@ -581,6 +581,22 @@ func TestPageWordsBelongToTheirQuestion(t *testing.T) {
 	}
 }
 
+// Words typed once it has changed, with the item open, are for the new
+// question: they come back with it.
+func TestPageWordsFollowAnOpenItem(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.change(id, `title='Which results folder should I clear?'`)
+		b.until("it shows", `document.querySelector(".sheet .sh-t").textContent.startsWith("Which")`)
+		b.click(".sheet [data-reply-open]")
+		b.typeText("The scratch one")
+		open()
+		if got := b.js(replyBox + `.value + "|" + ` + replyBox + `.form.hidden`); got != "The scratch one|false" {
+			t.Errorf("your words for it: %s", got)
+		}
+	})
+}
+
 // Only the words that went are forgotten. A follow-up's are once it's sent.
 func TestPageForgetsOnlyWhatWasSent(t *testing.T) {
 	const followUp = `document.querySelector('.sheet [data-part="dk-followup"] textarea')`
@@ -665,6 +681,25 @@ func TestPageBacksOff(t *testing.T) {
 		}
 		b.fail.Store(false)
 		b.until("it catches up", `document.querySelector(".sheet .sh-t").textContent === "New title"`)
+		// One that worked starts over.
+		b.fail.Store(true)
+		before = b.gets.Load()
+		b.change("dk-brow0002", `title='Another title'`)
+		time.Sleep(1500 * time.Millisecond)
+		if n := b.gets.Load() - before; n < 2 {
+			t.Errorf("%d tries in 15 s, after one that worked", n)
+		}
+		time.Sleep(4 * time.Second) // the next is a good while off
+		b.fail.Store(false)
+		b.deny.Store(true)
+		b.js(`document.querySelector('.sheet [data-option="0"]').click()`) // fails, so the sheet updates now
+		b.until("it catches up at once", `document.querySelector(".sheet .sh-t").textContent === "Another title"`)
+		b.deny.Store(false)
+		b.change("dk-brow0002", `title='Title four'`)
+		time.Sleep(1200 * time.Millisecond)
+		if got := b.js(`document.querySelector(".sheet .sh-t").textContent`); got != "Title four" {
+			t.Errorf("it still waits, after one that worked: %q", got)
+		}
 		b.gone.Store(true)
 		b.change("dk-brow0002", `title='Newer title'`)
 		b.settle()
