@@ -375,6 +375,12 @@ func pendingQuestion(t *testing.T, e *env, id, sid string) {
 	}
 }
 
+// still leaves nothing pending, so the item's page isn't looking for changes.
+func (b *browser) still() {
+	b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+	b.e.s.st.DB.Exec(`DELETE FROM talk`)
+}
+
 // Every piece updates, and only the ones that changed are touched.
 func TestPageUpdatesEachPiece(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
@@ -680,7 +686,7 @@ func TestPageWordsGoToTheirQuestion(t *testing.T) {
 			b.settle()
 		},
 		"not looking for changes": func(b *browser, id string, open func()) {
-			b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+			b.still()
 			open()
 			b.change(id, newQuestion)
 			b.settle()
@@ -729,7 +735,7 @@ func TestPageWordsGoToAllOfTheirQuestion(t *testing.T) {
 // load. Pressing on after that sends your words.
 func TestPageADoublePressSendsNothing(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`) // it isn't looking for changes
+		b.still()
 		open()
 		b.click(".sheet [data-reply-open]")
 		b.typeText(someWords)
@@ -767,7 +773,7 @@ func TestPageADoublePressSendsNothing(t *testing.T) {
 // Nor is the second half of a double click, on what's now another option.
 func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+		b.still()
 		open()
 		b.change(id, `options='["Delete them","Keep them"]'`)
 		b.click(`.sheet [data-option="0"]`)
@@ -792,7 +798,7 @@ func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 func TestPageShowsTheChangeAtOnce(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		b.realTime()
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+		b.still()
 		open()
 		b.click(".sheet [data-reply-open]")
 		b.typeText(someWords)
