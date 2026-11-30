@@ -355,8 +355,15 @@ func TestPageUpdatesEachPiece(t *testing.T) {
 		if got := b.js(`document.activeElement.textContent`); got != "the plot" {
 			t.Errorf("focus moved to %.80q", got)
 		}
-		// A copied file appears by itself, in its place.
+		// A copied file appears by itself, in its place: before the file
+		// you're selecting text in, which isn't moved.
+		b.js(`(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector(".sheet .doc-n")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
 		st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE name='a.png'`)
+		defer func() {
+			if got := b.js(`getSelection().toString()`); got != "notes.txt" {
+				t.Errorf("your selection is now %q", got)
+			}
+		}()
 		b.until("the copied picture comes first", `(() => { const a = document.querySelector(".sheet figure.fig"), d = document.querySelector(".sheet article.doc"); return a && d && (a.compareDocumentPosition(d) & 4); })()`)
 	})
 }
@@ -446,6 +453,35 @@ func TestPageKeepsWordsAsAnItemCloses(t *testing.T) {
 	})
 }
 
+// A cursor in the box holds it, and so do words in it, each on its own.
+func TestPageHoldsTheBoxYoureUsing(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		closed := func() {
+			b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
+			b.until("it says it closed", stateText+`.includes("Closed")`)
+			b.settle()
+		}
+		b.click(".sheet [data-reply-open]")
+		closed()
+		if b.js(`document.activeElement === `+replyBox) != "true" {
+			t.Error("the empty box you were in is gone")
+		}
+		b.js(`document.activeElement.blur()`)
+		b.until("it goes once you leave it", `!`+replyBox)
+
+		b.change(id, `status='open', resolution='', resolved_at=NULL`)
+		b.until("it opens again", `document.querySelector(".sheet [data-reply-open]")`)
+		b.click(".sheet [data-reply-open]")
+		b.typeText("a thought")
+		b.js(`document.activeElement.blur()`)
+		closed()
+		if got := b.js(replyBox + `?.value`); got != "a thought" {
+			t.Errorf("the box with your words: %q", got)
+		}
+	})
+}
+
 // Words you put away stay out of sight, never move to another box, and are
 // there when you open theirs again.
 func TestPageKeepsWordsYouPutAway(t *testing.T) {
@@ -464,6 +500,14 @@ func TestPageKeepsWordsYouPutAway(t *testing.T) {
 		if got := b.js(dockOrder); got != "dk-answer,dk-options,dk-actions" || b.js(replyBox+`.form.hidden`) != "true" {
 			t.Errorf("dock %s, reply hidden: %s", got, b.js(replyBox+`.form.hidden`))
 		}
+		// With no options, the reply box is always on screen.
+		b.change(id, `options='[]'`)
+		b.until("the box shows", replyBox+` && !`+replyBox+`.form.hidden`)
+		if got := b.js(replyBox + `.value`); got != "" {
+			t.Errorf("put away, %q is on screen", got)
+		}
+		b.change(id, `options='["Keep them"]'`)
+		b.until("it's put away again", replyBox+`.form.hidden`)
 		b.click(".sheet [data-reply-open]")
 		if got := b.js(replyBox + `.value`); got != "not for you" {
 			t.Errorf("your words came back as %q", got)
@@ -545,6 +589,8 @@ func TestPageKeepsYourPlace(t *testing.T) {
 			b.e.s.st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE sha256=?`, sha)
 		}
 		open()
+		// Chrome keeps your place by itself, but not every browser does.
+		b.js(`(() => { const s = document.createElement("style"); s.textContent = "* { overflow-anchor: none !important }"; document.head.append(s); })()`)
 		const reading = `document.querySelector('.sheet [data-part^="file-e"]').getBoundingClientRect().top`
 		b.js(`(() => { const box = document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"); box.scrollTop += ` + reading + ` - document.querySelector(".sheet .sh-h").getBoundingClientRect().bottom - 60; })()`)
 		b.settle()
