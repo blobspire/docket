@@ -980,7 +980,11 @@
         toast("Not sent");
       } else {
         const a = b.dataset.emailDo;
-        const j = await emailPost(thread, a, { version: b.dataset.version || (d && d.dataset.version) || "" });
+        const v = (d && d.dataset.version) || "";
+        // The draft changed just as you pressed: look at it first. (The
+        // server also refuses any version but the latest.)
+        if (b.dataset.version && b.dataset.version !== v) throw new Error("The draft just changed: look it over, then try again");
+        const j = await emailPost(thread, a, { version: v });
         if (a === "send" || a === "holding") {
           const secs = Math.round((j.hold_ms || 30000) / 1000);
           toast(`${a === "holding" ? "Holding reply" : "Reply"} goes out in ${secs} s`, {
@@ -1039,93 +1043,104 @@
 
   // The open item updates itself: when its conversation changes (a question
   // moves along, or an answer arrives), while a file is copied over, and, on
-  // an email alert, when a check starts or finishes. It's fetched in the background (nothing
-  // freezes meanwhile, so no click or key press goes anywhere else). Then
-  // each piece that changed is swapped, except one you're using, which waits
-  // until you're done. The dock is last, once everything above it is up to
-  // date, so its buttons never get ahead of what you're reading.
+  // an email alert, when a check starts or finishes. It's fetched in the
+  // background (nothing freezes meanwhile, so no click or key press goes
+  // anywhere else). Then each piece of it that changed is swapped, in the
+  // sheet and in the dock, and the rest isn't touched. A piece you're using
+  // waits until you're done. So do the dock's buttons while anything above
+  // them waits, so they never get ahead of what you're reading.
+  const editable = (a) => a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName);
   const inUse = (p) => {
     const a = document.activeElement, sel = getSelection();
-    return (p.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) ||
-      !!$("form:not([hidden])[data-email-edit]", p) || $$("video", p).some((v) => !v.paused) ||
+    return (p.contains(a) && editable(a)) ||
+      [p, ...$$("form", p)].some((f) => f.matches("form:not([hidden])") && (f.matches("[data-email-edit], [data-email-revise]") || $$("textarea", f).some((x) => x.value.trim()))) ||
+      $$("video", p).some((v) => !v.paused) ||
       // Text you're selecting, except in a status line.
       (!p.hasAttribute("data-live") && !!sel && !sel.isCollapsed && [...Array(sel.rangeCount).keys()].some((k) => sel.getRangeAt(k).intersectsNode(p)));
   };
-  const busyOn = (sh) => {
-    const a = document.activeElement;
-    return !nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen()) ||
-      (a && sh.contains(a) && (a.isContentEditable || /^(SELECT|INPUT|TEXTAREA)$/.test(a.tagName))) ||
-      $$("textarea", sh).some((t) => t.value.trim() && !t.closest("[hidden]")) || !!$("[data-email-edit]:not([hidden]), [data-email-revise]:not([hidden])", sh);
-  };
-  // A button doesn't change under a pointer that's on its way to it.
+  // Buttons don't change under a pointer that's on its way to them, under
+  // something open over them, or (they're turned off) while you edit a reply.
   let aimed = -Infinity;
   const aim = (e) => { if (e.target.closest?.(".dock")) aimed = performance.now(); };
   addEventListener("pointermove", aim, { passive: true });
   addEventListener("pointerdown", aim, { passive: true });
+  const buttonsWait = (sh) => performance.now() - aimed < 3000 || !nscrim.hidden || !lbEl.hidden ||
+    !!(window.docketDictate && window.docketDictate.isOpen()) || !!$("[data-email-edit]:not([hidden])", sh);
   const shown = () => (solo ? $(".sheet") : liveSheet());
   const scroller = (sh) => (solo ? document.scrollingElement : sheetScroller(sh));
+  const pieces = (box) => [...box.children].filter((p) => p.dataset.part);
   const controls = "a[href], button, summary";
   const swapPart = (o, n, at) => {
     const i = $$(controls, o).indexOf(document.activeElement), was = i >= 0 ? document.activeElement.outerHTML : "";
-    const open = $$("details", o).map((d) => d.open), typed = $$("textarea", o).map((x) => [x.closest("form")?.className, x.value]);
+    const open = $$("details", o).map((d) => d.open);
     if (o.matches("details")) n.open = o.open;
     if (at) { o.remove(); at.after(n); } else o.replaceWith(n);
     $$("details", n).forEach((d, k) => { if (open[k]) d.open = true; });
-    // A reply you put away half-written is still there when you open it.
-    $$("textarea", n).forEach((x, k) => { if (typed[k]?.[1] && typed[k][0] === x.closest("form")?.className) x.value = typed[k][1]; });
     // Focus stays on the same link or button, if it's still there.
     if (i >= 0) { const c = $$(controls, n); (c[i]?.outerHTML === was ? c[i] : c.find((x) => x.outerHTML === was))?.focus({ preventScroll: true }); }
   };
-  let updating = Promise.resolve();
-  const updateSheet = () => (updating = updating.then(updateOnce, updateOnce)); // one at a time
-  const updateOnce = async () => {
-    const sh = shown();
-    if (!sh) return;
-    let next = null;
-    try {
-      const res = await fetch(`/item/${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(15000) });
-      next = res.ok && $(".sheet", new DOMParser().parseFromString(await res.text(), "text/html"));
-    } catch (_) {}
-    if (!next || shown() !== sh) return; // another item, or none, meanwhile
-    const box = scroller(sh), top = solo ? 0 : box.getBoundingClientRect().top, had = sh.contains(document.activeElement);
-    const inner = $(".sh-in", sh), dock = $(".dock", sh), newDock = $(".dock", next);
-    const old = new Map($$("[data-part]", inner).map((p) => [p.dataset.part, p]));
-    // What you're reading: it stays where it is on the screen.
-    let mark = box.scrollTop > 0 && [...old.values()].find((p) => p.getBoundingClientRect().bottom > top);
-    const was = mark && mark.getBoundingClientRect().top;
-    let held = false, changed = false, talked = true, at = null;
-    for (const n of $$(".sh-in > [data-part]", next)) {
+  // Makes box's pieces the same as next's, except those in use (returned)
+  // and those skip leaves for later. swapped hears about each swap.
+  const syncParts = (box, next, { skip = () => false, swapped = () => {} } = {}) => {
+    const old = new Map(pieces(box).map((p) => [p.dataset.part, p])), waiting = [];
+    let changed = false, at = null;
+    for (const n of pieces(next)) {
       const html = n.outerHTML, o = old.get(n.dataset.part);
       old.delete(n.dataset.part);
-      if (o && (sent.get(o) === html || inUse(o))) {
-        if (sent.get(o) !== html) { held = true; talked = talked && n.dataset.part !== "talk"; }
-        at = o;
-        continue;
-      }
+      if (o && sent.get(o) === html) { at = o; continue; }
+      if (skip(n)) { at = o || at; continue; }
+      if (o && inUse(o)) { waiting.push(o); at = o; continue; }
       sent.set(n, html);
       if (o) swapPart(o, n, at);
       else if (at) at.after(n);
-      else inner.prepend(n);
-      if (o && o === mark) mark = n;
+      else box.prepend(n);
+      if (o) swapped(o, n);
       at = n;
       changed = true;
     }
     for (const o of old.values()) {
-      if (inUse(o)) { held = true; continue; }
-      if (o === mark) mark = null;
+      if (skip(o)) continue;
+      if (inUse(o)) { waiting.push(o); continue; }
+      swapped(o, null);
       o.remove();
       changed = true;
     }
+    return { waiting, changed };
+  };
+  // For each sheet with something waiting: whether it can go ahead now.
+  const ready = new WeakMap();
+  // One update at a time. A call while one runs gets the next one, which
+  // it shares with any others.
+  let running = null, queued = null;
+  const updateSheet = () => {
+    if (running) return queued || (queued = running.then(() => { queued = null; return updateSheet(); }));
+    running = updateOnce().catch(() => {}).then(() => { running = null; });
+    return running;
+  };
+  const updateOnce = async () => {
+    const sh = shown();
+    if (!sh) return;
+    const res = await fetch(`/item/${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(15000) });
+    const next = res.ok && $(".sheet", new DOMParser().parseFromString(await res.text(), "text/html"));
+    if (!next || shown() !== sh) return; // another item, or none, meanwhile
+    const box = scroller(sh), inner = $(".sh-in", sh), had = sh.contains(document.activeElement);
+    // What you're reading (the first piece below the sheet's header) stays
+    // where it is on the screen, unless you're at the top.
+    const top = Math.max(0, $(".sh-h", sh).getBoundingClientRect().bottom);
+    let mark = box.scrollTop > 0 && pieces(inner).find((p) => p.getBoundingClientRect().bottom > top);
+    const was = mark && mark.getBoundingClientRect().top;
+    const body = syncParts(inner, $(".sh-in", next), { swapped: (o, n) => { if (o === mark) mark = n; } });
     if (mark) box.scrollTop += mark.getBoundingClientRect().top - was;
-    if (sent.get(dock) !== newDock.outerHTML) {
-      if (held || busyOn(sh) || inUse(dock) || performance.now() - aimed < 3000) held = true;
-      else {
-        sent.set(newDock, newDock.outerHTML);
-        swapPart(dock, newDock);
-        changed = true;
-      }
-    }
-    // With them, who can take a question, and the conversation that's shown.
+    let late = false;
+    const wait = body.waiting.length > 0 || buttonsWait(sh);
+    const bar = $(".dock", sh);
+    const dock = syncParts(bar, $(".dock", next), {
+      skip: (p) => (wait && p.matches(".dk-a, .dk-c") && (late = true)) ||
+        // One reply box at a time: not a new one beside one you're writing in.
+        (p.matches("[data-reply]") && $$("[data-reply]", bar).some((f) => f !== p && f.dataset.part !== p.dataset.part && inUse(f))),
+    });
+    // Who can take a question, and the conversation that's shown, go along.
+    const talked = !body.waiting.some((p) => p.dataset.part === "talk");
     for (const k of ["aria-label", "data-session", "data-nostash", "data-targets", ...(talked ? ["data-talk"] : [])]) {
       if (next.hasAttribute(k)) sh.setAttribute(k, next.getAttribute(k));
       else sh.removeAttribute(k);
@@ -1133,21 +1148,22 @@
     const asks = $(".sh-h .askb", sh), canAsk = $(".sh-h .askb", next);
     if (asks && !canAsk) asks.remove();
     else if (canAsk && !asks) $(".sh-h", sh).append(canAsk);
-    if (held) sh.dataset.stale = "1"; // the rest comes once you're done
-    else delete sh.dataset.stale;
-    if (changed) setupSheet(sh);
+    const waiting = [...body.waiting, ...dock.waiting];
+    if (waiting.length || late) ready.set(sh, () => waiting.some((p) => !p.isConnected || !inUse(p)) || (late && !body.waiting.length && !buttonsWait(sh)));
+    else ready.delete(sh);
+    if (body.changed || dock.changed) setupSheet(sh);
     else seeTalk(sh);
     if (had && !solo && !sh.contains(document.activeElement)) $(".sh-b", sh).focus({ preventScroll: true });
   };
   let ticks = 0;
   setInterval(async () => {
     const sh = shown();
-    if (!sh || document.hidden) return;
+    if (!sh || document.hidden || running) return;
     const live = $("[data-live]", sh);
-    if ((sh.dataset.stale && !busyOn(sh)) || (++ticks % 4 === 0 && $("[data-copying]", sh))) return updateSheet();
+    if (ready.get(sh)?.() || (++ticks % 4 === 0 && $("[data-copying]", sh))) return updateSheet();
     try {
       const { talk, check } = await (await fetch(`/api/version?item=${encodeURIComponent(sh.dataset.id)}`, { signal: timeout(8000) })).json();
-      if (shown() === sh && (talk !== (sh.dataset.talk || "") || (live && check !== live.dataset.live))) await updateSheet();
+      if (!running && shown() === sh && (talk !== (sh.dataset.talk || "") || (live && check !== live.dataset.live))) await updateSheet();
     } catch (_) {}
   }, 5000);
 
