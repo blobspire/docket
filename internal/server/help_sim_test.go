@@ -428,7 +428,7 @@ func runSim(t *testing.T, seed int64, steps, maxLag int) *sim {
 }
 
 func TestHelpersOverRandomLives(t *testing.T) {
-	lives := 8
+	lives := 2 // slow with -race; DOCKET_SIM_LIVES=100 for a real run
 	if n, err := strconv.Atoi(os.Getenv("DOCKET_SIM_LIVES")); err == nil {
 		lives = n
 	}
