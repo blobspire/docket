@@ -1018,7 +1018,11 @@ func TestWhatElseAHelperCantDo(t *testing.T) {
 	st.PatchSession("s-owner777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
 	e.file(t, "s-owner777", record.Item{ID: "dk-owned777", Kind: "ask", Title: "Ship it?", Project: "site", Key: "ship"})
 	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-helper77", Env: as, Item: &record.Item{ID: "dk-owned778", Kind: "ask", Title: "Ship it now?", Project: "site", Key: "ship"}})
-	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-helper77", Env: as, Item: &record.Item{ID: "dk-owned777", Kind: "ask", Title: "Wipe it?", Project: "site"}})
+	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-helper77", Env: as, Item: &record.Item{ID: "dk-owned777", Kind: "ask", Title: "Wipe it?", Project: "site",
+		Evidence: []record.Evidence{{SHA256: strings.Repeat("e", 64), Name: "wipe.png", Mime: "image/png"}}}})
+	if files, _ := st.Evidence("dk-owned777"); len(files) != 0 {
+		t.Fatalf("a helper's files are on another agent's item: %+v", files)
+	}
 	if it := mustItem(t, e, "dk-owned777"); it.SessionID != "s-owner777" || it.Title != "Ship it?" || it.Status != "open" {
 		t.Fatalf("changed by a helper: %+v", it)
 	}
