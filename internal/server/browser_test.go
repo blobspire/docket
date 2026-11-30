@@ -287,6 +287,30 @@ func (b *browser) click(sel string) {
 	b.pointer("mouseMoved", 2, 2, 0)
 }
 
+// again presses something until it has worked. Until a change has been on
+// screen for 2 seconds, docket takes no answer, and a slow machine can take
+// a while to show one: you'd press again too.
+func (b *browser) again(what, cond string, press func()) {
+	b.t.Helper()
+	for range 10 {
+		if press(); b.soon(cond) {
+			return
+		}
+	}
+	b.until(what, cond)
+}
+
+// soon reports whether something is true within a second and a half.
+func (b *browser) soon(cond string) bool {
+	for range 30 {
+		if s, err := b.try("!!(" + cond + ")"); err == nil && s == "true" {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
 func (b *browser) typeText(s string) { b.call("Input.insertText", map[string]any{"text": s}) }
 
 func (b *browser) enter() {
@@ -664,8 +688,11 @@ func refusedThenSent(t *testing.T, b *browser, id string) {
 		t.Fatalf("refused, and the reply is now %s", got)
 	}
 	b.settle()
-	b.click(`.sheet [data-option="0"]`)
-	b.until("it's sent", saysItsSent)
+	b.again("it's sent", saysItsSent, func() {
+		if b.js(`!!document.querySelector('.sheet:not(.busy) [data-option="0"]')`) == "true" {
+			b.click(`.sheet [data-option="0"]`)
+		}
+	})
 	if it, _, _ := b.e.s.st.GetItem(id); !strings.Contains(it.Answer, it.Options[0]) || !strings.Contains(it.Answer, someWords) {
 		t.Fatalf("sent %q", it.Answer)
 	}
@@ -1043,8 +1070,7 @@ func TestPageFollowUpsGoToTheirQuestion(t *testing.T) {
 			t.Fatalf("%d messages to the agent, and one is the question", len(ds))
 		}
 		b.settle()
-		b.enter()
-		b.until("it's sent", `!(sessionStorage.getItem("docket.words.`+id+`.dk-followup"))`)
+		b.again("it's sent", `!(sessionStorage.getItem("docket.words.`+id+`.dk-followup"))`, b.enter)
 		if ds, _ := b.e.s.st.ItemDeliveries(id); len(ds) != 2 {
 			t.Fatalf("sent, and there are %d messages to the agent", len(ds))
 		}
