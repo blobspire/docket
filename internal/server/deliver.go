@@ -656,6 +656,12 @@ func (s *Server) movedOn(sess store.Session) string {
 		if s.st.CalledOff(sess) {
 			return "that work was called off"
 		}
+		// One called off before docket kept track of that: nothing an email
+		// led to is being built now, and it isn't the idea's session.
+		if i, ok, err := s.st.GetIdea(sess.Idea); err == nil && ok && i.FromEmail() && sess.Run == "" && i.SessionID != sess.ID &&
+			slices.Contains([]string{store.IdeaProposed, store.IdeaSaved, store.IdeaDismissed}, i.Status) {
+			return "that work was called off"
+		}
 		return ""
 	}
 	h, ok, err := s.st.GetHelper(sess.Idea)
@@ -688,23 +694,32 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	if idea != "" { // one docket started keeps the model and permissions it started with
 		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
-	if store.IsHelper(idea) && !s.st.RaiseRun(name) {
-		s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
-		return
+	if store.IsHelper(idea) {
+		if _, ok := s.st.GetRun(name); !ok {
+			s.st.DeliveryDropped(d.ID, "docket didn't start that session")
+			return
+		}
+		if !s.st.RaiseRun(name) {
+			s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
+			return
+		}
 	}
 	if !s.st.DeliveryTrying(d.ID) {
+		if store.IsHelper(idea) {
+			s.st.RaiseOver(name)
+		}
 		return
 	}
 	_, err := s.remote(ctx, m, strings.NewReader(d.Text), args...)
 	if store.IsHelper(idea) && (err == nil || neverStarted(m, err)) {
 		s.st.RaiseOver(name)
 	}
-	if err != nil && !(store.IsHelper(idea) && d.Attempts > 0 && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
+	if err != nil && !(store.IsHelper(idea) && d.Attempts > d.Refused && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
 		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
 		return
 	}
-	// (A helper's run that's already up, after a try whose result got lost:
-	// that one worked.)
+	// (A helper's run that's already up, after a try whose result got lost,
+	// not one its machine refused: that one worked.)
 	s.st.DeliverySent(d.ID, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }

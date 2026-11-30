@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +40,7 @@ const (
 func (s *Server) ideasTick(ctx context.Context) {
 	s.finishStale()
 	s.unstickRouting()
+	s.retryCallOffs()
 	s.watchIdeas(ctx)
 	s.placeIdeas(ctx)
 	s.routeDictations(ctx)
@@ -671,17 +674,17 @@ func (s *Server) ideaDecided(before store.Item, a Action) {
 	case "stash":
 		next = store.IdeaSaved
 	case "undo", "reopen":
-		switch {
-		case after.Status == "open":
-			next = store.IdeaProposed
-		case a.Kind == "undo" && after.Status == "answered" && emailProposal(before, i) && approvedBuild(after) &&
-			(i.Status == store.IdeaDismissed || i.Status == store.IdeaSaved):
-			// Closing it called its build off, and now the go-ahead is
-			// back: it's built again (startEmailBuilds).
+		if after.Status == "open" {
 			next = store.IdeaProposed
 		}
 	}
-	if next == "" || next == i.Status || i.Status == store.IdeaBuilt {
+	if next == "" || next == i.Status {
+		return
+	}
+	// One that shipped stays that way. But taking back the go-ahead for work
+	// from an email takes back what its agent says it built, too: the agent
+	// is stopped, and the work can be built again.
+	if i.Status == store.IdeaBuilt && !(emailProposal(before, i) && next == store.IdeaProposed) {
 		return
 	}
 	if emailProposal(before, i) {
@@ -705,21 +708,67 @@ func (s *Server) emailIdeaDecided(i store.Idea, next string) {
 	if next == store.IdeaBuilding {
 		return // startEmailBuilds starts it after the Undo window
 	}
-	if i.SessionName != "" || i.SessionID != "" {
-		// From here on nothing reaches it, so nothing resumes it (movedOn).
-		// It's stopped now, and again until its machine says it's gone
-		// (stopRuns): it may be out of reach, or only just starting.
-		sess, _, _ := s.st.GetSession(i.SessionID)
-		if err := s.st.CallOff(i, firstNonEmptyStr(sess.Machine, i.Machine), "that work was called off"); err != nil {
-			s.log.Printf("idea %s: call it off: %v", i.ID, err)
+	err := s.callOff(i.ID, next, nil)
+	s.callOffMu.Lock()
+	defer s.callOffMu.Unlock()
+	if delete(s.callOffs, i.ID); err != nil {
+		if s.callOffs == nil {
+			s.callOffs = map[string]lateCallOff{}
 		}
-		defer s.kickHelpers()
-		defer s.stopIdeaSession(context.Background(), i, sess)
+		s.callOffs[i.ID] = lateCallOff{i, next}
 	}
-	s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		x.Status, x.SessionID = next, ""
-		return nil
-	})
+}
+
+// callOff takes back the human's go-ahead for work an email led to, and
+// moves its idea to next. From here on nothing reaches the session docket
+// started for it, so nothing resumes it (movedOn). It's stopped now, and
+// again until its machine says it's gone (stopRuns): it may be out of reach,
+// or only just starting.
+func (s *Server) callOff(id, next string, ok func(store.Idea) error) error {
+	was, stop, err := s.st.CallOff(id, next, "that work was called off", ok)
+	if err != nil {
+		s.log.Printf("idea %s: call it off: %v", id, err)
+		return err
+	}
+	if stop {
+		sess, _, _ := s.st.GetSession(was.SessionID)
+		s.kickHelpers()
+		s.stopIdeaSession(context.Background(), was, sess)
+	}
+	return nil
+}
+
+// lateCallOff is a call-off that couldn't be recorded (the disk was full,
+// say): the idea as it was when the human decided, and where it goes.
+type lateCallOff struct {
+	was  store.Idea
+	next string
+}
+
+// retryCallOffs tries those again. It's only ever what the human decided:
+// docket never works out for itself that a build isn't wanted (an agent can
+// close its item, and the human can start one from the Ideas page).
+func (s *Server) retryCallOffs() {
+	s.callOffMu.Lock()
+	late := maps.Clone(s.callOffs)
+	s.callOffMu.Unlock()
+	for id, l := range late {
+		movedOn := errors.New("it has moved on")
+		err := s.callOff(id, l.next, func(x store.Idea) error {
+			decided := x.Status != l.was.Status && slices.Contains([]string{store.IdeaProposed, store.IdeaSaved, store.IdeaDismissed}, x.Status)
+			if decided || x.SessionName != l.was.SessionName || x.ItemID != l.was.ItemID || x.Status == store.IdeaBuilt && l.next != store.IdeaProposed {
+				return movedOn
+			}
+			return nil
+		})
+		if err == nil || errors.Is(err, movedOn) {
+			s.callOffMu.Lock()
+			if s.callOffs[id] == l {
+				delete(s.callOffs, id)
+			}
+			s.callOffMu.Unlock()
+		}
+	}
 }
 
 // ---- the Ideas page's buttons ---------------------------------------------------
@@ -750,22 +799,40 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		s.kickIdeas()
 		return err
 	case "save":
-		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		idle := func(x store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it")
 			}
-			x.Status, x.Error = store.IdeaSaved, ""
 			return nil
+		}
+		if i.FromEmail() { // its build may only look as if it failed
+			return s.callOff(i.ID, store.IdeaSaved, idle)
+		}
+		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+			x.Error = ""
+			err := idle(*x)
+			x.Status = store.IdeaSaved
+			return err
 		})
 		return err
 	case "dismiss":
-		if _, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		idle := func(x store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it; dismiss its proposal when it comes")
 			}
-			x.Status = store.IdeaDismissed
 			return nil
-		}); err != nil {
+		}
+		var err error
+		if i.FromEmail() {
+			err = s.callOff(i.ID, store.IdeaDismissed, idle)
+		} else {
+			_, err = s.st.EditIdea(i.ID, func(x *store.Idea) error {
+				err := idle(*x)
+				x.Status = store.IdeaDismissed
+				return err
+			})
+		}
+		if err != nil {
 			return err
 		}
 		if i.ItemID != "" {

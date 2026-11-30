@@ -114,11 +114,18 @@ func TestACalledOffBuildNeverComesBack(t *testing.T) {
 				t.Fatalf("an answer to what it filed: live %v, and the page says %q (stuck: %v)", liveSessions(live), note, stuck)
 			}
 
-			// Built again (chosen again, or its go-ahead put back), it's
-			// another run.
-			if how == "undo" {
-				e.s.Decide(item, Action{Kind: "choose", Option: 0})
-			} else if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+			// Chosen again, it's another run.
+			if how != "undo" {
+				if err := e.s.Decide(item, Action{Kind: "reopen"}); err != nil {
+					t.Fatal(err)
+				}
+				for mustItem(t, e, item).Status != "open" { // back past the go-ahead too
+					if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := e.s.Decide(item, Action{Kind: "choose", Option: 0}); err != nil {
 				t.Fatal(err)
 			}
 			e.s.startEmailBuilds()
@@ -263,70 +270,56 @@ func TestAHelperCantReplaceAProposal(t *testing.T) {
 	}
 }
 
-// What an agent writes after working on what an email led to can hold what
-// the email said. Only that agent takes questions about it.
-func TestEmailWorkStaysWithItsAgent(t *testing.T) {
-	for _, how := range []string{"took-up-a-saved-plan", "only-proposed-one", "was-started-for-it"} {
-		t.Run(how, func(t *testing.T) {
-			e, _, th := workEnv(t, true)
-			st, got := e.s.st, e.captureStarts()
-			st.SetDir("box", t.TempDir(), "windward")
-			idea, _ := st.ThreadIdea(th.ID)
-			i, _, _ := st.GetIdea(idea)
-			e.s.hold = 0
-			e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 1}) // Save for later: never approved
-			const sid = "s-taker0002"
-			env := map[string]string{}
-			if how == "was-started-for-it" {
-				env["DOCKET_IDEA"] = idea
+// A plan an agent proposes for work an email led to comes from what docket
+// wrote from the email. Only that agent takes questions about it, even once
+// the idea has moved on to another.
+func TestAnEmailsPlanStaysWithItsAgent(t *testing.T) {
+	e, _, th := workEnv(t, true)
+	st, got := e.s.st, e.captureStarts()
+	st.SetDir("box", t.TempDir(), "windward")
+	idea, _ := st.ThreadIdea(th.ID)
+	i, _, _ := st.GetIdea(idea)
+	e.s.hold = 0
+	e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 1}) // Save for later: never approved
+	const sid, id = "s-taker0002", "dk-taker001"
+	e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w"})
+	r := ideaCmd("take", idea)
+	r.Event, r.SessionID = "cli.idea", sid
+	e.sendFrom(t, "box", r)
+	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: i.Title, Body: i.Body, Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}})
+	for n, moved := range []func(){func() {}, func() {
+		st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = "", "dk-another1"; return nil })
+		st.PatchSession(sid, store.SessionPatch{State: store.Str("ended")})
+	}} {
+		moved()
+		for _, x := range e.s.askTargets(mustItem(t, e, id)) {
+			if x.Via != store.ViaOwn {
+				t.Errorf("offered to %s", x.Via)
 			}
-			e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w", Env: env})
-			if how == "took-up-a-saved-plan" {
-				r := ideaCmd("take", idea)
-				r.Event, r.SessionID = "cli.idea", sid
-				e.sendFrom(t, "box", r)
-			}
-			// Its proposal (or, if it only took the plan up, a question), and
-			// anything else, even once the idea has moved on.
-			first := record.Item{ID: "dk-taker001", Kind: "ask", Title: i.Title, Body: i.Body, Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}
-			if how == "took-up-a-saved-plan" {
-				first.Idea = ""
-			}
-			e.file(t, sid, first)
-			e.file(t, sid, record.Item{ID: "dk-taker002", Kind: "review", Title: "How it went", Body: i.Body, Project: "windward"})
-			st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = "", "dk-another1"; return nil })
-			st.PatchSession(sid, store.SessionPatch{State: store.Str("ended")}) // even when that one's gone
-			if how == "was-started-for-it" {                                    // before docket kept track
-				st.DB.Exec(`DELETE FROM kv WHERE k LIKE 'emailwork:%'`)
-			}
-			for _, id := range []string{"dk-taker001", "dk-taker002"} {
-				it := mustItem(t, e, id)
-				for _, x := range e.s.askTargets(it) {
-					if x.Via != store.ViaOwn {
-						t.Errorf("%s: offered to %s", id, x.Via)
-					}
-				}
-				if err := e.s.Decide(id, Action{Kind: "ask", Text: "Is this safe?", To: askNew}); err == nil {
-					t.Errorf("%s: a new agent took it", id)
-				}
-				// Nor by any other path.
-				st.AskNew(store.Talk{ID: "ask-" + id, ItemID: id, Who: "you", Text: "Is this safe?"}, "help-"+id[3:])
-				e.s.helpTick(e.ctx)
-				q := qByText(t, e, id, "Is this safe?")
-				if len(*got) != 0 || q.Status != store.AskFailed {
-					t.Fatalf("%s: %d started, and the question is %s", id, len(*got), q.Status)
-				}
-				if err := e.s.RetryAsk(id, q.ID); err == nil {
-					t.Errorf("%s: it can be tried again", id)
-				}
-			}
-		})
+		}
+		if err := e.s.Decide(id, Action{Kind: "ask", Text: "Is this safe?", To: askNew}); err == nil {
+			t.Error("a new agent took it")
+		}
+		// Nor by any other path.
+		text := []string{"Is it safe?", "Is it still?"}[n]
+		st.AskNew(store.Talk{ID: "ask-" + text, ItemID: id, Who: "you", Text: text}, []string{"help-taker001", "help-taker002"}[n])
+		e.s.helpTick(e.ctx)
+		q := qByText(t, e, id, text)
+		if len(*got) != 0 || q.Status != store.AskFailed {
+			t.Fatalf("%d started, and the question is %s", len(*got), q.Status)
+		}
+		if err := e.s.RetryAsk(id, q.ID); err == nil {
+			t.Error("it can be tried again")
+		}
 	}
-	// Anyone else's items are as before.
-	e := newEnv(t, askCfg)
-	e.file(t, "s-ordinary1", record.Item{ID: "dk-ordinary", Kind: "review", Title: "x", Project: "site"})
-	if ts := e.s.askTargets(mustItem(t, e, "dk-ordinary")); ts[len(ts)-1].Via != askNew && ts[0].Via != askNew {
-		t.Fatalf("an ordinary item isn't offered to a new agent: %+v", ts)
+	// Whatever else it writes is its own, like any agent's.
+	e.file(t, sid, record.Item{ID: "dk-taker003", Kind: "review", Title: "x", Project: "windward"})
+	offered := ""
+	for _, x := range e.s.askTargets(mustItem(t, e, "dk-taker003")) {
+		offered += x.Via + " "
+	}
+	if !strings.Contains(offered, askNew) {
+		t.Fatalf("its ordinary items are offered to %q", offered)
 	}
 }
 

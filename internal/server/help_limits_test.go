@@ -125,16 +125,17 @@ func TestTimeOutOfTouchDoesntCount(t *testing.T) {
 		if q := qByText(t, e, item, "Q1"); len(ds) != 0 || len(stops) != 0 || q.Status != store.AskFailed || !strings.Contains(q.Error, "after a day") {
 			t.Fatalf("just back: reminders %v, stops %v, %s %q (only the day's limit goes on)", ds, stops, q.Status, q.Error)
 		}
-		// (it never answered that one, so it gets a day)
-		ageAll(e, 23*3600)
+		// It's been a day since anything happened, but docket would only
+		// now hear of it.
+		ageAll(e, 29*60)
 		e.s.helpTick(e.ctx)
 		if len(stops) != 0 {
-			t.Fatalf("23 hours after it was back: %v", stops)
+			t.Fatalf("29 minutes after it was back: %v", stops)
 		}
-		ageAll(e, 2*3600)
+		ageAll(e, 2*60)
 		e.s.helpTick(e.ctx)
 		if len(stops) != 1 || stops[0] != h.Run+" "+sid {
-			t.Fatalf("25 hours after it was back: %v", stops)
+			t.Fatalf("31 minutes after it was back: %v", stops)
 		}
 	})
 	t.Run("docket-wasnt-running", func(t *testing.T) {
@@ -193,10 +194,15 @@ func TestAFailedQuestionIsntHandedOut(t *testing.T) {
 		t.Fatalf("two agents have it: %v", l)
 	}
 
-	// The week's limit, the day's, and a helper that fails.
+	// The week's limit, and a helper that fails, whether or not its message
+	// has been sent.
 	for name, fail := range map[string]func(){
 		"week":   func() { st.SweepQuestions(86400, 0) },
 		"helper": func() { st.FailHelper(onlyHelper(t, e, "dk-nomore02"), "x") },
+		"sent": func() {
+			st.DB.Exec(`UPDATE deliveries SET status='sent', sent_at=1 WHERE item_id='dk-nomore02'`)
+			st.SweepQuestions(86400, 0)
+		},
 	} {
 		const item = "dk-nomore02"
 		st.DB.Exec(`DELETE FROM helpers WHERE item_id=?`, item)
@@ -372,10 +378,11 @@ func TestOnlyACurrentRunIsRaised(t *testing.T) {
 	st.SetDir("box", t.TempDir(), "site")
 	h := siteHelper(t, e, "dk-raise001", "sid-raise001")
 	state := func() string { r, _ := st.GetRun(h.Run); return r.State }
+	stopped := func() { r, _ := st.GetRun(h.Run); st.StopTried(r, store.StopDone) }
 	for _, from := range []func(){
 		func() {},
 		func() { st.StopRun(h.Run, true) },
-		func() { st.StopRun(h.Run, true); st.RaiseOver(h.Run); st.StopTried(h.Run, store.StopDone) },
+		func() { st.StopRun(h.Run, true); st.RaiseOver(h.Run); stopped() },
 	} {
 		from()
 		was := state()
@@ -388,13 +395,13 @@ func TestOnlyACurrentRunIsRaised(t *testing.T) {
 	if st.RaiseRun(h.Run) || state() != store.RunStop {
 		t.Errorf("to be stopped whatever it's doing, and it was raised (%s)", state())
 	}
-	st.StopTried(h.Run, store.StopDone)
+	stopped()
 	st.LeaveRun(onlyHelper(t, e, "dk-raise001"))
 	if st.RaiseRun(h.Run) || state() != store.RunStopped {
 		t.Errorf("its helper moved on, and it was raised (%s)", state())
 	}
-	if !st.RaiseRun("my-own-session") {
-		t.Error("what isn't a run is none of its business")
+	if st.RaiseRun("my-own-session") {
+		t.Error("raised what isn't a run")
 	}
 }
 

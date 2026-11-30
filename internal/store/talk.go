@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS helper_runs (
   only_idle INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   raised_at INTEGER NOT NULL DEFAULT 0,
+  raises INTEGER NOT NULL DEFAULT 0,
   stop_at INTEGER NOT NULL DEFAULT 0,
   tried_at INTEGER NOT NULL DEFAULT 0
 );
@@ -475,40 +476,80 @@ func (s *Store) Answer(a Talk, questions []Talk) error {
 	return err
 }
 
-// CallOff records that the human called off what an idea's session was
-// doing. That run is stopped, and kept after that so nothing reaches it
-// again (CalledOff), whatever its session's id is by then. Everything on its
-// way to it is taken back, and its unanswered questions fail.
-func (s *Store) CallOff(i Idea, machine, why string) error {
-	run := i.SessionName
-	if run == "" {
-		run = i.ID
-	}
-	err := s.inTx(func(tx *sql.Tx) error {
+// CallOff moves an idea to next, where nothing works on it, because the
+// human called that work off (unless ok says it can't be now). If docket
+// started a run for it, and that's what has it, the run is stopped, and kept
+// after that so nothing reaches it again (CalledOff), whatever its session's
+// id is by then. Everything on its way to it is taken back, and its
+// unanswered questions fail. A session docket didn't start only loses the
+// idea: the rest of what it's doing is its own. It's all one step, from how
+// things are now. It returns the idea as it was, and whether a run was
+// called off.
+func (s *Store) CallOff(id, next, why string, ok func(Idea) error) (was Idea, stop bool, err error) {
+	err = s.inTx(func(tx *sql.Tx) error {
+		if _, err := editIdea(tx, id, func(i *Idea) error {
+			if was = *i; ok != nil {
+				if err := ok(*i); err != nil {
+					return err
+				}
+			}
+			i.Status, i.SessionID, i.Error = next, "", ""
+			return nil
+		}); err != nil {
+			return err
+		}
+		run, sid := was.SessionName, ""
+		if was.SessionID != "" {
+			var idea string
+			switch err := tx.QueryRow(`SELECT idea FROM sessions WHERE id=?`, was.SessionID).Scan(&idea); {
+			case err != nil && !errors.Is(err, sql.ErrNoRows):
+				return err
+			case err == nil && idea != id:
+				return nil // it took the idea up by itself
+			case err == nil:
+				if sid = was.SessionID; run == "" {
+					run = id
+				}
+			}
+		}
+		if run == "" {
+			return nil
+		}
+		stop = true
 		t := now()
 		if _, err := tx.Exec(`INSERT INTO helper_runs(name, helper_id, machine, session_id, state, created_at, raised_at, stop_at) VALUES (?,?,?,?,'stop',?,?,?) ON CONFLICT(name) DO NOTHING`,
-			run, i.ID, machine, i.SessionID, t, t, t); err != nil {
+			run, id, was.Machine, sid, t, t, t); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE starts SET status='expired', error=? WHERE op='start' AND name=? AND status='pending'`, why, run); err != nil {
 			return err
 		}
-		const its = `session_id<>'' AND (session_id=? OR session_id IN (SELECT id FROM sessions WHERE run=?))`
-		if _, err := failQuestions(tx, why, its, i.SessionID, run); err != nil {
+		const its = `session_id IN (SELECT id FROM sessions WHERE idea=? AND (id=? OR run=?))`
+		if _, err := failQuestions(tx, why, its, id, sid, run); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE status IN ('pending','sent') AND `+its, why, i.SessionID, run)
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE status IN ('pending','sent') AND `+its, why, id, sid, run)
 		return err
 	})
+	if err != nil {
+		return was, false, err
+	}
 	s.bumpTalk()
-	return err
+	s.bumpIdeas()
+	return was, stop, nil
 }
 
-// CalledOff reports a session whose work the human called off.
+// CalledOff reports a session whose work on its idea the human called off.
 func (s *Store) CalledOff(x Session) bool {
+	if x.Idea == "" || IsHelper(x.Idea) {
+		return false
+	}
+	if x.Run == "" { // what it's told docket before
+		s.DB.QueryRow(`SELECT run FROM sessions WHERE id=? AND idea=?`, x.ID, x.Idea).Scan(&x.Run)
+	}
 	var n int
-	s.DB.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE helper_id=? AND (session_id=? OR name=?)`, x.Idea, x.ID, x.Run).Scan(&n)
-	return n > 0 && !IsHelper(x.Idea)
+	s.DB.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE helper_id=? AND (session_id<>'' AND session_id=? OR name=?)`, x.Idea, x.ID, x.Run).Scan(&n)
+	return n > 0
 }
 
 // SweepQuestions is the backstop that leaves no question hanging: it gives

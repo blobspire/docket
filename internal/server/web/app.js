@@ -305,7 +305,7 @@
     const t = sh && $("[data-unseen]", sh), newest = t && ($$(".tk-ag.new", t).pop() || $$(".tk", t).pop());
     if (!newest || !("IntersectionObserver" in window)) return;
     const id = sh.dataset.id, upto = t.dataset.unseen, key = newest.dataset.id || upto;
-    const covered = () => document.hidden || !nscrim.hidden || !lbEl.hidden || !!(window.docketDictate && window.docketDictate.isOpen());
+    const covered = () => document.hidden || !$(".help").hidden || !nscrim.hidden || !lbEl.hidden || !!(window.docketDictate && window.docketDictate.isOpen());
     let enough = false, start = false; // enough of it, and its start, are on screen
     const look = () => {
       clearTimeout(talkTimer);
@@ -773,6 +773,7 @@
   // typing first, on the next page too. Escape ends it at once.
   let typedAt = Date.now() - (+ss.get("docket.typed") || 0) < 5000 ? Date.now() : 0;
   ss.set("docket.typed", "");
+  let keyAt = 0;
   const justTyped = () => { typedAt = Date.now(); ss.set("docket.typed", String(typedAt)); };
   window.docketTyped = justTyped;
   document.addEventListener("keydown", (e) => {
@@ -780,10 +781,12 @@
     const k = e.key, a = document.activeElement;
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable;
     const dictating = !!(window.docketDictate && window.docketDictate.isOpen());
+    const gap = Date.now() - keyAt;
+    keyAt = Date.now();
     if (k === "Escape") typedAt = 0;
     else if (typing || dictating) typedAt = Date.now();
     else if (Date.now() - typedAt < 1000 && k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      typedAt = Date.now();
+      if (gap < 500) typedAt = Date.now(); // still typing (not a shortcut, pressed again because it did nothing)
       return e.preventDefault();
     }
     if (dictating) return; // the capture sheet has the keys
@@ -1123,6 +1126,7 @@
         if (!text) { toast("Say what should change", { err: true }); return; }
         await emailPost(thread, "revise", { text, version: (d && d.dataset.version) || "" });
         forgetWords(f.closest(".sheet").dataset.id, x, text);
+        justTyped();
         toast("Asked for the changes. The new version appears here.");
       } else {
         await emailPost(thread, "edit", { version: d.dataset.version, seen: d.dataset.seen, html: $(".dr-ed", f).innerHTML, to: f.to.value, cc: f.cc.value });

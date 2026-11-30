@@ -819,3 +819,188 @@ func TestPageALateChangeIsLookedAtToo(t *testing.T) {
 		b.until("after that, it's sent", saysItsSent)
 	})
 }
+
+// While something's being sent, the microphone is off too: the pop-up closes
+// when that's done, which would cut off what you're saying, and send it.
+func TestPageNothingRecordsWhileSomethingIsSent(t *testing.T) {
+	asked := func(e *env) (n, dictated int) {
+		for range 3 {
+			e.s.ideasTick(e.ctx)
+		}
+		talk, _ := e.s.st.TalkOn("dk-brow0001")
+		for _, m := range talk {
+			if m.Who == "you" {
+				n++
+			}
+		}
+		ds, _ := e.s.st.RecentDictations(0)
+		return n, len(ds)
+	}
+	sent := func(b *browser) {
+		b.typeText("Which runs are old?")
+		b.cmdEnter()
+		b.until("it's on its way", `window.came`)
+	}
+	closed := popTitle + `.includes("closed")`
+	t.Run("pressed-meanwhile", func(t *testing.T) {
+		e, b := dictating(t)
+		b.slowly("/act", 1500)
+		b.popUp()
+		sent(b)
+		if b.js(`document.querySelector("#ds-rec").disabled`) != "true" {
+			t.Error("the microphone looks as if it can be pressed")
+		}
+		b.js(`{ const m = document.querySelector("#ds-rec"); m.disabled = false; m.click(); }`)
+		b.until("it's sent", closed)
+		b.settle()
+		if n, d := asked(e); n != 1 || d != 0 {
+			t.Fatalf("%d questions, %d dictations", n, d)
+		}
+		b.popUp()
+		b.click("#ds-rec")
+		b.until("it works in the next one", recording)
+	})
+	for _, held := range []string{"micHeld", "recHeld"} { // pressed before, and slow to open
+		t.Run(held, func(t *testing.T) {
+			e, b := dictating(t)
+			b.slowly("/act", 1500)
+			b.popUp()
+			b.js(`window.` + held + ` = true`)
+			b.click("#ds-rec")
+			b.until("it's opening", `window.waits`)
+			b.js(popText + `.focus()`)
+			sent(b)
+			b.js(`window.` + held + ` = false`)
+			b.until("it's open", `!window.waits`)
+			if b.soon(recording) {
+				t.Error("it's recording")
+			}
+			b.until("it's sent", closed)
+			b.settle()
+			if n, d := asked(e); n != 1 || d != 0 {
+				t.Fatalf("%d questions, %d dictations", n, d)
+			}
+		})
+	}
+	t.Run("failed", func(t *testing.T) {
+		_, b := dictating(t)
+		b.popUp()
+		b.js(`{ const f = window.fetch; window.fetch = async (u, o) => { if (String(u).endsWith("/act")) throw new Error("no"); return f(u, o); }; }`)
+		b.typeText("Which runs are old?")
+		b.cmdEnter()
+		b.until("it says so", `document.querySelector("#ds-err").textContent`)
+		b.click("#ds-rec")
+		b.until("the microphone is back on", recording)
+	})
+}
+
+// What you type while your words are being made out goes after them.
+func TestPageWordsTypedWhileTranscribing(t *testing.T) {
+	for before, want := range map[string]string{"": "DELETE THE OLD RUNS\n\nand keep run 7", "  About these:": "About these:\n\nDELETE THE OLD RUNS\n\nand keep run 7"} {
+		t.Run("after-"+strings.Trim(strings.ReplaceAll(before, " ", "-"), "-:"), func(t *testing.T) {
+			_, b := dictating(t)
+			b.js(`window.wordsHeld = true`)
+			b.record(true)
+			b.js(popText + `.focus()`)
+			b.typeText(before)
+			b.click("#ds-rec")
+			b.until("its words are on their way", `window.waits`)
+			b.js(popText + `.focus()`)
+			b.typeText(" and keep run 7")
+			b.js(`window.wordsHeld = false`)
+			b.until("they came", `window.came`)
+			b.settle()
+			if got := b.js(popText + `.value`); got != want {
+				t.Errorf("it says %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Nothing over an answer lets it count as seen: not the list of shortcuts,
+// a note, or a picture. Once it's gone, it does.
+func TestPageAnAnswerUnderSomethingIsStillNew(t *testing.T) {
+	for what, over := range map[string]string{
+		"help":    `document.querySelector(".help")`,
+		"note":    `document.querySelector("#nscrim")`,
+		"picture": `document.querySelector("#lb")`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+				b.e.s.st.DB.Exec(`UPDATE talk SET status='answered'`)
+				open()
+				b.js(`document.querySelector('.sheet [data-part="talk"]').scrollIntoView({ block: "center" })`)
+				if what == "help" {
+					b.keys("?", 0)
+				} else {
+					b.js(over + `.hidden = false`)
+				}
+				b.until("it's covered", `!`+over+`.hidden`)
+				b.answer(id, "ans-covered0001", "A short answer.")
+				b.until("it's there", `document.querySelector(".sheet .tk-ag.new")`)
+				time.Sleep(2500 * time.Millisecond)
+				if n := b.unseen(id); n != 1 {
+					t.Fatalf("covered the whole time, and %d answers are new", n)
+				}
+				if what == "help" {
+					b.keys("?", 0)
+				} else {
+					b.js(over + `.hidden = true`)
+				}
+				b.js(`document.querySelector(".sheet .tk-ag").scrollIntoView({ block: "center" })`)
+				for end := time.Now().Add(8 * time.Second); b.unseen(id) > 0 && time.Now().Before(end); {
+					time.Sleep(100 * time.Millisecond)
+				}
+				if n := b.unseen(id); n != 0 {
+					t.Fatalf("once it's gone, %d answers are new", n)
+				}
+			})
+		})
+	}
+}
+
+// The same once the changes you asked for to a draft have been sent.
+func TestPageTypingOnAfterAskingForChanges(t *testing.T) {
+	for _, view := range []string{"overlay", "page"} {
+		t.Run(view, func(t *testing.T) {
+			e, f, _, th := replyEnv(t)
+			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
+				t.Fatal(err)
+			}
+			e.runDrafts()
+			b := newBrowser(t, e)
+			b.show(view, th.ItemID)
+			b.slowly("/revise", 1600)
+			b.click(".sheet [data-email-revise-open]")
+			b.keys("shorter please", 5*time.Millisecond)
+			b.cmdEnter()
+			b.until("the server has it", `window.came`)
+			b.until("its box is gone", `(() => { const f = document.querySelector('.sheet [data-part="dk-revise"]'); return document.readyState === "complete" && document.querySelector(".sheet .dock") && (!f || f.hidden); })()`)
+			b.keys("dxt and more", 50*time.Millisecond)
+			b.settle()
+			if got := b.decisions(th.ItemID); got != "" {
+				t.Fatalf("typing on acted on the reply: %s", got)
+			}
+		})
+	}
+}
+
+// Someone who works by keyboard, and presses a shortcut again because it did
+// nothing, isn't still typing.
+func TestPageAShortcutPressedAgainWorks(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.slowly("/act", 100)
+		b.popUp()
+		b.keys("Is it ok?", 5*time.Millisecond)
+		b.cmdEnter()
+		b.until("it closes", popTitle+`.includes("closed")`)
+		for n := 0; n < 6 && b.decisions(id) == ""; n++ {
+			b.keys("d", 700*time.Millisecond)
+		}
+		if got := b.decisions(id); got != "done " {
+			t.Fatalf("pressed every 700 ms: %q", got)
+		}
+	})
+}

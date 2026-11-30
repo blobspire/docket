@@ -202,7 +202,8 @@ func TestAFollowUpKeepsItsRunUp(t *testing.T) {
 		t.Fatalf("asked something, it's still to be stopped: %q", st)
 	}
 	// The stop was already being tried: its result doesn't count any more.
-	s.StopTried(h.Run, StopDone)
+	run, _ := s.GetRun(h.Run)
+	s.StopTried(run, StopDone)
 	if st := runState(t, s, h.Run); st != RunUp {
 		t.Fatalf("a called-off stop still took effect: %q", st)
 	}

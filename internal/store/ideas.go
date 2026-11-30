@@ -242,6 +242,18 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 		return Idea{}, err
 	}
 	defer tx.Rollback()
+	i, err := editIdea(tx, id, fn)
+	if err != nil {
+		return i, err
+	}
+	if err := tx.Commit(); err != nil {
+		return i, err
+	}
+	s.bumpIdeas()
+	return i, nil
+}
+
+func editIdea(tx *sql.Tx, id string, fn func(*Idea) error) (Idea, error) {
 	i, err := scanIdea(tx.QueryRow(`SELECT `+ideaCols+` FROM ideas WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Idea{}, errors.New("no such idea")
@@ -267,10 +279,6 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.ID); err != nil {
 		return i, err
 	}
-	if err := tx.Commit(); err != nil {
-		return i, err
-	}
-	s.bumpIdeas()
 	return i, nil
 }
 
@@ -352,9 +360,6 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	if err != nil || !ok {
 		return false, err
 	}
-	if i.FromEmail() {
-		s.MarkEmailWork(sessionID)
-	}
 	if i.SessionID != "" {
 		return false, nil
 	}
@@ -363,6 +368,9 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	}
 	if i.SessionName != "" && i.Machine != "" && machine != i.Machine {
 		return false, nil // not where docket started it
+	}
+	if run == "" { // an older client doesn't say: it can only be the current one
+		run = i.SessionName
 	}
 	if s.CalledOff(Session{ID: sessionID, Idea: ideaID, Run: run}) {
 		return false, nil // it can't take up what was called off
@@ -397,30 +405,9 @@ func (i Idea) FromEmail() bool {
 	return i.DictationID == "" && strings.HasPrefix(i.Reason, EmailIdeaMark)
 }
 
-// MarkEmailWork records, for good, that a session has worked on something an
-// email led to: what it writes can hold what the email said.
-func (s *Store) MarkEmailWork(sessionID string) {
-	if sessionID != "" && s.Get("emailwork:"+sessionID) == "" {
-		s.Set("emailwork:"+sessionID, "1")
-	}
-}
-
-// DidEmailWork reports a session MarkEmailWork has marked, or one docket
-// started for an idea filed from an email.
-func (s *Store) DidEmailWork(sessionID string) bool {
-	if sessionID == "" {
-		return false
-	}
-	if s.Get("emailwork:"+sessionID) != "" {
-		return true
-	}
-	x, ok, err := s.GetSession(sessionID)
-	if err != nil || !ok || x.Idea == "" || IsHelper(x.Idea) {
-		return err != nil // when docket can't tell, it counts
-	}
-	i, ok, err := s.GetIdea(x.Idea)
-	return err != nil || ok && i.FromEmail()
-}
+// EmailProposal, with an item's id, marks a proposal for an idea filed from
+// an email, for good (the idea moves on to its next one).
+const EmailProposal = "email-proposal:"
 
 func (s *Store) bumpIdeas() {
 	s.DB.Exec(`INSERT INTO kv(k, v) VALUES ('ideas:version', '1') ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT)`)

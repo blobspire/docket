@@ -78,9 +78,10 @@ func (s *Server) askTargets(it store.Item) []askTarget {
 	if hasHelper && (lastVia == helper.Via || !ready) {
 		out = append(out, helper)
 	}
-	if hasOwn && s.emailWork(it) {
+	switch {
+	case s.emailWork(it) && hasOwn:
 		return []askTarget{own}
-	} else if s.emailWork(it) {
+	case s.emailWork(it):
 		return nil
 	}
 	if hasOwn && ready {
@@ -103,15 +104,15 @@ func (s *Server) fromEmail(it store.Item) bool {
 	return it.Kind == "email" || it.Source == SrcEmail || it.Project == emailProject
 }
 
-// emailWork reports something an agent wrote after working on what an email
-// led to (a new proposal for it, say). It can hold what the email said, so
-// only the agent that wrote it, which has that already, takes questions
-// about it.
+// emailWork reports an agent's own proposal for work an email led to: its
+// plan comes from what docket wrote from the email. Only the agent that
+// wrote it, which has that already, takes questions about it. (Whatever else
+// an agent writes is its own, like any agent's.)
 func (s *Server) emailWork(it store.Item) bool {
 	if i, ok := s.st.IdeaByItem(it.ID); ok && i.FromEmail() {
 		return true
 	}
-	return s.st.DidEmailWork(it.SessionID)
+	return s.st.Get(store.EmailProposal+it.ID) != ""
 }
 
 // emailTargets are who can take a question about an item written from an
@@ -276,7 +277,7 @@ func (s *Server) Ask(it store.Item, id, q, to string, voice bool) error {
 	}
 	targets := s.askTargets(it)
 	if len(targets) == 0 && !s.fromEmail(it) {
-		return errors.New("it came out of work an email led to, so only the agent that filed it can take this, and docket can't reach it")
+		return errors.New("it's a plan for work an email led to, so only the agent that filed it can take this, and docket can't reach it")
 	}
 	if len(targets) == 0 {
 		return errors.New("only the email agent may read this, and email isn't set up")
@@ -431,6 +432,13 @@ const reachKey = "reach:"
 // noteReach notes which machines docket is in touch with. (A laptop is while
 // it's awake.)
 func (s *Server) noteReach() {
+	// It hasn't looked for a while (its own computer was asleep, say), so it
+	// doesn't know.
+	now := time.Now().Unix()
+	if s.reachAt > 0 && now-s.reachAt > int64(helpStartWithin.Seconds()) {
+		s.forgetReach()
+	}
+	s.reachAt = now
 	for _, m := range s.cfg.Machines {
 		switch since := s.st.Get(reachKey + m.Name); {
 		case !s.upNow(m):
@@ -579,9 +587,14 @@ func (s *Server) watchHelperRun(h store.Helper, now time.Time) {
 	// conversation hasn't moved, by docket's clock (a session's clock can be
 	// wrong, and its events late). Quiet is the same for a session that, as
 	// far as docket knows, is idle: not working, and not waiting on something.
-	idle := time.Duration(0)
+	idle, day := time.Duration(0), false
 	if known {
-		idle = s.waited(m, max(min(max(sess.LastEventAt, sess.EndedAt), now.Unix()), since))
+		last := max(min(max(sess.LastEventAt, sess.EndedAt), now.Unix()), since)
+		idle = s.waited(m, last)
+		// A day doesn't start over with each gap (a laptop sleeps every
+		// night). But docket has to have been in touch for half an hour, so
+		// it would have heard of anything since.
+		day = now.Sub(time.Unix(last, 0)) > helpLeaveAfter && s.waited(m, 0) > helpStopAfter
 	}
 	quiet := idle
 	if sess.State == "busy" || sess.State == "waiting" || sess.State == "ended" {
@@ -595,7 +608,7 @@ func (s *Server) watchHelperRun(h store.Helper, now time.Time) {
 		// follow-up resumes it, or starts another.
 		run, _ := s.st.GetRun(h.Run)
 		asked := now.Sub(time.Unix(run.TriedAt, 0))
-		if quiet > helpStopAfter && !lost && asked > helpBusyAgain || idle > helpLeaveAfter && asked > helpLeaveAfter/4 {
+		if quiet > helpStopAfter && !lost && asked > helpBusyAgain || day && asked > helpLeaveAfter/4 {
 			s.st.StopRun(h.Run, true)
 		}
 	case len(got) > 0:
@@ -711,7 +724,7 @@ func (s *Server) stopRuns(ctx context.Context) {
 		}
 		switch {
 		case !ok, time.Since(time.Unix(r.StopAt, 0)) > 90*24*time.Hour: // gone, or it never will
-			s.st.StopTried(r.Name, store.StopDone)
+			s.st.StopTried(r, store.StopDone)
 			continue
 		case time.Since(time.Unix(r.TriedAt, 0)) < time.Minute, m.Mode != "push" && !s.upNow(m):
 			continue
@@ -723,18 +736,18 @@ func (s *Server) stopRuns(ctx context.Context) {
 				}
 				s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "stop", Name: r.Name, IdeaID: r.HelperID, Args: args})
 			}
-			s.st.StopTried(r.Name, store.StopFailed) // until it says otherwise
+			s.st.StopTried(r, store.StopFailed) // until it says otherwise
 			continue
 		}
 		busy, err := s.stopSession(ctx, m, r.Name, ifIdle)
 		switch {
 		case err != nil:
-			s.st.StopTried(r.Name, store.StopFailed)
+			s.st.StopTried(r, store.StopFailed)
 			s.log.Printf("helper %s: stop %s on %s: %v (docket keeps trying)", r.HelperID, r.Name, m.Name, err)
 		case busy:
-			s.st.StopTried(r.Name, store.StopBusy)
+			s.st.StopTried(r, store.StopBusy)
 		default:
-			s.st.StopTried(r.Name, store.StopDone)
+			s.st.StopTried(r, store.StopDone)
 			if run, ok := s.st.GetRun(r.Name); ok && run.State == store.RunStopped && r.SessionID != "" {
 				s.st.PatchSession(r.SessionID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
 			}

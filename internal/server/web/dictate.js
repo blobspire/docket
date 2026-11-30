@@ -33,6 +33,9 @@
   const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
   text.dataset.idea = text.placeholder;
+  // While something's being sent, what you say or type now isn't part of it
+  // (and the pop-up closes when it's done, which would end a recording).
+  const setBusy = (on) => { sendBtn.disabled = text.readOnly = on; if (recBtn) recBtn.disabled = on || !canRecord; };
   const canRecord = form.dataset.mic === "1" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && !!(window.AudioContext || window.webkitAudioContext);
   if (recBtn && !canRecord) { recBtn.disabled = true; }
 
@@ -207,9 +210,10 @@
 
   let starting = false;
   async function startRec(d, stream) {
-    if (rec || starting) return;
+    if (rec || starting || text.readOnly) return;
     starting = true;
-    const mine = opening;
+    // Closed, opened for something else, or sent what's typed, meanwhile.
+    const mine = opening, late = () => !isOpen() || mine !== opening || text.readOnly;
     err.textContent = "";
     // Made (and resumed) inside the tap: Safari only lets audio start from one.
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -223,7 +227,7 @@
       setMsg(e && e.name === "NotAllowedError" ? "The microphone is blocked for this site. Allow it in your browser's settings, or type instead." : "Couldn't open the microphone: " + (e && e.message || e), true);
       return;
     }
-    if (!isOpen() || mine !== opening) { // closed (or opened for something else) while the microphone was being opened
+    if (late()) { // while the microphone was being opened
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -250,7 +254,7 @@
       r.node = ctx.createScriptProcessor(4096, 1, 1);
       r.node.onaudioprocess = (e) => onFrames(new Float32Array(e.inputBuffer.getChannelData(0)));
     }
-    if (!isOpen() || mine !== opening) { // the same, while the recorder was being set up
+    if (late()) { // while the recorder was being set up
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -335,7 +339,9 @@
         const j = await (await fetch(`/dictation/${d.id}`, { signal: timeout(8000) })).json().catch(() => ({}));
         if (review !== d) break; // closed meanwhile: what's here now isn't its
         if (j.status === "draft" || j.status === "sent" || j.status === "routed" || j.status === "routing") {
-          text.value = j.text || text.value;
+          // With what you've typed since, if anything, after it.
+          const now = text.value.trim(), since = now.startsWith(t) ? now.slice(t.length).trim() : now;
+          if (j.text) text.value = since ? `${j.text}\n\n${since}` : j.text;
           setMsg(j.status === "draft" ? "Check it, fix anything misheard, then Send." : "Sent.");
           text.focus();
           break;
@@ -372,7 +378,7 @@
       text.value = drafts.get(q.id) || "";
     }
     err.textContent = "";
-    sendBtn.disabled = text.readOnly = false; // one that's still going is another opening's
+    setBusy(false); // one that's still going is another opening's
     scrim.hidden = false;
     document.body.classList.add("ds-open");
     if (auto) auto.checked = ls.get("docket.autosend") !== "0";
@@ -415,13 +421,13 @@
       if (sendBtn.disabled) return;
       const ask = q && q.id, sending = review;
       let res;
-      sendBtn.disabled = text.readOnly = true;
+      setBusy(true);
       try {
         res = await post(`/dictation/${sending.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
       } catch (_) {
         return fail("docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.");
       } finally {
-        if (still()) sendBtn.disabled = text.readOnly = false;
+        if (still()) setBusy(false);
       }
       if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
       if (ask && drafts.get(ask) === t) drafts.delete(ask);
@@ -433,7 +439,7 @@
     }
     if (!t) { err.textContent = canRecord ? "Say or type something first." : q ? "Type your question first." : "Type the idea first."; return; }
     if (sendBtn.disabled) return;
-    sendBtn.disabled = text.readOnly = true;
+    setBusy(true);
     try {
       if (q) {
         const id = q.id, name = sendID(id);
@@ -456,7 +462,7 @@
     } catch (_) {
       fail("docket isn't reachable right now; try again in a moment.");
     } finally {
-      if (still()) sendBtn.disabled = text.readOnly = false;
+      if (still()) setBusy(false);
     }
   }
 

@@ -21,16 +21,12 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	if p.ID == "" {
 		return nil
 	}
-	i, ok, err := s.GetIdea(p.ID)
-	if err != nil || !ok || !mayWorkOn(s, p.ID, sid, r) {
+	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok || !mayWorkOn(s, p.ID, sid, r) {
 		return err
-	}
-	if i.FromEmail() && p.Op == "take" {
-		s.MarkEmailWork(sid)
 	}
 	why := clip(strings.TrimSpace(p.Why), 4000)
 	var item string
-	_, err = s.EditIdea(p.ID, func(i *store.Idea) error {
+	_, err := s.EditIdea(p.ID, func(i *store.Idea) error {
 		switch p.Op {
 		case "done":
 			i.Status = store.IdeaBuilt
@@ -85,7 +81,7 @@ func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine 
 		return err
 	}
 	if idea.FromEmail() {
-		s.MarkEmailWork(sid)
+		s.Set(store.EmailProposal+itemID, "1")
 	}
 	old := ""
 	_, err = s.EditIdea(ideaID, func(i *store.Idea) error {
@@ -161,16 +157,17 @@ func sessionStopped(s *store.Store, r record.Record) error {
 	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine {
 		return err
 	}
+	run, _ := s.GetRun(st.Name)
 	switch {
 	case p.OK:
-		s.StopTried(st.Name, store.StopDone)
+		s.StopTried(run, store.StopDone)
 		if run, ok := s.GetRun(st.Name); ok && run.State == store.RunStopped && run.SessionID != "" {
 			return s.PatchSession(run.SessionID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
 		}
 	case p.Busy:
-		s.StopTried(st.Name, store.StopBusy)
+		s.StopTried(run, store.StopBusy)
 	default:
-		s.StopTried(st.Name, store.StopFailed)
+		s.StopTried(run, store.StopFailed)
 	}
 	return nil
 }

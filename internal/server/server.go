@@ -26,6 +26,7 @@ type Server struct {
 	ideasKick      chan struct{}
 	emailKick      chan struct{}
 	helpKick       chan struct{}
+	reachAt        int64 // when noteReach last looked (only helpTick does)
 	followKick     chan struct{}
 	emailAskKick   chan struct{}
 	stopFn         func(m Machine, name, ifIdle string) (busy bool, err error) // tests replace how helpers' sessions are stopped
@@ -35,6 +36,9 @@ type Server struct {
 	pullKick       map[string]chan struct{}
 
 	finishMu sync.Mutex // one dictation finishes at a time
+
+	callOffMu sync.Mutex
+	callOffs  map[string]lateCallOff // by idea: what couldn't be recorded yet
 	// startFn starts a session on a local or pull machine (tests replace it).
 	startFn func(ctx context.Context, m Machine, prompt string, args []string) error
 	// hold is how long a delivery carrying the human's decision waits before

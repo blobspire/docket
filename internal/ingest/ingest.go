@@ -200,7 +200,8 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok {
 			return nil
 		}
-		if rec := recordLine(a.Record); rec != "" {
+		// (An agent that's only answering questions leaves another's as it is.)
+		if rec := recordLine(a.Record); rec != "" && (it.SessionID == sid || helperFrom(s, sid, r) == "") {
 			if err := s.SetRecord(it.ID, rec); err != nil {
 				return err
 			}
@@ -229,12 +230,11 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		switch {
 		case d.ItemID != "":
 			it, ok, _ = s.ResolveItem(d.ItemID)
+		case d.Key != "" && helperFrom(s, sid, r) != "":
+			it, ok = s.CurrentByKey(helperKey(helperFrom(s, sid, r), d.Key)) // only what it filed itself
 		case d.Key != "":
 			k := keyNorm(d.Key)
-			if helper := helperFrom(s, sid, r); helper != "" {
-				it, ok = s.ActiveByKey(helperKey(helper, d.Key))
-			}
-			if p := store.Slug(d.Project); !ok && p != "" {
+			if p := store.Slug(d.Project); p != "" {
 				it, ok = s.ActiveByKey("key:" + p + ":" + k)
 			}
 			if !ok {
@@ -487,7 +487,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	// so it can't change, take over, move or close anything of theirs by
 	// filing it again.
 	if helper := helperFrom(s, it.SessionID, r); helper != "" {
-		if was, ok, err := s.GetItem(it.ID); err != nil || ok && (was.SessionID != it.SessionID || was.SessionID == "") {
+		if was, ok, err := s.ResolveItem(it.ID); err != nil || ok && (was.SessionID != it.SessionID || was.SessionID == "") {
 			return err
 		}
 		if in.Key != "" && !progress {
@@ -512,6 +512,8 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 				s.AdoptLegacyKey(k, base.Machine, it.SessionID, firstNonEmpty(in.Root, base.Cwd), it.Project, it.DedupeKey)
 			}
 		}
+	}
+	if it.DedupeKey != "" {
 		// The human said items like this aren't worth their time: a re-file
 		// within the week is kept for the record but stays out of the queue.
 		if when, ok := s.RecentlyNoised(it.DedupeKey, time.Now().Add(-7*24*time.Hour).Unix()); ok {

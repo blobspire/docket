@@ -158,6 +158,7 @@ type Run struct {
 	OnlyIdle                                  bool // stop it only if it's idle (its machine checks)
 	CreatedAt                                 int64
 	RaisedAt                                  int64 // when docket last tried to start or resume its session, unless that's over
+	Raises                                    int   // how many times it has
 	StopAt, TriedAt                           int64 // when docket decided to stop it, and last tried to
 }
 
@@ -174,7 +175,7 @@ const (
 )
 
 func (s *Store) runs(where string, args ...any) []Run {
-	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, only_idle, created_at, raised_at, stop_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
+	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, only_idle, created_at, raised_at, raises, stop_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil
 	}
@@ -182,7 +183,7 @@ func (s *Store) runs(where string, args ...any) []Run {
 	var out []Run
 	for rows.Next() {
 		var r Run
-		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.OnlyIdle, &r.CreatedAt, &r.RaisedAt, &r.StopAt, &r.TriedAt) == nil {
+		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.OnlyIdle, &r.CreatedAt, &r.RaisedAt, &r.Raises, &r.StopAt, &r.TriedAt) == nil {
 			out = append(out, r)
 		}
 	}
@@ -221,23 +222,18 @@ func (s *Store) StopRun(name string, onlyIdle bool) {
 // RaiseRun records that docket is about to start or resume a run's session,
 // so a stop isn't believed until that's over, and the run is up (again). It
 // reports false for one its helper has moved on from, or that's to be
-// stopped whatever it's doing. (What isn't a run is none of its business.
-// Nor is a laptop's: it starts and stops what it's given, in order.)
+// stopped whatever it's doing, and for what isn't a run. (A laptop's isn't
+// raised: it starts and stops what it's given, in order.)
 func (s *Store) RaiseRun(name string) bool {
 	ok := false
 	err := s.inTx(func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE name=?`, name).Scan(&n); err != nil || n == 0 {
-			ok = err == nil
-			return err
-		}
-		res, err := tx.Exec(`UPDATE helper_runs SET state='up', raised_at=? WHERE name=? AND (state<>'stop' OR only_idle=1)
+		res, err := tx.Exec(`UPDATE helper_runs SET state='up', raised_at=?, raises=raises+1 WHERE name=? AND (state<>'stop' OR only_idle=1)
 			AND name=(SELECT run FROM helpers WHERE id=helper_id)`, now(), name)
 		if err != nil {
 			return err
 		}
-		n64, err := res.RowsAffected()
-		ok = n64 == 1
+		n, err := res.RowsAffected()
+		ok = n == 1
 		return err
 	})
 	return ok && err == nil
@@ -249,18 +245,19 @@ func (s *Store) RaiseOver(name string) {
 	s.DB.Exec(`UPDATE helper_runs SET raised_at=0 WHERE name=?`, name)
 }
 
-// StopTried records how a try at stopping a run went. One that was wanted
-// again meanwhile stays up, and so does one that turned out to be busy. One
-// that may still be coming up isn't stopped yet, even if there's nothing
-// there now: docket tries again.
-func (s *Store) StopTried(name, how string) {
-	switch how {
-	case StopDone:
-		s.changed(`UPDATE helper_runs SET state=CASE WHEN raised_at > ? THEN 'stop' ELSE 'stopped' END, tried_at=? WHERE name=? AND state='stop'`, now()-raising, now(), name)
-	case StopBusy:
-		s.changed(`UPDATE helper_runs SET state='up', tried_at=? WHERE name=? AND state='stop' AND only_idle=1`, now(), name)
+// StopTried records how a try at stopping a run went. then is the run as it
+// was just before it. One that was wanted again meanwhile stays up, and so
+// does one that turned out to be busy. One that may have been coming up then,
+// or has been raised since, isn't stopped yet, whatever was there when its
+// machine looked: docket tries again.
+func (s *Store) StopTried(then Run, how string) {
+	switch {
+	case how == StopDone && then.RaisedAt <= now()-raising:
+		s.changed(`UPDATE helper_runs SET state=CASE WHEN raises=? THEN 'stopped' ELSE 'stop' END, tried_at=? WHERE name=? AND state='stop'`, then.Raises, now(), then.Name)
+	case how == StopBusy:
+		s.changed(`UPDATE helper_runs SET state='up', tried_at=? WHERE name=? AND state='stop' AND only_idle=1`, now(), then.Name)
 	default:
-		s.changed(`UPDATE helper_runs SET tried_at=? WHERE name=? AND state='stop'`, now(), name)
+		s.changed(`UPDATE helper_runs SET tried_at=? WHERE name=? AND state='stop'`, now(), then.Name)
 	}
 }
 
