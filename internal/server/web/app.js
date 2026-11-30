@@ -1019,28 +1019,20 @@
       if (f.hasAttribute("data-email-revise")) updateSheet(); // the draft may have changed; your words stay
     } finally { if (btn) btn.disabled = false; }
   }, true);
-  // The Undo countdown, and a reload when a draft that was being written
-  // (or a send in its Undo window) finishes.
-  let emailV = null;
-  setInterval(async () => {
-    const sh = solo ? document : sheetEl();
-    if (!sh || document.hidden) return;
-    const p = $("[data-email-pending]", sh);
-    if (p) {
-      const left = $("[data-left]", p);
-      if (left) { const n = Math.max(0, +left.textContent - 1); left.textContent = n; if (n === 0) setTimeout(reloadSheet, 1500); }
-    }
-    if (!$("[data-email-writing]", sh) || $("[data-email-edit]:not([hidden])", sh) || $("[data-email-revise]:not([hidden])", sh)) return;
-    try {
-      const { v } = await (await fetch("/api/version", { signal: timeout(8000) })).json();
-      if (emailV !== null && v !== emailV) reloadSheet();
-      emailV = v;
-    } catch (_) {}
+  // The Undo countdown. Once it ends (and while a draft is being written)
+  // the sheet updates itself, below.
+  setInterval(() => {
+    const sh = shown(), left = sh && !document.hidden && $("[data-email-pending] [data-left]", sh);
+    if (!left || left.textContent === "0") return;
+    left.textContent = Math.max(0, +left.textContent - 1);
+    if (left.textContent === "0") setTimeout(() => { updateSheet(); refresh(); }, 1500);
   }, 1000);
 
   // The open item updates itself: when a question to its agent moves along
-  // or is answered, while a file is copied over, and, on an email alert,
-  // when a check starts or finishes. It's fetched in the background (nothing
+  // or is answered, while a file is copied over or a draft is written or
+  // sent, and, on an email alert, when a check starts or finishes. (data-v
+  // marks what's waiting for a new version of the docket, data-live what's
+  // waiting for a check.) It's fetched in the background (nothing
   // freezes meanwhile, so no click or key press goes anywhere else). Then
   // each piece of it that changed is swapped, in the sheet and in the dock,
   // and the rest isn't touched. A piece you're using waits until you're
@@ -1128,7 +1120,7 @@
   // For each sheet, what the polls compare with: how things stood when it
   // was last fetched, which a piece that's waiting doesn't show yet.
   const stamps = new WeakMap();
-  const stampsIn = (sh) => ({ v: $("[data-asking]", sh)?.dataset.v, check: $("[data-live]", sh)?.dataset.live });
+  const stampsIn = (sh) => ({ v: $("[data-v]", sh)?.dataset.v, check: $("[data-live]", sh)?.dataset.live });
   // One update at a time. A call while one runs gets the next one, which
   // it shares with any others.
   let running = null, queued = null;

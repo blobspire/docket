@@ -700,6 +700,23 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 				t.Fatalf("it was asked for: %+v", j)
 			}
 
+			// A draft being written shows once it's done, even while you type.
+			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
+				t.Fatal(err)
+			}
+			b.show(view, th.ItemID)
+			b.until("it's being written, with your words there", `document.querySelector(".sheet [data-email-writing]") && `+changes+`?.value === "shorter please"`)
+			b.click(`.sheet [data-part="dk-revise"] textarea`)
+			e.runDrafts()
+			e.s.st.Bump()
+			b.until("the draft shows", shown+` === "3" && !document.querySelector(".sheet [data-email-writing]")`)
+			if b.js(`document.activeElement === `+changes) != "true" || b.js(changes+`.value`) != "shorter please" {
+				t.Errorf("your words: %q, and the cursor is in %s", b.js(changes+`.value`), b.js(`document.activeElement.tagName`))
+			}
+
+			b.until("Send is back on", `!document.querySelector('.sheet [data-email-do="send"]').disabled`)
+
 			// The draft changes and its buttons haven't: Send does nothing.
 			b.js(`document.querySelector('.sheet [data-email-do="send"]').dataset.version = "1"`)
 			b.click(`.sheet [data-email-do="send"]`)
@@ -707,7 +724,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			if _, ok := e.s.st.PendingSend(th.ID); ok || len(smtp.Messages()) > 0 {
 				t.Fatal("it was sent")
 			}
-			b.until("the sheet reloads, with your words", changes+`?.value === "shorter please" && !`+changes+`.form.hidden && document.querySelector('.sheet [data-email-do="send"]').dataset.version === "2"`)
+			b.until("the sheet reloads, with your words", changes+`?.value === "shorter please" && !`+changes+`.form.hidden && document.querySelector('.sheet [data-email-do="send"]').dataset.version === "3"`)
 
 			// Edit and Cancel put each button back as it was.
 			b.js(`document.querySelector('.sheet [data-email-do="send"]').disabled = true`)
@@ -725,8 +742,8 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			b.js(`document.querySelector('.sheet [data-act="snooze"]').dataset.act = "nonsense"`)
 			b.js(`document.querySelector('.sheet [data-act="nonsense"]').click()`) // refused, so the page updates
 			b.until("the title updates", `document.querySelector(".sheet .sh-t").textContent.includes("(changed)")`)
-			if got := b.js(shown + ` + " " + document.querySelector('.sheet [data-part="em-draft-h"]').textContent`); !strings.HasPrefix(got, "2 ") || !strings.Contains(got, "version 2") {
-				t.Errorf("editing version 2 under: %s", got)
+			if got := b.js(shown + ` + " " + document.querySelector('.sheet [data-part="em-draft-h"]').textContent`); !strings.HasPrefix(got, "3 ") || !strings.Contains(got, "version 3") {
+				t.Errorf("editing version 3 under: %s", got)
 			}
 			if len(b.errs) > 0 {
 				t.Errorf("the page threw: %s", strings.Join(b.errs, "\n"))
