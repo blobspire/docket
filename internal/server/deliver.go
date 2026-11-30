@@ -35,6 +35,7 @@ type Action struct {
 	Text    string // optional comment / free-form answer / the human's "not worth it" note
 	Option  int    // for choose: index into item.Options
 	Label   string // for choose: the option as the page showed it ("" skips the check)
+	Asked   string // for an answer's words: what the item asked when they were typed ("" skips the check)
 	Until   time.Time
 	Project string // for reclassify
 	Urgency string // for reclassify
@@ -43,6 +44,14 @@ type Action struct {
 	// For undo: only if this is still the latest decision (0: whatever is).
 	Decision int64
 }
+
+// changedError refuses an answer to something the item doesn't ask any more.
+type changedError struct {
+	msg  string
+	asks string // what it asks now (whatItAsks)
+}
+
+func (e changedError) Error() string { return e.msg }
 
 // Decide applies the human's action to an item and, when the agent should
 // hear about it, queues a delivery to the session that filed it. docket only
@@ -66,12 +75,6 @@ func (s *Server) decide(id string, a Action) error {
 		return errors.New("no such item")
 	}
 	defer s.st.Bump()
-	// The agent can change its options while the human is reading them: an
-	// answer is only ever the one they saw.
-	if a.Kind == "choose" && a.Label != "" && a.Option >= 0 && a.Option < len(it.Options) &&
-		!slices.Equal(strings.Fields(a.Label), strings.Fields(it.Options[a.Option])) {
-		return errors.New("the options changed since you opened this: look again, then choose")
-	}
 	// A question, or something the human wants done, goes to an agent and
 	// leaves the item where it is.
 	switch a.Kind {
@@ -113,6 +116,23 @@ func (s *Server) decide(id string, a Action) error {
 			return errors.New("you've already answered this; the answer is on its way to the agent")
 		case "snooze":
 			return errors.New("its answer is on its way to the agent; dismiss it to take it off the list")
+		}
+	}
+	// The agent can change what it asks while the human is answering: an
+	// option is only ever the one they saw, and their words only go to the
+	// question they typed them for.
+	if slices.Contains([]string{"approve", "decline", "choose", "answer", "handoff"}, a.Kind) {
+		files, err := s.st.Evidence(it.ID)
+		if err != nil {
+			return err
+		}
+		asks := whatItAsks(it, files)
+		if a.Kind == "choose" && a.Label != "" && a.Option >= 0 && a.Option < len(it.Options) &&
+			!slices.Equal(strings.Fields(a.Label), strings.Fields(it.Options[a.Option])) {
+			return changedError{"the options changed since you opened this: look again, then choose", asks}
+		}
+		if a.Text != "" && a.Asked != "" && a.Asked != asks {
+			return changedError{"this changed after you typed your reply: look it over, then send it again", asks}
 		}
 	}
 	switch a.Kind {

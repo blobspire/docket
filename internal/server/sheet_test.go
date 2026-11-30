@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -262,6 +263,187 @@ func TestAChangedOptionIsntChosen(t *testing.T) {
 	}
 }
 
+// Words only go to the question they were typed for, whichever way they're
+// sent. The page gets what the item asks now, to show that it's been told.
+func TestWordsGoToTheirQuestion(t *testing.T) {
+	for _, c := range []struct {
+		kind, status string
+		set          string // what else the item is
+		form         url.Values
+	}{
+		{"ask", "open", "", url.Values{"action": {"answer"}}},
+		{"ask", "open", "", url.Values{"action": {"choose"}, "option": {"1"}, "label": {"Delete them"}}},
+		{"approval", "open", "options='[]'", url.Values{"action": {"approve"}}},
+		{"approval", "open", "options='[]'", url.Values{"action": {"decline"}}},
+		{"human_task", "open", "options='[]'", url.Values{"action": {"handoff"}}},
+		{"ask", "delivered", "answer='x'", url.Values{"action": {"answer"}}},
+	} {
+		t.Run(c.form.Get("action")+"-"+c.status, func(t *testing.T) {
+			e := newEnv(t, "")
+			st := e.s.st
+			const id = "dk-words001"
+			st.PatchSession("s-words001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w/vlm")})
+			st.UpsertItem(store.Item{ID: id, Kind: c.kind, Status: c.status, Title: "Old runs?", Source: "cli", SessionID: "s-words001", Machine: "box", Project: "vlm", Options: []string{"Keep them", "Delete them"}})
+			if c.set != "" {
+				st.DB.Exec(`UPDATE items SET `+c.set+` WHERE id=?`, id)
+			}
+			page := func() string {
+				rec := httptest.NewRecorder()
+				e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/"+id, nil))
+				m := regexp.MustCompile(`data-q="([0-9a-f]+)"`).FindStringSubmatch(rec.Body.String())
+				if m == nil {
+					t.Fatal("the sheet doesn't say what it asks")
+				}
+				return m[1]
+			}
+			send := func(text, asked string) (int, map[string]string) {
+				f := url.Values{"text": {text}, "asked": {asked}}
+				for k, v := range c.form {
+					f[k] = v
+				}
+				req := httptest.NewRequest("POST", "/item/"+id+"/act", strings.NewReader(f.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.Header.Set("X-Requested-With", "fetch")
+				rec := httptest.NewRecorder()
+				e.s.Handler().ServeHTTP(rec, req)
+				var out map[string]string
+				json.Unmarshal(rec.Body.Bytes(), &out)
+				return rec.Code, out
+			}
+			was := page()
+			st.DB.Exec(`UPDATE items SET title='Which folder should I clear?' WHERE id=?`, id)
+			before, _, _ := st.GetItem(id)
+			for _, asked := range []string{was, "unknown"} {
+				code, out := send("Yes, all of them", asked)
+				if code != 409 || !strings.Contains(out["error"], "this changed after you typed") || out["asks"] != page() || out["asks"] == was {
+					t.Fatalf("asked %s (it's %s now): %d %v", asked, page(), code, out)
+				}
+			}
+			if it, _, _ := st.GetItem(id); it.Status != before.Status || it.Answer != before.Answer {
+				t.Fatalf("refused, but it's %s: %q", it.Status, it.Answer)
+			}
+			if ds, _ := st.ItemDeliveries(id); len(ds) != 0 {
+				t.Fatalf("refused, but the agent gets %q", ds[0].Text)
+			}
+			if code, out := send("Yes, all of them", page()); code != 200 {
+				t.Fatalf("for what it asks now: %d %v", code, out)
+			}
+		})
+	}
+}
+
+// What an item asks isn't its state, or how far along its files are. A
+// choice without words, a question and an older page aren't checked.
+func TestWhatAnItemAsks(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	const id = "dk-words002"
+	st.PatchSession("s-words002", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w/vlm")})
+	st.UpsertItem(store.Item{ID: id, Kind: "ask", Title: "Old runs?", Body: "Pick one.", Source: "cli", SessionID: "s-words002", Machine: "box", Project: "vlm", Options: []string{"Keep them", "Delete them"}})
+	st.AddEvidence(store.Evidence{SHA256: strings.Repeat("a", 64), ItemID: id, Name: "a.png", Mime: "image/png"})
+	asks := func() string {
+		it, _, _ := st.GetItem(id)
+		files, _ := st.Evidence(id)
+		return whatItAsks(it, files)
+	}
+	first := asks()
+	for _, same := range []string{
+		`UPDATE items SET status='delivered', answer='Keep them', answered_at=5, resolved_at=6, updated_at=7, urgency='now', project='x', mention_count=3`,
+		`UPDATE evidence SET fetched=1, size=99`, `UPDATE evidence SET fetched=-1`,
+	} {
+		if _, err := st.DB.Exec(same); err != nil {
+			t.Fatal(err)
+		}
+		if asks() != first {
+			t.Errorf("not what it asks, but it counts: %s", same)
+		}
+	}
+	seen := map[string]string{first: "at first"}
+	for _, change := range []string{
+		`UPDATE items SET title='New runs?'`, `UPDATE items SET body='Pick two.'`, `UPDATE items SET options='["Keep them"]'`,
+		`UPDATE items SET recommend='Keep them'`, `UPDATE items SET kind='human_task'`, `UPDATE evidence SET name='b.png'`,
+		`UPDATE evidence SET sha256='` + strings.Repeat("b", 64) + `'`, `DELETE FROM evidence`,
+	} {
+		if _, err := st.DB.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		if was, ok := seen[asks()]; ok {
+			t.Errorf("%s: it asks the same as %s", change, was)
+		}
+		seen[asks()] = change
+	}
+
+	st.DB.Exec(`UPDATE items SET kind='ask', status='open', answer='', answered_at=NULL, resolved_at=NULL, options='["Keep them","Delete them"]'`)
+	if err := e.s.Decide(id, Action{Kind: "choose", Option: 0, Asked: first}); err != nil {
+		t.Errorf("a choice without words: %v", err)
+	}
+	st.DB.Exec(`UPDATE items SET status='open', answer='', answered_at=NULL`)
+	if err := e.s.Decide(id, Action{Kind: "answer", Text: "Keep them"}); err != nil {
+		t.Errorf("from an older page: %v", err)
+	}
+	st.DB.Exec(`UPDATE items SET status='done', resolved_at=6`)
+	if err := e.s.Decide(id, Action{Kind: "ask", Text: "Which were they?", Asked: first}); err != nil {
+		t.Errorf("a question: %v", err)
+	}
+}
+
+// What's been dealt with says so, whatever it asks now.
+func TestAnAnsweredItemSaysSoFirst(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	const id = "dk-words003"
+	st.PatchSession("s-words003", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w/vlm")})
+	st.UpsertItem(store.Item{ID: id, Kind: "ask", Title: "Old runs?", Source: "cli", SessionID: "s-words003", Machine: "box", Project: "vlm", Options: []string{"Keep them", "Delete them"}})
+	for status, says := range map[string]string{"answered": "already answered", "delivered": "has reached the agent", "done": "already closed"} {
+		st.DB.Exec(`UPDATE items SET status=?, answer='x', answered_at=5, resolved_at=6`, status)
+		for _, a := range []Action{
+			{Kind: "choose", Option: 0, Label: "Another option"},
+			{Kind: "choose", Option: 0, Text: "Yes", Asked: "another"},
+		} {
+			if err := e.s.Decide(id, a); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%s, %+v: %v", status, a, err)
+			}
+		}
+	}
+}
+
+// The browser never fills in a box on the sheet itself: it doesn't know
+// which question, or which box, the words were for.
+func TestTheBrowserDoesntFillInTheDock(t *testing.T) {
+	src, err := os.ReadFile("web/layout.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxes := regexp.MustCompile(`<textarea name="text"[^>]*>`).FindAllString(string(src), -1)
+	if len(boxes) < 2 {
+		t.Fatalf("found %d boxes", len(boxes))
+	}
+	for _, box := range boxes {
+		if !strings.Contains(box, `autocomplete="off"`) {
+			t.Errorf("the browser can fill in %s", box)
+		}
+	}
+}
+
+// A database error isn't "no such item".
+func TestAnItemThatCantBeReadIsntGone(t *testing.T) {
+	e := newEnv(t, "")
+	get := func() int {
+		rec := httptest.NewRecorder()
+		e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/dk-none0001", nil))
+		return rec.Code
+	}
+	if code := get(); code != 404 {
+		t.Fatalf("no such item: %d", code)
+	}
+	if _, err := e.s.st.DB.Exec(`ALTER TABLE items RENAME TO items_away`); err != nil {
+		t.Fatal(err)
+	}
+	if code := get(); code != 500 {
+		t.Fatalf("items can't be read: %d", code)
+	}
+}
+
 // What an open page compares with is never newer than what it shows, or it
 // would never look again for what it missed.
 func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
@@ -276,10 +458,17 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 	go func() {
 		defer close(done)
 		for n := 1; ; n++ {
+			// Reading a version takes a few queries, and one read across a
+			// change isn't a version this test knows. So there's a pause now
+			// and then, long enough for a slow machine to read one.
+			pause := time.Millisecond
+			if n%5 == 0 {
+				pause = 100 * time.Millisecond
+			}
 			select {
 			case <-stop:
 				return
-			case <-time.After(time.Millisecond):
+			case <-time.After(pause):
 			}
 			mu.Lock() // (a version is noted before anyone can compare with it)
 			st.DB.Exec(`UPDATE items SET title=?, updated_at=updated_at+1 WHERE id='dk-stamp001'`, fmt.Sprintf("change %d end", n))
@@ -290,7 +479,7 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 	shown := regexp.MustCompile(`<h2 class="sh-t"[^>]*>change (\d+) end</h2>`)
 	stamp := regexp.MustCompile(` data-stamp="([^"]+)"`)
 	known := 0
-	for range 150 {
+	for i := 0; i < 500 || known == 0 && i < 1500; i++ {
 		page := getOK(t, e, "/item/dk-stamp001")
 		s, v := shown.FindStringSubmatch(page), stamp.FindStringSubmatch(page)
 		if s == nil || v == nil {

@@ -348,7 +348,7 @@
 
 {{define "fb"}}<button type="button" class="fb f-{{index . 0}}"{{if eq (index . 0) "noise"}} data-noise{{else}} data-act="{{index . 0}}"{{end}}{{if index . 4}} disabled{{end}} title="{{index . 5}}">{{template "i" (index . 1)}}<span>{{index . 2}}</span>{{with index . 3}}<kbd>{{.}}</kbd>{{end}}</button>{{end}}
 
-{{define "reply"}}<form class="ans" data-part="dk-{{or .Box "answer"}}" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="answer"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-part="dk-{{or .Box "answer"}}-err" data-reply-err hidden>Write a reply first.</p>{{end}}
+{{define "reply"}}<form class="ans" data-part="dk-{{or .Box "answer"}}" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="answer"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" autocomplete="off" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-part="dk-{{or .Box "answer"}}-err" data-reply-err hidden>Write a reply first.</p>{{end}}
 
 {{/* The answer dock: the agent's options on top, then the same five
      actions in the same places on every item. */}}
@@ -420,7 +420,7 @@
      to your mail's drafts. Send has no number key: it takes a click. */}}
 {{define "emaildock"}}{{$e := .Email}}
   {{if and $e $e.Draft (not $e.Pending) (not $e.Sent)}}
-  <form class="ans" data-part="dk-revise" data-email-revise hidden><textarea name="text" rows="1" placeholder="What should change? (shorter, mention Friday, …)" aria-label="What should change"></textarea><button type="button" class="ans-x" data-email-revise-x aria-label="Cancel">{{template "i" "x"}}</button><button type="submit" class="send" aria-label="Ask for the changes">{{template "i" "send"}}</button></form>
+  <form class="ans" data-part="dk-revise" data-email-revise hidden><textarea name="text" rows="1" autocomplete="off" placeholder="What should change? (shorter, mention Friday, …)" aria-label="What should change"></textarea><button type="button" class="ans-x" data-email-revise-x aria-label="Cancel">{{template "i" "x"}}</button><button type="submit" class="send" aria-label="Ask for the changes">{{template "i" "send"}}</button></form>
   <div class="dk-a" data-part="dk-options">
     <button type="button" class="ob rec" data-email-do="send" data-version="{{$e.Draft.Version}}"{{if $e.Writing}} disabled{{end}} title="Send this version (you get {{$e.HoldSecs}} s to undo)">{{template "i" "send"}}<span>Send</span></button>
     {{if and $e.Holding (not $e.HoldingSent)}}<button type="button" class="ob" data-email-do="holding" data-version="{{$e.Draft.Version}}"{{if $e.Writing}} disabled{{end}} title="Send the holding reply now; the full reply comes later">{{template "i" "clock"}}<span>Send holding reply</span></button>{{end}}

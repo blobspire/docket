@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
@@ -94,6 +95,7 @@ type itemView struct {
 	Check       *emailCheck     // an alert about email: when docket tries again
 	Talk        *talkView       // its conversation with agents (on its sheet)
 	TalkState   store.TalkState // what its row says about that conversation
+	Asks        string          // on the sheet: whatItAsks
 }
 
 // AnswerVerb and AnswerWhat split Answered for templates.
@@ -104,10 +106,17 @@ func (v itemView) AnswerWhat() string { _, b := v.Answered(); return b }
 func (v itemView) DeliveryText() string { a, _ := v.DeliveryNote(); return a }
 func (v itemView) Stuck() bool          { _, b := v.DeliveryNote(); return b }
 
-// Asks identifies what the item asks: it changes when that does, and not
-// when the item is answered, closed or opened again.
-func (v itemView) Asks() string {
-	sum := sha256.Sum256([]byte(v.Title + "\x00" + v.Body + "\x00" + strings.Join(v.Options, "\x00")))
+// whatItAsks identifies what an item asks: it changes when that does, and
+// not when the item is answered, closed or opened again, or as its files
+// are copied over.
+func whatItAsks(it store.Item, files []store.Evidence) string {
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name+" "+f.SHA256)
+	}
+	sort.Strings(names)
+	b, _ := json.Marshal([]any{it.Kind, it.Title, it.Body, it.Options, it.Recommend, names})
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
 
