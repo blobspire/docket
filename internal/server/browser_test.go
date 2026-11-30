@@ -623,6 +623,28 @@ func TestPageMovesNothingInUse(t *testing.T) {
 	})
 }
 
+// A piece that couldn't be put in its place, because of what you were
+// using, is once you let go, though nothing else has changed.
+func TestPagePutsThingsInOrderLater(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.js(`(() => { document.querySelector('.sheet [data-part="body"]').after(document.querySelector(".sheet .sh-t"));
+			const r = document.createRange(); r.setStartBefore(document.querySelector('.sheet [data-part="body"]')); r.setEndAfter(document.querySelector(".sheet .sh-t"));
+			const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
+		const order = `[...document.querySelectorAll(".sheet .sh-in > [data-part]")].map((x) => x.dataset.part).filter((x) => x === "title" || x === "body").join()`
+		b.change(id, `options='["Later"]'`)
+		for range 2 {
+			b.settle()
+		}
+		if got := b.js(order); got != "body,title" {
+			t.Fatalf("what you're selecting moved: %s", got)
+		}
+		b.js(`getSelection().removeAllRanges()`)
+		b.until("it's in order", order+` === "title,body"`)
+		b.until("and the buttons have caught up", optionsText+` === "Later"`)
+	})
+}
+
 // Focus stays on a button whose piece moves.
 func TestPageKeepsFocusOnAMovedButton(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
