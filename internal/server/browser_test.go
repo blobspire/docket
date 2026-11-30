@@ -649,10 +649,10 @@ func TestPagePutsThingsInOrderLater(t *testing.T) {
 func TestPageKeepsFocusOnAMovedButton(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
-		b.js(`(() => { const bar = document.querySelector(".sheet .dock"); bar.prepend(bar.querySelector(".dk-c")); document.querySelector('.sheet [data-act="done"]').focus(); })()`)
+		b.js(`(() => { const bar = document.querySelector(".sheet .dock"); bar.append(bar.querySelector(".dk-a")); document.querySelector('.sheet [data-option="1"]').focus(); })()`)
 		b.change(id, `title='New title'`)
 		b.until("it's put in order", dockOrder+` === "dk-answer,dk-options,dk-actions"`)
-		if got := b.js(`document.activeElement.dataset.act || document.activeElement.className`); got != "done" {
+		if got := b.js(`document.activeElement.dataset.option || document.activeElement.className`); got != "1" {
 			t.Errorf("focus is on %q", got)
 		}
 	})
