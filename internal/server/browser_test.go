@@ -387,6 +387,14 @@ func TestPageKeepsYourSelection(t *testing.T) {
 		if b.js(`getSelection().toString().includes("Pick one.")`) != "true" || b.js(optionsText) != "Keep them,Delete them" {
 			t.Errorf("selected %q, options %s: the text held, so the buttons should wait for it", b.js(`getSelection().toString()`), b.js(optionsText))
 		}
+		// It closes: the old choices wait too, under the box for a question.
+		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
+		b.until("it says it closed", stateText+`.includes("Closed")`)
+		if got := b.js(dockOrder); got != "dk-ask,dk-options,dk-actions" {
+			t.Errorf("the dock is in this order: %s", got)
+		}
+		b.change(id, `status='open', resolution='', resolved_at=NULL`)
+		b.until("it opens again", stateText+` === ""`)
 		b.js(`getSelection().removeAllRanges()`)
 		b.until("the rest comes", `document.querySelector(".sheet .prose").textContent.includes("Changed.") && `+optionsText+` === "Later"`)
 	})

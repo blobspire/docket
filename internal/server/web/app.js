@@ -1091,7 +1091,9 @@
   // Makes box's pieces the same as next's, except those in use (returned)
   // and those skip leaves for later. A piece that says which one it goes
   // with (data-with) waits when that does. swapped hears about each swap.
-  const syncParts = (box, next, { skip = () => false, swapped = () => {} } = {}) => {
+  // rank, if there is one, says where each kind of piece goes, whatever is
+  // waiting beside it.
+  const syncParts = (box, next, { skip = () => false, swapped = () => {}, rank = null } = {}) => {
     const before = pieces(box), old = new Map(before.map((p) => [p.dataset.part, p]));
     const news = pieces(next), order = [], waiting = [];
     const using = new Set(news.map((n) => [n, old.get(n.dataset.part)]).filter(([n, o]) => o && sent.get(o) !== n.outerHTML && inUse(o)).map(([n]) => n.dataset.part));
@@ -1117,6 +1119,7 @@
       const at = before.slice(0, before.indexOf(o)).reverse().map((p) => order.findIndex((q) => q.dataset.part === p.dataset.part)).find((k) => k >= 0);
       order.splice((at ?? -1) + 1, 0, o);
     }
+    if (rank) order.sort((p, q) => rank(p) - rank(q));
     arrange(box, order);
     return { waiting, changed };
   };
@@ -1157,6 +1160,7 @@
     const wait = body.waiting.length > 0 || buttonsWait(sh);
     const bar = $(".dock", sh);
     const dock = syncParts(bar, $(".dock", next), {
+      rank: (p) => ["form", ".err", ".dk-a", ".dk-c"].findIndex((x) => p.matches(x)),
       skip: (p) => (wait && p.matches(".dk-a, .dk-c") && (late = true)) ||
         // One reply box at a time: not a new one beside one you're writing in.
         (p.matches("[data-reply]") && $$("[data-reply]", bar).some((f) => f !== p && f.dataset.part !== p.dataset.part && inUse(f))),
