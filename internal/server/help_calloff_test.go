@@ -286,12 +286,17 @@ func TestEmailWorkStaysWithItsAgent(t *testing.T) {
 				r.Event, r.SessionID = "cli.idea", sid
 				e.sendFrom(t, "box", r)
 			}
-			// Its proposal, and (later, once another has replaced it) anything else.
-			e.file(t, sid, record.Item{ID: "dk-taker001", Kind: "ask", Title: i.Title, Body: i.Body, Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}})
+			// Its proposal (or, if it only took the plan up, a question), and
+			// anything else, even once the idea has moved on.
+			first := record.Item{ID: "dk-taker001", Kind: "ask", Title: i.Title, Body: i.Body, Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}
+			if how == "took-up-a-saved-plan" {
+				first.Idea = ""
+			}
+			e.file(t, sid, first)
 			e.file(t, sid, record.Item{ID: "dk-taker002", Kind: "review", Title: "How it went", Body: i.Body, Project: "windward"})
 			st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = "", "dk-another1"; return nil })
 			st.PatchSession(sid, store.SessionPatch{State: store.Str("ended")}) // even when that one's gone
-			if how == "was-started-for-it" { // before docket kept track
+			if how == "was-started-for-it" {                                    // before docket kept track
 				st.DB.Exec(`DELETE FROM kv WHERE k LIKE 'emailwork:%'`)
 			}
 			for _, id := range []string{"dk-taker001", "dk-taker002"} {
