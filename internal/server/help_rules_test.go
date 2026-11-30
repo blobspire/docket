@@ -1146,12 +1146,41 @@ func TestAClockThatsBehindStopsNothing(t *testing.T) {
 	e := newEnv(t, askCfg)
 	st := e.s.st
 	e.captureStarts()
+	var stops []string
+	e.s.stopFn = func(_ Machine, name, ifIdle string) (bool, error) {
+		stops = append(stops, name+" "+ifIdle)
+		return false, nil
+	}
 	st.SetDir("box", t.TempDir(), "site")
 	siteHelper(t, e, "dk-clockoff", "sid-clockoff")
 	st.PatchSession("sid-clockoff", store.SessionPatch{State: store.Str("idle"), LastEventAt: store.Int(time.Now().Add(-time.Hour).Unix())})
 	e.s.helpTick(e.ctx)
-	if r := st.RunsToStop(); len(r) != 0 || onlyHelper(t, e, "dk-clockoff").Status != store.HelpRunning {
-		t.Fatalf("it answered just now, and is to be stopped: %+v", r)
+	if len(stops) != 0 {
+		t.Fatalf("it answered just now, and was stopped: %q", stops)
+	}
+}
+
+// Agents on a machine that's out of reach don't hold up questions for
+// others.
+func TestAMachineOutOfReachHoldsNoPlaces(t *testing.T) {
+	e := newEnv(t, askCfg+"[ask]\nmax_running = 1\n")
+	st, got := e.s.st, e.captureStarts()
+	st.SetDir("lab", "/lab/site", "site")
+	st.SetDir("box", t.TempDir(), "other")
+	st.UpsertItem(store.Item{ID: "dk-places01", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
+	st.UpsertItem(store.Item{ID: "dk-places02", Kind: "issue", Source: "cli", Title: "x", Project: "other"})
+	mustAsk(t, e, "dk-places01", "Q1", "")
+	e.s.helpTick(e.ctx)
+	e.reportIn(t, onlyHelper(t, e, "dk-places01"), "sid-places01")
+	mustAsk(t, e, "dk-places02", "Q1", "")
+	e.s.helpTick(e.ctx)
+	if len(*got) != 1 {
+		t.Fatalf("setup: %d starts", len(*got))
+	}
+	st.MachineError("lab", "down")
+	e.s.helpTick(e.ctx)
+	if len(*got) != 2 || (*got)[1].machine != "box" {
+		t.Fatalf("with lab out of reach: %+v", *got)
 	}
 }
 
