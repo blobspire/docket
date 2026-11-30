@@ -145,6 +145,14 @@ func TestTimeOutOfTouchDoesntCount(t *testing.T) {
 		if w := e.s.waited(box, 0); w < 59*time.Minute {
 			t.Fatalf("in touch for an hour: %v", w)
 		}
+		lab, _ := e.s.cfg.Machine("lab")
+		if w := e.s.waited(lab, 0); w < 59*time.Minute {
+			t.Fatalf("in touch with lab for an hour: %v", w)
+		}
+		e.s.st.MachineError("lab", "down") // just now: docket hasn't looked since
+		if w := e.s.waited(lab, 0); w != 0 {
+			t.Fatalf("lab just went out of touch: %v", w)
+		}
 		e.s.forgetReach() // as it starts
 		if w := e.s.waited(box, 0); w != 0 {
 			t.Fatalf("before it has looked: %v", w)
