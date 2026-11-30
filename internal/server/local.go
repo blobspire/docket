@@ -125,6 +125,13 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 			return nil, sessions.ResumeIdea(flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], string(text), home, extra)
 		}
 		if len(args) > 1 && args[1] == "stop" {
+			if id := flags["--if-idle"]; id != "" {
+				busy, err := sessions.StopIdle(flags["--name"], id)
+				if busy {
+					return []byte(sessions.Busy), err
+				}
+				return nil, err
+			}
 			return nil, sessions.Stop(flags["--name"])
 		}
 	}

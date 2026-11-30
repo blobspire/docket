@@ -91,7 +91,8 @@ func stageOf(e *env, q store.Talk) string {
 
 func ageAll(e *env, sec int) {
 	for _, q := range []string{
-		`UPDATE talk SET sent_at=sent_at-? WHERE sent_at>0`, `UPDATE talk SET got_at=got_at-? WHERE got_at>0`, `UPDATE talk SET created_at=created_at-?`,
+		`UPDATE talk SET sent_at=sent_at-? WHERE sent_at>0`, `UPDATE talk SET got_at=got_at-? WHERE got_at>0`, `UPDATE talk SET created_at=created_at-?`, `UPDATE talk SET asked_at=asked_at-?`, `UPDATE talk SET answered_at=answered_at-? WHERE answered_at>0`,
+		`UPDATE deliveries SET tried_at=tried_at-? WHERE tried_at>0`,
 		`UPDATE deliveries SET created_at=created_at-?`, `UPDATE deliveries SET sent_at=sent_at-? WHERE sent_at>0`,
 		`UPDATE deliveries SET confirmed_at=confirmed_at-? WHERE confirmed_at>0`,
 		`UPDATE helpers SET started_at=started_at-? WHERE started_at>0`, `UPDATE helpers SET reset_at=reset_at-?`, `UPDATE helper_runs SET created_at=created_at-?`, `UPDATE helper_runs SET tried_at=tried_at-? WHERE tried_at>0`, `UPDATE helpers SET updated_at=updated_at-?`,
@@ -102,6 +103,36 @@ func ageAll(e *env, sec int) {
 			e.t.Fatal(q, err)
 		}
 	}
+}
+
+// tryAgain presses Try again on a failed question.
+func tryAgain(t *testing.T, e *env, item, text string) {
+	t.Helper()
+	q := qByText(t, e, item, text)
+	if err := e.s.Decide(item, Action{Kind: "ask-retry", To: q.ID}); err != nil {
+		t.Fatalf("Try again on %q (%s, %q): %v", text, q.Status, q.Error, err)
+	}
+}
+
+// syncStops is the laptop doing what it's told to, and saying so. It returns
+// the runs it stopped.
+func syncStops(t *testing.T, e *env) (stopped []string) {
+	t.Helper()
+	for range 3 { // a stop waits until the laptop has said how that run's start went
+		wake(e, "mac")
+		var rs []record.Record
+		for _, st := range syncMac(t, e, nil).Starts {
+			event := "session.started"
+			if st.Op == "stop" {
+				event = "session.stopped"
+				stopped = append(stopped, st.Name)
+			}
+			p, _ := json.Marshal(map[string]any{"start_id": st.ID, "ok": true})
+			rs = append(rs, record.Record{Event: event, Payload: p})
+		}
+		syncMac(t, e, rs)
+	}
+	return stopped
 }
 
 // siteHelper asks Q1 on a fresh item and gets a helper running and answered.
@@ -120,9 +151,9 @@ func siteHelper(t *testing.T, e *env, item, sid string) store.Helper {
 	return onlyHelper(t, e, item)
 }
 
-// A follow-up whose session couldn't be resumed is given to a new
-// session. That session's answer must settle it.
-func TestANewSessionsAnswerSettlesAMovedFollowUp(t *testing.T) {
+// A follow-up whose session can't be resumed fails: no other session gets
+// it by itself. Try again starts one, whose answer settles it.
+func TestTryAgainAfterARefusedResume(t *testing.T) {
 	fakeBins(t)
 	e := newEnv(t, askCfg)
 	st, got := e.s.st, e.captureStarts()
@@ -134,30 +165,26 @@ func TestANewSessionsAnswerSettlesAMovedFollowUp(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		e.s.deliverAll(e.ctx)
 	}
-	ds, _ := st.ItemDeliveries("dk-p1000001")
-	t.Logf("delivery: status=%s attempts=%d err=%q", ds[0].Status, ds[0].Attempts, ds[0].Error)
+	e.s.helpTick(e.ctx)
+	e.s.helpTick(e.ctx)
+	if q := qByText(t, e, "dk-p1000001", "Q2"); q.Status != store.AskFailed || !strings.Contains(q.Error, "doesn't exist") || len(*got) != 1 {
+		t.Fatalf("refused: Q2 %s (%q), %d starts", q.Status, q.Error, len(*got))
+	}
+	tryAgain(t, e, "dk-p1000001", "Q2")
 	e.s.helpTick(e.ctx)
 	if len(*got) != 2 || !strings.Contains((*got)[1].prompt, "Q2") {
-		t.Fatalf("setup: no second session: %d", len(*got))
+		t.Fatalf("tried again: %d starts", len(*got))
 	}
 	h = onlyHelper(t, e, "dk-p1000001")
 	e.reportIn(t, h, "sid-p1000002")
-	q := qByText(t, e, "dk-p1000001", "Q2")
-	t.Logf("while the new session works: status=%s delivery=%q stage=%q", q.Status, q.DeliveryID, stageOf(e, q))
 	e.says(t, "box", "sid-p1000002", "dk-p1000001", "A2", nil)
-	q = qByText(t, e, "dk-p1000001", "Q2")
-	if q.Status != store.AskAnswered {
-		ageAll(e, 10*86400)
-		for i := 0; i < 5; i++ {
-			e.s.helpTick(e.ctx)
-		}
-		q = qByText(t, e, "dk-p1000001", "Q2")
-		t.Fatalf("the new session answered, but Q2 is %q ten days on; stage %q; still holding a place: %v", q.Status, stageOf(e, q), len(e.s.openQuestions(h)) > 0)
+	if q := qByText(t, e, "dk-p1000001", "Q2"); q.Status != store.AskAnswered {
+		t.Fatalf("the new session answered: %+v", q)
 	}
 }
 
-// The same requeued follow-up when the new session dies without answering.
-func TestAMovedFollowUpFailsWhenItsSessionEnds(t *testing.T) {
+// The same when the new session dies without answering.
+func TestARetriedFollowUpFailsWhenItsSessionEnds(t *testing.T) {
 	fakeBins(t)
 	e := newEnv(t, askCfg+"[ask]\nmax_running = 1\n")
 	st, got := e.s.st, e.captureStarts()
@@ -170,21 +197,18 @@ func TestAMovedFollowUpFailsWhenItsSessionEnds(t *testing.T) {
 		e.s.deliverAll(e.ctx)
 	}
 	e.s.helpTick(e.ctx)
+	tryAgain(t, e, "dk-p1b00001", "Q2")
+	e.s.helpTick(e.ctx)
 	h = onlyHelper(t, e, "dk-p1b00001")
 	e.reportIn(t, h, "sid-p1b00002")
-	st.PatchSession("sid-p1b00002", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
-	ageAll(e, 86400)
+	st.PatchSession("sid-p1b00002", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Add(-time.Hour).Unix())})
 	e.s.helpTick(e.ctx)
 	st.UpsertItem(store.Item{ID: "dk-p1b00009", Kind: "issue", Source: "cli", Title: "other", Project: "site"})
 	mustAsk(t, e, "dk-p1b00009", "Other", "")
 	n := len(*got)
-	for i := 0; i < 5; i++ {
-		ageAll(e, 3600)
-		e.s.helpTick(e.ctx)
-	}
-	q := qByText(t, e, "dk-p1b00001", "Q2")
-	if q.Status != store.AskFailed || len(*got) == n {
-		t.Fatalf("session ended a day ago without answering: Q2 %q (%q); another item's question started: %v", q.Status, stageOf(e, q), len(*got) > n)
+	e.s.helpTick(e.ctx)
+	if q := qByText(t, e, "dk-p1b00001", "Q2"); q.Status != store.AskFailed || !strings.Contains(q.Error, "ended before") || len(*got) == n {
+		t.Fatalf("its session ended without answering: Q2 %q (%q); another item's question started: %v", q.Status, q.Error, len(*got) > n)
 	}
 }
 
@@ -467,6 +491,7 @@ func TestABlipLeavesOneSession(t *testing.T) {
 	e := newEnv(t, askCfg)
 	st := e.s.st
 	st.SetDir("lab", "/lab/site", "site")
+	st.SetDir("box", t.TempDir(), "site") // somewhere else to go
 	st.UpsertItem(store.Item{ID: "dk-p1000010", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
 	mustAsk(t, e, "dk-p1000010", "Q1", "")
 	e.s.helpTick(e.ctx)
@@ -493,34 +518,33 @@ func TestABlipLeavesOneSession(t *testing.T) {
 	if l := liveSessions(live); len(l) != 1 || l[0] != h.Run || q.Status != store.AskSent {
 		t.Fatalf("after a short outage: %v live, helper's run %q, Q2 %s", l, h.Run, q.Status)
 	}
-	old := h.Run
+	run := h.Run
 
-	// Not back in time: another session gets it, but only once docket has
-	// stopped the first.
+	// Not back in time: the question fails, and no other session gets it.
+	// When lab is back, its agent gets it after all, and answers.
 	e.got(t, "dk-p1000010", "sid-p1000010")
 	e.says(t, "lab", "sid-p1000010", "dk-p1000010", "A2", nil)
 	os.WriteFile(filepath.Join(ctl, "down"), nil, 0o644)
 	mustAsk(t, e, "dk-p1000010", "Q3", h.ID)
 	e.s.helpTick(e.ctx)
-	for i := 0; i < 4; i++ {
-		e.s.deliverAll(e.ctx)
-	}
 	for i := 0; i < 5; i++ {
+		e.s.deliverAll(e.ctx)
 		ageAll(e, 600)
 		e.s.helpTick(e.ctx)
 	}
 	h, q = onlyHelper(t, e, "dk-p1000010"), qByText(t, e, "dk-p1000010", "Q3")
-	if h.Status != store.HelpAway || q.Status != store.AskWaiting || !strings.Contains(stageOf(e, q), "waiting to stop its earlier session on lab") {
-		t.Fatalf("a long outage: helper %s, Q3 %s (%q)", h.Status, q.Status, stageOf(e, q))
+	if l := liveSessions(live); q.Status != store.AskFailed || h.Run != run || len(l) != 1 || l[0] != run {
+		t.Fatalf("a long outage: Q3 %s (%q), helper's run %q, live %v", q.Status, q.Error, h.Run, l)
 	}
 	os.Remove(filepath.Join(ctl, "down"))
-	for i := 0; i < 3; i++ {
-		ageAll(e, 61)
-		e.s.helpTick(e.ctx)
+	e.s.deliverAll(e.ctx)
+	e.got(t, "dk-p1000010", "sid-p1000010")
+	if q = qByText(t, e, "dk-p1000010", "Q3"); q.Status != store.AskSent || q.Error != "" {
+		t.Fatalf("it got there after all: %+v", q)
 	}
-	h = onlyHelper(t, e, "dk-p1000010")
-	if l := liveSessions(live); len(l) != 1 || l[0] != h.Run || h.Run == old || h.Run == "" {
-		t.Fatalf("live sessions for one item: %v (docket's run is %q, the first was %s)", l, h.Run, old)
+	e.says(t, "lab", "sid-p1000010", "dk-p1000010", "A3", nil)
+	if q, l := qByText(t, e, "dk-p1000010", "Q3"), liveSessions(live); q.Status != store.AskAnswered || len(l) != 1 {
+		t.Fatalf("after its answer: %+v, live %v", q, l)
 	}
 }
 
@@ -753,6 +777,10 @@ func TestAnOldRunCantAnswerWhatItNeverHad(t *testing.T) {
 	mustAsk(t, e, "dk-p1400001", "Q2 restart the server", old.ID)
 	wake(e, "mac")
 	e.s.helpTick(e.ctx)
+	syncStops(t, e) // a new one starts once the old one is known to be stopped
+	ageAll(e, 61)
+	wake(e, "mac")
+	e.s.helpTick(e.ctx)
 	h := onlyHelper(t, e, "dk-p1400001")
 	if h.Run == old.Run || qByText(t, e, "dk-p1400001", "Q2 restart the server").Status != store.AskSent {
 		t.Fatalf("setup: %+v", h)
@@ -852,10 +880,12 @@ func TestEachQuestionGetsItsOwnTries(t *testing.T) {
 			e.s.deliverAll(e.ctx)
 		}
 		e.s.helpTick(e.ctx)
+		tryAgain(t, e, "dk-p1900001", fmt.Sprintf("Follow-up %d", i)) // its session can't be resumed
+		e.s.helpTick(e.ctx)
 		q := qByText(t, e, "dk-p1900001", fmt.Sprintf("Follow-up %d", i))
 		h = onlyHelper(t, e, "dk-p1900001")
-		if q.Status == store.AskFailed {
-			t.Fatalf("follow-up %d failed after one start of its own: %q (tries=%d)", i, q.Error, h.Tries)
+		if q.Status != store.AskSent || h.Status != store.HelpStarting {
+			t.Fatalf("follow-up %d: %s (%q), helper %s (tries=%d)", i, q.Status, q.Error, h.Status, h.Tries)
 		}
 		e.reportIn(t, h, fmt.Sprintf("sid-p190%03d", i))
 		e.says(t, "box", fmt.Sprintf("sid-p190%03d", i), "dk-p1900001", "ok", nil)
@@ -979,14 +1009,19 @@ func TestAStopThatWinsTheRace(t *testing.T) {
 				}
 				return
 			}
-			for i := 0; i < 3 && h.Status != store.HelpStarting; i++ {
-				ageAll(e, 600)
-				wake(e, "mac")
-				e.s.helpTick(e.ctx)
-				h = onlyHelper(t, e, "dk-p15b0001")
+			// Not read, as far as docket knows: it fails, and only the human
+			// has another session get it.
+			if q.Status != store.AskFailed || !strings.Contains(q.Error, "ended before it read it") {
+				t.Fatalf("its session ended first: Q2 %s (%q)", q.Status, q.Error)
 			}
-			if h.Status != store.HelpStarting {
-				t.Fatalf("it never got it, so another session should: Q2 %s (%q), helper %s", q.Status, stageOf(e, q), h.Status)
+			tryAgain(t, e, "dk-p15b0001", "Q2")
+			e.s.helpTick(e.ctx)
+			syncStops(t, e)
+			ageAll(e, 61)
+			wake(e, "mac")
+			e.s.helpTick(e.ctx)
+			if h = onlyHelper(t, e, "dk-p15b0001"); h.Status != store.HelpStarting {
+				t.Fatalf("tried again: helper %s (%q)", h.Status, h.Error)
 			}
 			e.reportIn(t, h, "sid-p15b0002")
 			e.says(t, "mac", "sid-p15b0002", "dk-p15b0001", "A2", nil)
@@ -997,42 +1032,53 @@ func TestAStopThatWinsTheRace(t *testing.T) {
 	}
 }
 
-// Every start runs upgradeTalk. Can it bring a helper's own question
-// back as a second one? (A) with the code as it is, after a late receipt
-// confirms a delivery restartHelper dropped; (B) if P1 is fixed the obvious
-// way, by clearing delivery_id when a question is queued again.
-func TestALateReceiptKeepsAQuestionWithItsSession(t *testing.T) {
-	for _, sent := range []bool{false, true} {
-		name := map[bool]string{false: "not sent", true: "sent, unread"}[sent]
-		t.Run(name, func(t *testing.T) {
+// The human moved a question on from a session, whose receipt for it then
+// arrives. It stays where it is now, and the old session isn't kept for it.
+// Its answer still counts. (And a restart doesn't add the question again.)
+func TestALateReceiptDoesntTakeAQuestionBack(t *testing.T) {
+	for name, c := range map[string]struct {
+		sql, want string
+	}{
+		"never sent": {``, store.AskWaiting},
+		"maybe sent": {`UPDATE deliveries SET status='sent', attempts=1, tried_at=1`, store.AskFailed},
+		"a try that failed, as far as docket knows": {`UPDATE deliveries SET attempts=1, tried_at=1`, store.AskFailed},
+		"a try under way": {`UPDATE deliveries SET tried_at=1`, store.AskFailed},
+	} {
+		t.Run(strings.ReplaceAll(name, " ", "-"), func(t *testing.T) {
 			fakeBins(t)
 			e := newEnv(t, askCfg)
-			st, started := e.s.st, e.captureStarts()
+			st := e.s.st
+			e.captureStarts()
+			var stopped []string
+			e.s.stopFn = func(_ Machine, name, ifIdle string) (bool, error) {
+				stopped = append(stopped, name+ifIdle)
+				return false, nil
+			}
 			st.SetDir("box", "/srv/site", "site")
 			h := siteHelper(t, e, "dk-p2200001", "sid-p2200001")
-			st.PatchSession("sid-p2200001", store.SessionPatch{State: store.Str("busy")})
 			mustAsk(t, e, "dk-p2200001", "Q2", h.ID)
 			e.s.helpTick(e.ctx)
 			ds, _ := st.ItemDeliveries("dk-p2200001")
-			if sent {
-				st.DB.Exec(`UPDATE deliveries SET status='sent'`)
+			if c.sql != "" {
+				st.DB.Exec(c.sql)
 			}
-			h = onlyHelper(t, e, "dk-p2200001")
-			if err := st.LeaveRun(h); err != nil {
+			if err := st.LeaveRun(onlyHelper(t, e, "dk-p2200001")); err != nil {
 				t.Fatal(err)
 			}
-			if q := qByText(t, e, "dk-p2200001", "Q2"); q.Status != store.AskWaiting {
-				t.Fatalf("setup: %+v", q)
+			if q := qByText(t, e, "dk-p2200001", "Q2"); q.Status != c.want {
+				t.Fatalf("moved on: %+v, want %s", q, c.want)
 			}
-			st.ConfirmDeliveryBy(ds[0].Nonce, "sid-p2200001") // the old session's receipt, late
-			starts := len(*started)
+			st.ConfirmDeliveryBy(ds[0].Nonce, "sid-p2200001")
+			if q := qByText(t, e, "dk-p2200001", "Q2"); q.Status != c.want || q.HadBy("sid-p2200001") || !q.EverHadBy("sid-p2200001") {
+				t.Fatalf("after its receipt: %+v, want %s", q, c.want)
+			}
 			e.s.helpTick(e.ctx)
-			if q := qByText(t, e, "dk-p2200001", "Q2"); len(*started) != starts || q.Status != store.AskSent || !q.HadBy("sid-p2200001") {
-				t.Fatalf("a session has it after all, so no other may: %d starts, %+v", len(*started)-starts, q)
+			if len(stopped) != 1 || stopped[0] != h.Run {
+				t.Fatalf("stopped %v, want %s, whatever it's doing", stopped, h.Run)
 			}
 			e.says(t, "box", "sid-p2200001", "dk-p2200001", "A2", nil)
 			if q := qByText(t, e, "dk-p2200001", "Q2"); q.Status != store.AskAnswered {
-				t.Fatalf("the session that has it can't answer it: %+v", q)
+				t.Fatalf("the old session's answer: %+v", q)
 			}
 			again, err := store.Open(st.Path())
 			if err != nil {
@@ -1044,7 +1090,6 @@ func TestALateReceiptKeepsAQuestionWithItsSession(t *testing.T) {
 			for _, m := range talk {
 				if m.Text == "Q2" {
 					n++
-					t.Logf("Q2: via=%s status=%s delivery=%q", m.Via, m.Status, m.DeliveryID)
 				}
 			}
 			if n != 1 {
@@ -1120,7 +1165,7 @@ func TestAnOldClientIsSkipped(t *testing.T) {
 	st := e.s.st
 	st.SetDir("lab", "/lab/site", "site")
 	st.SetDir("box", t.TempDir(), "site")
-	old := errString(`docket: bad idea id "help-abcdefgh"`)
+	old := &remoteError{msg: `docket: bad idea id "help-abcdefgh"`, refused: true}
 	e.s.startFn = failOn("lab", old)
 	st.UpsertItem(store.Item{ID: "dk-p3000010", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
 	mustAsk(t, e, "dk-p3000010", "Q1", "")
@@ -1407,17 +1452,17 @@ func TestStopsAreTriedOnceAMinute(t *testing.T) {
 	st.SetDir("box", t.TempDir(), "site")
 	h := siteHelper(t, e, "dk-stops001", "sid-stops001")
 	tries, fail := 0, true
-	e.s.stopFn = func(m Machine, name string) error {
-		if name != h.Run || m.Name != "box" {
-			t.Errorf("stopped %s on %s", name, m.Name)
+	e.s.stopFn = func(m Machine, name, ifIdle string) (bool, error) {
+		if name != h.Run || m.Name != "box" || ifIdle != "" {
+			t.Errorf("stopped %s on %s (only if %q is idle)", name, m.Name, ifIdle)
 		}
 		tries++
 		if fail {
-			return errors.New("not now")
+			return false, errors.New("not now")
 		}
-		return nil
+		return false, nil
 	}
-	st.StopRun(h.Run)
+	st.StopRun(h.Run, false)
 	for i := 0; i < 3; i++ {
 		e.s.helpTick(e.ctx)
 	}

@@ -26,7 +26,10 @@
     crypto.getRandomValues(b);
     return "ask-" + [...b].map((x) => "0123456789abcdefghijkmnpqrstvwxyz"[x % 33]).join("");
   };
-  let sendID = newSendID(); // a typed question's name until it's sent, so a send whose reply got lost asks once
+  // A typed question's name until it's sent, by item, so a send whose reply
+  // got lost asks once, whatever you asked elsewhere meanwhile.
+  const sendIDs = new Map();
+  const sendID = (id) => { if (!sendIDs.has(id)) sendIDs.set(id, newSendID()); return sendIDs.get(id); };
   const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
   text.dataset.idea = text.placeholder;
@@ -368,6 +371,7 @@
       text.value = drafts.get(q.id) || "";
     }
     err.textContent = "";
+    sendBtn.disabled = false; // one that's still going is another opening's
     scrim.hidden = false;
     document.body.classList.add("ds-open");
     if (auto) auto.checked = ls.get("docket.autosend") !== "0";
@@ -395,28 +399,31 @@
     document.body.classList.remove("ds-open");
     text.value = "";
     setMsg("");
+    window.docketAskClosed?.();
   }
 
   async function sendTyped() {
     const t = text.value.trim();
     if (rec || paused) return stopRec(true);
+    // A send can finish after you've closed this and opened something else,
+    // which it then leaves alone.
+    const mine = opening, still = () => isOpen() && mine === opening;
+    const fail = (why) => { if (still()) err.textContent = why; else toast(why, { err: true }); };
     if (review) {
       if (sendBtn.disabled) return;
-      const ask = q && q.id;
+      const ask = q && q.id, sending = review;
       let res;
       sendBtn.disabled = true;
       try {
-        res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
+        res = await post(`/dictation/${sending.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
       } catch (_) {
-        err.textContent = "docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.";
-        return;
+        return fail("docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.");
       } finally {
-        sendBtn.disabled = false;
+        if (still()) sendBtn.disabled = false;
       }
-      if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
-      review = null;
-      if (ask) drafts.delete(ask);
-      close(true);
+      if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+      if (ask && drafts.get(ask) === t) drafts.delete(ask);
+      if (still()) { review = null; close(true); }
       toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
       if (ask) window.docketAsked?.(ask);
       return refresh();
@@ -426,25 +433,26 @@
     sendBtn.disabled = true;
     try {
       if (q) {
-        const id = q.id;
-        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: sendID }));
-        if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
-        sendID = newSendID();
-        drafts.delete(id);
-        close(true);
+        const id = q.id, name = sendID(id);
+        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
+        if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+        if (sendIDs.get(id) === name) sendIDs.delete(id);
+        if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
+        // Also when you closed it and opened it again, and it still says this.
+        if (still() || (isOpen() && q && q.id === id && text.value.trim() === t)) close(true);
         toast("Asked. The answer comes back to the item.");
         window.docketAsked?.(id);
         return refresh();
       }
       const res = await post("/dictation", form2({ id: newID(), source: "text", text: t, project: proj.value }));
-      if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
-      close(true);
+      if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+      if (still()) close(true);
       toast("Sent: an agent is on it.");
       refresh();
     } catch (_) {
-      err.textContent = "docket isn't reachable right now; try again in a moment.";
+      fail("docket isn't reachable right now; try again in a moment.");
     } finally {
-      sendBtn.disabled = false;
+      if (still()) sendBtn.disabled = false;
     }
   }
 

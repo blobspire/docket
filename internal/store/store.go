@@ -402,6 +402,8 @@ var added = []struct{ table, column, ddl string }{
 	{"dictations", "ask_item", "TEXT NOT NULL DEFAULT ''"},
 	{"dictations", "ask_to", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "tried_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "refused", "INTEGER NOT NULL DEFAULT 0"},
 	{"deliveries", "talk_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -1305,14 +1307,15 @@ type Delivery struct {
 	Question   string
 	AnsweredAt int64
 	TalkID     string // the question it carries (Talk.ID)
+	Refused    int    // how many times in a row its machine said it can't
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, talk_id`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, talk_id, refused`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.TalkID)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.TalkID, &d.Refused)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
@@ -1365,7 +1368,7 @@ func (s *Store) deliveries(where string, args ...any) ([]Delivery, error) {
 // read (pending, after attempts tries): two overlapping laptop syncs can't
 // both hand it out. It reports whether this call got it.
 func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
-	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=? AND status='pending' AND attempts=?`, method, now(), id, attempts)
+	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, tried_at=?, attempts=attempts+1, error='' WHERE id=? AND status='pending' AND attempts=?`, method, now(), now(), id, attempts)
 	if err != nil {
 		return false
 	}
@@ -1388,13 +1391,27 @@ func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
 
 // DeliverySent records a send attempt by method.
 func (s *Store) DeliverySent(id, method string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=?`, method, now(), id)
+	_, err := s.DB.Exec(`UPDATE deliveries SET status=CASE WHEN status='pending' THEN 'sent' ELSE status END, method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=? AND status<>'dropped'`, method, now(), id)
 	return err
 }
 
+// DeliveryTrying records that a try at sending this is starting: from now
+// on, it may have arrived, whatever comes back. It reports whether to go
+// ahead: not if it was withdrawn or confirmed meanwhile.
+func (s *Store) DeliveryTrying(id string) bool {
+	res, err := s.DB.Exec(`UPDATE deliveries SET tried_at=? WHERE id=? AND status IN ('pending','sent')`, now(), id)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // DeliveryFailed records a failed attempt; the delivery stays pending.
-func (s *Store) DeliveryFailed(id, msg string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=? WHERE id=?`, msg, id)
+// refused: its machine answered, and said it can't (Refused counts those in
+// a row).
+func (s *Store) DeliveryFailed(id, msg string, refused bool) error {
+	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=?, refused=CASE WHEN ? THEN refused+1 ELSE 0 END WHERE id=? AND status<>'dropped'`, msg, refused, id)
 	return err
 }
 

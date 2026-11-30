@@ -702,12 +702,15 @@ func (s *Server) emailIdeaDecided(i store.Idea, next string) {
 	switch i.Status {
 	case store.IdeaQueued, store.IdeaWaiting, store.IdeaStarting, store.IdeaResearching, store.IdeaBuilding:
 		sess, _, _ := s.st.GetSession(i.SessionID)
-		s.stopIdeaSession(context.Background(), i, sess)
+		defer s.stopIdeaSession(context.Background(), i, sess)
 	}
 	s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		x.Status, x.SessionID = next, ""
+		x.Status, x.SessionID = next, "" // nothing resumes it from here on (movedOn)
 		return nil
 	})
+	if i.SessionID != "" {
+		s.st.WithdrawFrom(i.SessionID, "that work was called off")
+	}
 }
 
 // ---- the Ideas page's buttons ---------------------------------------------------

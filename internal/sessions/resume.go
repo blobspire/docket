@@ -164,6 +164,38 @@ func Stop(name string) error {
 	return nil
 }
 
+// Busy is what stopping a session only if it's idle says when it isn't.
+const Busy = "busy"
+
+// StopIdle is Stop, but it leaves a session that's in use and reports that:
+// one that's working, waiting for someone or being watched, or whose
+// conversation changed in the last 10 minutes. id is its Claude Code session.
+func StopIdle(name, id string) (busy bool, err error) {
+	if !runOK.MatchString(name) || !idOK.MatchString(id) {
+		return false, fmt.Errorf("bad session name or id: %q %q", name, id)
+	}
+	live, err := List()
+	if err != nil {
+		return false, err
+	}
+	for _, l := range live {
+		if l.ID == id && l.Status != "" && l.Status != "idle" {
+			return true, nil
+		}
+	}
+	dir := filepath.Dir(registryDir())
+	logs, _ := filepath.Glob(filepath.Join(dir, "projects", "*", id+".jsonl"))
+	for _, p := range logs {
+		if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) < 10*time.Minute {
+			return true, nil
+		}
+	}
+	if out, err := exec.Command(Tmux(), "list-clients", "-t", "="+name).Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
+		return true, nil // someone's looking at it
+	}
+	return false, Stop(name)
+}
+
 // Resume restarts a finished session with prompt as its first message.
 func Resume(id, cwd, name, prompt, home string) error {
 	return ResumeIdea(id, cwd, name, "", prompt, home, nil)

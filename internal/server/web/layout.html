@@ -337,7 +337,7 @@
   <div class="subh">{{template "i" "chat"}}Asked about this</div>
   {{range .Msgs}}
   {{if .You}}<div class="tk tk-you"><div class="tk-h">You · {{ago .CreatedAt}}{{with .Status}} · <span class="tk-s">{{.}}</span>{{end}}</div><div class="tk-t">{{.Text}}</div>{{if .Retry}}<button type="button" class="lnk" data-ask-retry="{{.ID}}">Try again</button>{{end}}</div>
-  {{else}}<div class="tk tk-ag{{if not .SeenAt}} new{{end}}"><div class="tk-h">{{.From}} · {{ago .CreatedAt}}</div>{{if .Plain}}<div class="tk-t">{{.Text}}</div>{{else}}<div class="prose">{{md .Text}}</div>{{end}}</div>
+  {{else}}<div class="tk tk-ag{{if not .SeenAt}} new{{end}}" data-id="{{.ID}}"><div class="tk-h">{{.From}} · {{ago .CreatedAt}}</div>{{if .Plain}}<div class="tk-t">{{.Text}}</div>{{else}}<div class="prose">{{md .Text}}</div>{{end}}</div>
   {{end}}{{end}}
   {{if .Asking}}<p class="muted ask-w">{{template "i" "clock"}}The answer appears here when it comes. You can close this; the item's row says when it's in.</p>{{end}}
   <div class="acts">{{if .CanAsk}}<button type="button" class="sb" data-ask-agent>{{template "i" "chat"}}Follow up</button>{{end}}{{with .Session.BridgeID}}<a class="sb" href="{{rcURL .}}" target="_blank" rel="noopener">{{template "i" "ext"}}Open session</a>{{end}}</div>

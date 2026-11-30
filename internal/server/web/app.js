@@ -272,30 +272,42 @@
     const sh = shown(), last = sh && sh.dataset.id === id && $$(".tk", sh).pop();
     if (last) last.scrollIntoView({ block: "nearest" });
   };
-  // An answer counts as seen once a good part of the newest one has been on
-  // screen for a second, with nothing over it.
+  // The newest answer counts as seen once its start has been on screen, and
+  // a good part of it has for a second, with nothing over it.
   let talkObs = null, talkTimer = 0;
+  const seenStarts = new Set(); // answers whose start has been on screen (an update swaps their element)
   const seeTalk = (sh) => {
     if (talkObs) { talkObs.disconnect(); talkObs = null; }
     clearTimeout(talkTimer);
-    const t = sh && $("[data-unseen]", sh), last = t && $$(".tk", t).pop();
-    if (!last || !("IntersectionObserver" in window)) return;
-    const id = sh.dataset.id, upto = t.dataset.unseen;
+    const t = sh && $("[data-unseen]", sh), newest = t && ($$(".tk-ag.new", t).pop() || $$(".tk", t).pop());
+    if (!newest || !("IntersectionObserver" in window)) return;
+    const id = sh.dataset.id, upto = t.dataset.unseen, key = newest.dataset.id || upto;
     const seen = async () => {
       if (!t.isConnected || document.hidden) return;
       if (!nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen())) { talkTimer = setTimeout(seen, 1000); return; }
-      if (talkObs) { talkObs.disconnect(); talkObs = null; }
       try {
         const res = await fetch(`/item/${encodeURIComponent(id)}/seen`, { method: "POST", body: new URLSearchParams({ upto }), headers: { "X-Requested-With": "fetch" }, signal: timeout(8000) });
-        if (res.ok) { t.removeAttribute("data-unseen"); refresh(); }
+        if (res.ok) {
+          if (talkObs) { talkObs.disconnect(); talkObs = null; }
+          t.removeAttribute("data-unseen");
+          refresh();
+          return;
+        }
       } catch (_) {}
+      if (t.isConnected) talkTimer = setTimeout(seen, 5000); // docket didn't hear: tell it again
     };
+    const head = $(".tk-h", newest);
+    let enough = false;
     talkObs = new IntersectionObserver((es) => {
-      const x = es[es.length - 1];
+      for (const x of es) {
+        if (x.target === head) { if (x.isIntersecting) seenStarts.add(key); }
+        else enough = x.isIntersecting && (x.intersectionRatio >= 0.5 || x.intersectionRect.height >= 120);
+      }
       clearTimeout(talkTimer);
-      if (x.isIntersecting && (x.intersectionRatio >= 0.5 || x.intersectionRect.height >= 120)) talkTimer = setTimeout(seen, 1000);
-    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] });
-    talkObs.observe(last);
+      if (enough && seenStarts.has(key)) talkTimer = setTimeout(seen, 1000);
+    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1], rootMargin: `-${Math.max(0, Math.round($(".sh-h", sh).getBoundingClientRect().bottom))}px 0px 0px 0px` });
+    talkObs.observe(head);
+    talkObs.observe(newest);
   };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) seeTalk(sheetEl()); });
   const grow = (t) => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; };
@@ -331,6 +343,7 @@
   };
   // What leaves the list it's on (and slides out).
   const leaves = (action) => !["reclassify", "undo", "ask-retry"].includes(action);
+  window.docketAskClosed = () => refocus(); // the pop-up was over the sheet
   const answers = ["approve", "decline", "choose", "answer", "handoff"];
   // The actions whose message to the agent the server holds back for a moment
   // (undoHold in deliver.go): an answer, a "marked done" (a done, or a stash
@@ -363,7 +376,7 @@
     } catch (_) {
       err = `Couldn't ${verb[action] || action}: the server didn't answer`;
     }
-    if (!err && solo) {
+    if (!err && solo && action !== "ask-retry") {
       // Leaving for the list: nothing more from this page meanwhile.
       sh?.classList.add("busy");
     } else {
@@ -388,11 +401,17 @@
     const noStash = !!(rw && rw.querySelector("[data-nostash]")) || !!(sh && sh.hasAttribute("data-nostash"));
     const keep = (action === "done" || answers.includes(action)) && !noStash ? id : null;
     const ms = undo && held.includes(action) ? heldUndoMs : 0;
+    if (action === "ask-retry") { // the open item shows it, and nothing you're doing there is touched
+      toast(msg);
+      updateSheet();
+      refresh();
+      return true;
+    }
     if (solo) {
       // From an item's own page: back to the list it came from (fresh), or
       // stay for an undo, a move or a reopen, which keep it here.
       carry(msg, undo ? `${undo} ${decision}` : null, ms);
-      if (["undo", "reclassify", "reopen", "stash", "unstash", "ask-retry"].includes(action)) { location.reload(); return true; }
+      if (["undo", "reclassify", "reopen", "stash", "unstash"].includes(action)) { location.reload(); return true; }
       let to = "/";
       try { const r = new URL(document.referrer); if (r.origin === location.origin && !r.pathname.startsWith("/item/")) to = r.pathname + r.search; } catch (_) {}
       location.href = to;
@@ -1177,10 +1196,11 @@
     if (!next) return void ready.set(sh, () => true); // again at the next poll
     stamps.set(sh, stampsIn(next));
     const box = scroller(sh), inner = $(".sh-in", sh), focus = sh.contains(document.activeElement) ? document.activeElement : null;
-    // What you're reading (the first piece below the sheet's header) stays
-    // where it is on the screen, unless you're at the top.
+    // What you're reading stays where it is on the screen, unless you're at
+    // the top: the first piece with a good part of it below the sheet's
+    // header (more could be added to the end of one that's almost gone).
     const top = Math.max(0, $(".sh-h", sh).getBoundingClientRect().bottom);
-    let mark = box.scrollTop > 0 && pieces(inner).find((p) => p.getBoundingClientRect().bottom > top);
+    let mark = box.scrollTop > 0 && pieces(inner).find((p) => p.getBoundingClientRect().bottom > top + 80);
     const was = mark && mark.getBoundingClientRect().top;
     const body = syncParts(inner, $(".sh-in", next), { swapped: (o, n) => { if (o === mark) mark = n; } });
     if (mark) box.scrollTop += mark.getBoundingClientRect().top - was;

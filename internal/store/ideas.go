@@ -563,6 +563,14 @@ func (s *Store) StartResult(id string, ok bool, msg string) (Start, bool, error)
 	return st, n > 0, err
 }
 
+// StopAsked reports that a machine has been told to stop this run lately,
+// and hasn't said how it went.
+func (s *Store) StopAsked(machine, name string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM starts WHERE machine=? AND name=? AND op='stop' AND (status='pending' OR status='sent' AND sent_at>?)`, machine, name, now()-10*60).Scan(&n)
+	return n > 0
+}
+
 func placeholders(n int) string {
 	if n <= 0 {
 		return ""

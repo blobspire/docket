@@ -32,6 +32,7 @@ const (
 	SrcNotification = "notification"
 	SrcFailure      = "stop_failure"
 	SrcWatchdog     = "watchdog"
+	SrcEmail        = "email" // docket wrote it from an email
 )
 
 // Critical health errors: the session can't continue until the human acts.
@@ -267,12 +268,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			if _, _, err := answer(s, it, e.ID, sid, r, clip(d.Note, 20000)); err != nil {
 				return err
 			}
-			byHelper = helperFrom(s, sid, r.Env["DOCKET_HELP"])
+			byHelper = helperFrom(s, sid, r)
 		}
 		// docket closes its own alerts, once what they're about is fixed, and
 		// only the human decides on a rule or an email. A helper asked about
 		// one (or any other item) can say it's done, but not close these.
-		if byHelper != "" && (it.Source == SrcWatchdog || it.Source == SrcFailure || it.Kind == "rule" || it.Kind == "email") {
+		if byHelper != "" && !helperMayClose(it) {
 			return nil
 		}
 		// Only an item that still needs someone (or one whose answer the
@@ -397,6 +398,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	case "session.started":
 		return sessionStarted(s, r)
 
+	case "session.stopped":
+		return sessionStopped(s, r)
+
 	case "job.register", "job.beat", "job.done":
 		var j struct {
 			Name   string `json:"name"`
@@ -470,6 +474,11 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		k := keyNorm(in.Key)
 		it.DedupeKey = "key:" + it.Project + ":" + k
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
+			// A helper adding to another agent's item doesn't make it its own:
+			// that agent still gets the answer, and hears if it's closed.
+			if hit.SessionID != it.SessionID && helperFrom(s, it.SessionID, r) != "" {
+				it.SessionID = ""
+			}
 			// An older docket scoped keys by folder: when that scope happens to
 			// be this project's name, the old item is this one; give it the project.
 			if hit.Project == "" || hit.Project == store.Unsorted {
@@ -691,7 +700,7 @@ const lateAnswer = 3 * 24 * time.Hour
 // whether the text went there, and the helper that wrote it, if one did.
 // Otherwise what the agent wrote is news about the item, for its text.
 func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text string) (bool, string, error) {
-	helper := helperFrom(s, sid, r.Env["DOCKET_HELP"])
+	helper := helperFrom(s, sid, r)
 	if h, ok, _ := s.GetHelper(helper); !ok || h.ItemID != it.ID {
 		helper = "" // on another item: here it's like any other agent
 	}
@@ -706,28 +715,35 @@ func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text
 		return false, helper, err
 	}
 	// Who this is: its session, its run, and what each is known to have been.
-	keys := []string{sid, r.Env["DOCKET_RUN"]}
+	keys := []string{sid}
 	for _, run := range s.RunsOfSession(sid) {
 		keys = append(keys, run.Name)
 	}
-	if run, ok := s.GetRun(r.Env["DOCKET_RUN"]); ok {
-		keys = append(keys, run.SessionID)
+	if run, ok := ownRun(s, r); ok {
+		keys = append(keys, run.Name, run.SessionID)
 	}
 	via := firstNonEmpty(helper, store.ViaOwn)
-	var qs []store.Talk
+	var open, late []store.Talk
 	for _, q := range talk {
 		if q.Who != "you" || q.Via != via || q.Status == store.AskAnswered {
-			continue
-		}
-		if helper == "" && q.Status == store.AskFailed && time.Since(time.Unix(q.GotAt, 0)) > lateAnswer {
 			continue
 		}
 		// An agent that doesn't give its session (another CLI) is taken to be
 		// the one asked, if it's on that machine.
 		unnamed := helper == "" && sid == "" && q.Had != "" && q.Machine == r.Machine
-		if q.EverHadBy(keys...) || unnamed {
-			qs = append(qs, q)
+		switch {
+		case !q.EverHadBy(keys...) && !unnamed:
+		case q.Status != store.AskFailed:
+			open = append(open, q)
+		case time.Since(time.Unix(max(q.SentAt, q.GotAt), 0)) < lateAnswer:
+			late = append(late, q)
 		}
+	}
+	// What it's being asked now comes first. With nothing open, it's the
+	// late answer to what docket gave up on.
+	qs := open
+	if len(qs) == 0 {
+		qs = late
 	}
 	if helper == "" && len(qs) == 0 {
 		return false, "", nil
@@ -735,16 +751,36 @@ func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text
 	return true, helper, s.Answer(store.Talk{ID: id, ItemID: it.ID, Via: via, Text: text, SessionID: sid, Machine: r.Machine}, qs)
 }
 
-// helperFrom is the helper a session is, or "": by the id docket started it
-// with, or (resumed by hand, without it) by its session.
-func helperFrom(s *store.Store, sid, id string) string {
-	if store.IsHelper(id) {
-		return id
+// ownRun is the run a record says it's from, if docket did start it on that
+// machine (any session can set DOCKET_RUN).
+func ownRun(s *store.Store, r record.Record) (store.Run, bool) {
+	run, ok := s.GetRun(r.Env["DOCKET_RUN"])
+	return run, ok && run.Machine == r.Machine && run.HelperID == r.Env["DOCKET_HELP"]
+}
+
+// helperFrom is the helper a session is, or "": by the run docket started it
+// as, or (resumed by hand, without that) by its session.
+func helperFrom(s *store.Store, sid string, r record.Record) string {
+	if run, ok := ownRun(s, r); ok {
+		return run.HelperID
 	}
 	for _, run := range s.RunsOfSession(sid) {
 		return run.HelperID
 	}
+	// It says it's one, but docket didn't start it: it can't answer as one,
+	// and it can't close anything a helper can't either.
+	if store.IsHelper(r.Env["DOCKET_HELP"]) {
+		return "help-unknown"
+	}
 	return ""
+}
+
+// helperMayClose reports whether a helper can close an item. docket closes
+// its own alerts, once what they're about is fixed, and only the human
+// decides on a rule, or on anything an email wrote (a reply, or work it led
+// docket to propose).
+func helperMayClose(it store.Item) bool {
+	return it.Source != SrcWatchdog && it.Source != SrcFailure && it.Source != SrcEmail && it.Kind != "rule" && it.Kind != "email"
 }
 
 // recordLine is where an item's full version lives, kept as the agent wrote

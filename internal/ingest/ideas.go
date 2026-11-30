@@ -20,8 +20,8 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	if p.ID == "" {
 		return nil
 	}
-	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok {
-		return err
+	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok || helperFrom(s, sid, r) != "" {
+		return err // (an agent answering questions doesn't work on ideas, or settle them)
 	}
 	why := clip(strings.TrimSpace(p.Why), 4000)
 	var item string
@@ -125,6 +125,34 @@ func sessionStarted(s *store.Store, r record.Record) error {
 		return nil
 	})
 	return err
+}
+
+// sessionStopped applies a push machine's report on a session docket asked
+// it to stop.
+func sessionStopped(s *store.Store, r record.Record) error {
+	var p struct {
+		StartID string `json:"start_id"`
+		OK      bool   `json:"ok"`
+		Busy    bool   `json:"busy"`
+		Error   string `json:"error"`
+	}
+	_ = json.Unmarshal(r.Payload, &p)
+	if p.StartID == "" {
+		return nil
+	}
+	st, changed, err := s.StartResult(p.StartID, p.OK || p.Busy, clip(p.Error, 500))
+	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine || !store.IsHelper(st.IdeaID) {
+		return err
+	}
+	switch {
+	case p.OK:
+		s.StopTried(st.Name, store.StopDone)
+	case p.Busy:
+		s.StopTried(st.Name, store.StopBusy)
+	default:
+		s.StopTried(st.Name, store.StopFailed)
+	}
+	return nil
 }
 
 func closeItem(s *store.Store, id, note string) error {

@@ -334,8 +334,12 @@ func TestProposedEmailWorkIsLockedUntilItsBuildRuns(t *testing.T) {
 	if v := via(); v != "email" {
 		t.Fatalf("approved, not started: %s", v)
 	}
-	st.PatchSession("sid-build001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+	st.PatchSession("sid-build001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w"), Idea: store.Str("idea-mailwork")})
 	st.EditIdea("idea-mailwork", func(i *store.Idea) error { i.SessionID = "sid-build001"; return nil })
+	if v := via(); v != "email" {
+		t.Fatalf("being built, but never approved: %s", v)
+	}
+	st.SetAnswer("dk-mailwork", "Chose: "+ProposeBuild+".", "choose")
 	if v := via(); v != "own,email" {
 		t.Fatalf("building: %s", v)
 	}
@@ -561,10 +565,25 @@ func TestAHelperThatGoesQuiet(t *testing.T) {
 	if len(ds) != 1 || ds[0].Kind != "note" || !strings.Contains(ds[0].Text, "docket add dk-quiet002") {
 		t.Fatalf("one reminder: %+v", ds)
 	}
-	st.PatchSession("sid-quiet002", store.SessionPatch{LastEventAt: ago(40 * time.Minute)})
+	if !ds[0].LiveOnly {
+		t.Fatal("a reminder must never resume a session")
+	}
+	// It may be waiting on a long job, so docket gives it a while.
+	st.PatchSession("sid-quiet002", store.SessionPatch{LastEventAt: ago(100 * time.Minute)})
+	e.s.helpTick(e.ctx)
+	if q := lastTalk(t, e, "dk-quiet002"); q.Status != store.AskSent {
+		t.Fatalf("gave up on it too soon: %+v", q)
+	}
+	ageAll(e, 3600)
 	e.s.helpTick(e.ctx)
 	if q := lastTalk(t, e, "dk-quiet002"); q.Status != store.AskFailed {
 		t.Fatalf("still nothing: %+v", q)
+	}
+	// And it isn't stopped: it could still be working on it.
+	ageAll(e, 3600)
+	e.s.helpTick(e.ctx)
+	if len(st.RunsToStop()) != 0 {
+		t.Fatalf("stopped while it may be at work: %+v", st.RunsToStop())
 	}
 	// Better late than never.
 	e.says(t, "box", "sid-quiet002", "dk-quiet002", "Found it.", nil)
@@ -629,6 +648,8 @@ func TestHelperLimitAndCleanup(t *testing.T) {
 	e.reportIn(t, h, "sid-limit004")
 	e.says(t, "mac", "sid-limit004", "dk-limit004", "Because.", nil)
 	st.PatchSession("sid-limit004", store.SessionPatch{State: store.Str("idle"), LastEventAt: store.Int(time.Now().Add(-time.Hour).Unix())})
+	ageAll(e, 3600)
+	wake(e, "mac")
 	e.s.helpTick(e.ctx)
 	e.s.helpTick(e.ctx)
 	stops := 0
@@ -636,6 +657,9 @@ func TestHelperLimitAndCleanup(t *testing.T) {
 	for _, x := range starts {
 		if x.Op == "stop" && x.Name == h.Run {
 			stops++
+			if strings.Join(x.Args, " ") != "--if-idle sid-limit004" {
+				t.Errorf("it's only to be stopped if it's idle: %v", x.Args)
+			}
 		}
 	}
 	if stops != 1 {

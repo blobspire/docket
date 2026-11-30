@@ -29,7 +29,7 @@ func buildingEmailWork(t *testing.T) (e *env, f *fakeModel, idea, item string) {
 		t.Fatal(err)
 	}
 	e.s.startEmailBuilds()
-	st.PatchSession("sid-build777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+	st.PatchSession("sid-build777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w"), Idea: store.Str(idea)})
 	st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.SessionID = store.IdeaBuilding, "sid-build777"; return nil })
 	return e, f, idea, i.ItemID
 }
@@ -231,7 +231,7 @@ func TestAResumedHelperKeepsItsPermissions(t *testing.T) {
 	if err != nil || len(live) == 0 {
 		t.Fatal(err)
 	}
-	e.s.st.StopRun(h.Run) // idle, it's stopped
+	e.s.st.StopRun(h.Run, true) // idle, it's stopped
 	e.s.helpTick(e.ctx)
 	st.PatchSession("sid-perm0001", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix()), Cwd: store.Str(work)})
 	mustAsk(t, e, "dk-perm0001", "And now?", "")

@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -40,8 +41,8 @@ func IsHelper(via string) bool { return strings.HasPrefix(via, "help-") }
 // Talk is one message of an item's conversation.
 type Talk struct {
 	ID, ItemID, Who, Via, Text, SessionID, Machine, DeliveryID, Run, Had, Past, Status, Error string
-	CreatedAt, SentAt, GotAt, AnsweredAt, SeenAt                                              int64
-	Voice                                                                                     bool // dictated: a word may be wrong
+	CreatedAt, AskedAt, SentAt, GotAt, AnsweredAt, SeenAt                                     int64 // AskedAt: when the human last asked it (again)
+	Voice                                                                                     bool  // dictated: a word may be wrong
 }
 
 // A question's Run is the helper's run it's with (or on its way to). Had
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS talk (
   answered_at INTEGER NOT NULL DEFAULT 0,
   seen_at INTEGER NOT NULL DEFAULT 0,
   voice INTEGER NOT NULL DEFAULT 0,
+  asked_at INTEGER NOT NULL DEFAULT 0,
   seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS talk_seq ON talk(seq);
@@ -119,6 +121,7 @@ CREATE TABLE IF NOT EXISTS helper_runs (
   machine TEXT NOT NULL,
   session_id TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
+  only_idle INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   tried_at INTEGER NOT NULL DEFAULT 0
 );
@@ -169,10 +172,14 @@ func upgradeTalk(db *sql.DB) error {
 			return nil // done already
 		}
 		const old = `d.kind='ask' AND d.answered_at=0 AND d.status<>'dropped' AND d.talk_id=''`
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO talk(id, item_id, who, via, text, session_id, machine, delivery_id, had, status, created_at, sent_at, got_at, seq)
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO talk(id, item_id, who, via, text, session_id, machine, delivery_id, had, status, created_at, asked_at, sent_at, got_at, seq)
 			SELECT d.id, d.item_id, 'you', 'own', d.question, d.session_id, d.machine, d.id, CASE WHEN d.status='confirmed' THEN ' ' || d.session_id || ' ' ELSE '' END,
-				'sent', d.created_at, d.created_at, COALESCE(d.confirmed_at,0), (SELECT COALESCE(MAX(seq),0) FROM talk) + ROW_NUMBER() OVER (ORDER BY d.created_at, d.rowid)
+				'sent', d.created_at, d.created_at, d.created_at, COALESCE(d.confirmed_at,0), (SELECT COALESCE(MAX(seq),0) FROM talk) + ROW_NUMBER() OVER (ORDER BY d.created_at, d.rowid)
 			FROM deliveries d WHERE ` + old); err != nil {
+			return err
+		}
+		// Old ones are over: that's not news. (A late answer still lands.)
+		if _, err := tx.Exec(`UPDATE talk SET status='failed', error='it was never answered', seen_at=? WHERE status='sent' AND MAX(sent_at, got_at) < ?`, now(), now()-24*3600); err != nil {
 			return err
 		}
 		_, err = tx.Exec(`UPDATE deliveries AS d SET talk_id=d.id WHERE ` + old)
@@ -184,14 +191,15 @@ func upgradeTalk(db *sql.DB) error {
 // whole seconds, and their ids come from different machines' clocks.
 const nextSeq = `(SELECT COALESCE(MAX(seq),0)+1 FROM talk)`
 
-const talkCols = `id, item_id, who, via, text, session_id, machine, delivery_id, run, had, past, status, error, created_at, sent_at, got_at, answered_at, seen_at, voice`
+const talkCols = `id, item_id, who, via, text, session_id, machine, delivery_id, run, had, past, status, error, created_at, asked_at, sent_at, got_at, answered_at, seen_at, voice`
 
 func insertTalk(tx *sql.Tx, verb string, t Talk) error {
 	if t.CreatedAt == 0 {
 		t.CreatedAt = now()
 	}
-	_, err := tx.Exec(verb+` INTO talk(`+talkCols+`, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,`+nextSeq+`)`,
-		t.ID, t.ItemID, t.Who, t.Via, t.Text, t.SessionID, t.Machine, t.DeliveryID, t.Run, t.Had, t.Past, t.Status, t.Error, t.CreatedAt, t.SentAt, t.GotAt, t.AnsweredAt, t.SeenAt, boolInt(t.Voice))
+	t.AskedAt = max(t.AskedAt, t.CreatedAt)
+	_, err := tx.Exec(verb+` INTO talk(`+talkCols+`, seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,`+nextSeq+`)`,
+		t.ID, t.ItemID, t.Who, t.Via, t.Text, t.SessionID, t.Machine, t.DeliveryID, t.Run, t.Had, t.Past, t.Status, t.Error, t.CreatedAt, t.AskedAt, t.SentAt, t.GotAt, t.AnsweredAt, t.SeenAt, boolInt(t.Voice))
 	return err
 }
 
@@ -205,7 +213,7 @@ func (s *Store) talk(where string, args ...any) ([]Talk, error) {
 	for rows.Next() {
 		var t Talk
 		if err := rows.Scan(&t.ID, &t.ItemID, &t.Who, &t.Via, &t.Text, &t.SessionID, &t.Machine, &t.DeliveryID, &t.Run, &t.Had, &t.Past, &t.Status, &t.Error,
-			&t.CreatedAt, &t.SentAt, &t.GotAt, &t.AnsweredAt, &t.SeenAt, &t.Voice); err != nil {
+			&t.CreatedAt, &t.AskedAt, &t.SentAt, &t.GotAt, &t.AnsweredAt, &t.SeenAt, &t.Voice); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -333,10 +341,11 @@ func (s *Store) FailQuestion(id, why string) bool {
 	return s.changed(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE id=? AND who='you' AND status IN ('waiting','sent')`, why, id)
 }
 
-// RetryQuestion sends a failed question again, because the human asked to.
-// Only one of two presses at once does. A helper gets a full set of tries,
-// on every machine; one that had failed starts afresh, and what was left of
-// its last run is stopped.
+// RetryQuestion sends a failed question again, because the human asked to:
+// nothing else hands out one that an agent may have. Only one of two presses
+// at once does. A helper gets a full set of tries, on every machine, and a
+// new session: its last one is stopped. But one that's working on something
+// else keeps going, and gets this as a follow-up.
 func (s *Store) RetryQuestion(id string) bool {
 	did := false
 	err := s.inTx(func(tx *sql.Tx) error {
@@ -344,7 +353,7 @@ func (s *Store) RetryQuestion(id string) bool {
 		if err := tx.QueryRow(`SELECT via FROM talk WHERE id=?`, id).Scan(&via); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE talk SET status='waiting', error='', delivery_id='', run='', sent_at=0, got_at=0, seen_at=0, past=past || had, had='' WHERE id=? AND who='you' AND status='failed'`, id)
+		res, err := tx.Exec(`UPDATE talk SET status='waiting', error='', delivery_id='', run='', asked_at=?, sent_at=0, got_at=0, seen_at=0, past=past || had, had='' WHERE id=? AND who='you' AND status='failed'`, now(), id)
 		if err != nil {
 			return err
 		}
@@ -352,10 +361,21 @@ func (s *Store) RetryQuestion(id string) bool {
 			return nil
 		}
 		did = true
-		if !IsHelper(via) {
-			return nil
+		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error='it was asked again' WHERE talk_id=? AND status IN ('pending','sent')`, id); err != nil || !IsHelper(via) {
+			return err
 		}
-		return freshTries(tx, via)
+		if err := freshTries(tx, via); err != nil {
+			return err
+		}
+		h, err := getHelper(tx, via)
+		if err != nil || h.Run == "" {
+			return err
+		}
+		var working int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM talk WHERE via=? AND who='you' AND status='sent' AND had<>''`, via).Scan(&working); err != nil || working > 0 {
+			return err
+		}
+		return leaveRun(tx, h)
 	})
 	if err != nil || !did {
 		return false
@@ -365,20 +385,33 @@ func (s *Store) RetryQuestion(id string) bool {
 }
 
 // gotQuestion records that a delivery reached a session (sid, if it said
-// which). The question it carries is that session's from then on, even if
-// docket had put it back to be sent to another: it never has two.
+// which). If that's how its question was last handed out, the question is
+// that session's, even if docket had stopped waiting for it. If it's been
+// asked again since, it stays with whoever has it now: this only lets the
+// earlier one's answer count.
 func gotQuestion(tx *sql.Tx, deliveryID, talkID, deliveredTo, sid string) error {
+	var current, had string
+	if err := tx.QueryRow(`SELECT delivery_id, had FROM talk WHERE id=?`, talkID).Scan(&current, &had); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	col := "had"
+	if current != deliveryID {
+		col = "past"
+	}
 	for _, k := range []string{deliveredTo, sid} {
 		if k == "" {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE talk SET had=CASE WHEN had='' THEN ' ' ELSE had END || ? || ' ' WHERE id=? AND instr(had, ' ' || ? || ' ')=0`, k, talkID, k); err != nil {
+		if _, err := tx.Exec(`UPDATE talk SET `+col+`=CASE WHEN `+col+`='' THEN ' ' ELSE `+col+` END || ? || ' ' WHERE id=? AND instr(`+col+`, ' ' || ? || ' ')=0`, k, talkID, k); err != nil {
 			return err
 		}
 	}
-	t := now()
-	_, err := tx.Exec(`UPDATE talk SET got_at=?, sent_at=CASE WHEN status='waiting' THEN ? ELSE sent_at END,
-		delivery_id=CASE WHEN status='waiting' THEN ? ELSE delivery_id END, status=CASE WHEN status='waiting' THEN 'sent' ELSE status END WHERE id=?`, t, t, deliveryID, talkID)
+	if col == "past" || had != "" {
+		return nil // not its turn, or it's had it all along
+	}
+	_, err := tx.Exec(`UPDATE talk SET got_at=?, error=CASE WHEN status='failed' THEN '' ELSE error END, status=CASE WHEN status='failed' THEN 'sent' ELSE status END WHERE id=?`, now(), talkID)
 	return err
 }
 
@@ -396,7 +429,7 @@ func (s *Store) Answer(a Talk, questions []Talk) error {
 				return err
 			}
 			// Whatever still carries it has nothing left to say.
-			if _, err := tx.Exec(`UPDATE deliveries SET answered_at=?, status=CASE WHEN status='pending' THEN 'dropped' ELSE status END WHERE talk_id=? AND answered_at=0`, t, q.ID); err != nil {
+			if _, err := tx.Exec(`UPDATE deliveries SET answered_at=?, status=CASE WHEN status IN ('pending','sent') THEN 'dropped' ELSE status END WHERE talk_id=? AND answered_at=0`, t, q.ID); err != nil {
 				return err
 			}
 		}
@@ -408,16 +441,30 @@ func (s *Store) Answer(a Talk, questions []Talk) error {
 	return err
 }
 
+// WithdrawFrom takes back everything on its way to a session that gets
+// nothing more. Its unanswered questions fail.
+func (s *Store) WithdrawFrom(sessionID, why string) error {
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE who='you' AND status IN ('waiting','sent') AND session_id=?`, why, sessionID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE session_id=? AND status IN ('pending','sent')`, why, sessionID)
+		return err
+	})
+	s.bumpTalk()
+	return err
+}
+
 // SweepQuestions is the backstop that leaves no question hanging: it gives
 // up on one an agent has had for `had` without answering, and on one that
-// still hasn't reached an agent after `unsent` (seconds). A late answer
-// still lands.
+// still hasn't reached an agent after `unsent` (seconds), counting from when
+// it was last asked. A late answer still lands.
 func (s *Store) SweepQuestions(had, unsent int64) {
 	t := now()
 	s.changed(`UPDATE talk SET status='failed', error='no answer after a day (it can still come)', seen_at=0
-		WHERE who='you' AND status='sent' AND had<>'' AND MAX(sent_at, got_at) < ?`, t-had)
+		WHERE who='you' AND status='sent' AND (had<>'' OR via='email') AND MAX(sent_at, got_at) < ?`, t-had)
 	s.changed(`UPDATE talk SET status='failed', error='it didn''t reach an agent in a week', seen_at=0
-		WHERE who='you' AND status IN ('waiting','sent') AND had='' AND via<>'email' AND MAX(created_at, sent_at) < ?`, t-unsent)
+		WHERE who='you' AND status IN ('waiting','sent') AND had='' AND asked_at < ?`, t-unsent)
 }
 
 // TalkState is what an item's row says about its conversation.

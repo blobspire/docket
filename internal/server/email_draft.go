@@ -565,6 +565,11 @@ func codeBlock(t string) string {
 	return fence + "text\n" + t + "\n" + fence + "\n"
 }
 
+// approvedBuild reports that the human's answer to a proposal was to build it.
+func approvedBuild(it store.Item) bool {
+	return strings.HasPrefix(it.Answer, "Chose: "+ProposeBuild) || strings.HasPrefix(it.Answer, "Approved.")
+}
+
 // startEmailBuilds starts the build for an email proposal whose Build it is
 // older than the Undo window (an Undo inside it starts nothing). The build
 // session gets the approved plan only.
@@ -578,8 +583,7 @@ func (s *Server) startEmailBuilds() {
 			continue
 		}
 		it, ok, _ := s.st.GetItem(i.ItemID)
-		if !ok || !emailProposal(it, i) || i.SessionID != "" || it.Status != "answered" ||
-			!strings.HasPrefix(it.Answer, "Chose: "+ProposeBuild) && !strings.HasPrefix(it.Answer, "Approved.") {
+		if !ok || !emailProposal(it, i) || i.SessionID != "" || it.Status != "answered" || !approvedBuild(it) {
 			continue
 		}
 		if time.Since(time.Unix(it.AnsweredAt, 0)) < s.hold {

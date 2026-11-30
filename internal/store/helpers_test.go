@@ -190,7 +190,7 @@ func TestAFollowUpKeepsItsRunUp(t *testing.T) {
 	newHelper(t, s, "q1")
 	h := start(t, s, "box", 1)
 	s.RunSeen(h.ID, "sid-1", "box", h.Run)
-	s.StopRun(h.Run)
+	s.StopRun(h.Run, true)
 	if st := runState(t, s, h.Run); st != RunStop {
 		t.Fatalf("asked to stop, it's %q", st)
 	}
@@ -202,7 +202,7 @@ func TestAFollowUpKeepsItsRunUp(t *testing.T) {
 		t.Fatalf("asked something, it's still to be stopped: %q", st)
 	}
 	// The stop was already being tried: its result doesn't count any more.
-	s.RunStopTried(h.Run, true)
+	s.StopTried(h.Run, StopDone)
 	if st := runState(t, s, h.Run); st != RunUp {
 		t.Fatalf("a called-off stop still took effect: %q", st)
 	}

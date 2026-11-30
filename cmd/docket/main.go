@@ -357,7 +357,15 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home, fs.Args())
 	case "stop":
 		name := fs.String("name", "", "tmux session name (only idea-… and help-… sessions)")
+		ifIdle := fs.String("if-idle", "", "only if this Claude Code session, which runs there, is idle (else print \"busy\")")
 		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *ifIdle != "" {
+			busy, err := sessions.StopIdle(*name, *ifIdle)
+			if busy {
+				fmt.Println(sessions.Busy)
+			}
 			return err
 		}
 		return sessions.Stop(*name)
@@ -596,11 +604,23 @@ func syncCmd(args []string, stdout io.Writer) error {
 }
 
 // runStart starts (or stops) a session the server asked for, and records
-// how a start went for the next sync.
+// how it went for the next sync.
 func runStart(st server.StartCmd, sp spool.Spool) {
 	home, _ := os.UserHomeDir()
 	if st.Op == "stop" {
-		sessions.Stop(st.Name)
+		busy, err := false, error(nil)
+		if len(st.Args) == 2 && st.Args[0] == "--if-idle" {
+			busy, err = sessions.StopIdle(st.Name, st.Args[1])
+		} else {
+			err = sessions.Stop(st.Name)
+		}
+		r := record.New("session.stopped", os.Getenv)
+		p := map[string]any{"start_id": st.ID, "ok": err == nil && !busy, "busy": busy}
+		if err != nil {
+			p["error"] = err.Error()
+		}
+		r.Payload, _ = json.Marshal(p)
+		sp.Append(r)
 		return
 	}
 	err := sessions.Start(sessions.StartOpts{Name: st.Name, Cwd: st.Cwd, Idea: st.Idea, Args: st.Args, Prompt: st.Prompt, Home: home})

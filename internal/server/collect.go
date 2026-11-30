@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -54,13 +55,35 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(errb.String())
+		lines := strings.Split(msg, "\n")
+		last := strings.TrimSpace(lines[len(lines)-1])
 		if msg == "" {
 			msg = err.Error()
 		}
-		return out.Bytes(), errors.New(clipErr(msg))
+		exit := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exit = ee.ExitCode()
+		}
+		return out.Bytes(), &remoteError{clipErr(msg), exit > 0 && exit != 255, exit == 255 && noConnRE.MatchString(last)}
 	}
 	return out.Bytes(), nil
 }
+
+// remoteError is a command that failed on another machine. Either it ran
+// there and said it failed (refused), or ssh never connected (noConn), or
+// neither is certain: a connection lost partway could be after the command
+// worked. (ssh's own failures exit with 255.)
+type remoteError struct {
+	msg             string
+	refused, noConn bool
+}
+
+func (e *remoteError) Error() string { return e.msg }
+
+// noConnRE matches ssh not connecting, as the last thing it says: what comes
+// before could be from a shell that did start there.
+var noConnRE = regexp.MustCompile(`^(ssh: (connect to host|Could not resolve hostname) |Host key verification failed\.$|\S+@\S+: Permission denied \(|kex_exchange_identification: |Connection timed out during banner exchange)`)
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -332,6 +355,10 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			continue
 		}
 		sess, _, _ := s.st.GetSession(d.SessionID)
+		if why := s.movedOn(sess); why != "" {
+			s.st.DeliveryDropped(d.ID, why)
+			continue
+		}
 		// A live-only message (feedback, a notice) is for a running session
 		// or nobody: it must not wait for, or cause, a resume.
 		if d.LiveOnly && (!sess.HasPlugin || sess.State == "ended") {

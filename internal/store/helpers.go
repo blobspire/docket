@@ -142,7 +142,7 @@ func (s *Store) HelperWaits(id, status, why string) {
 // ---- runs ---------------------------------------------------------------------
 
 // Run states: a run is up (started, being started, or resumable) until
-// docket decides to stop it, and stopped once that has worked.
+// docket decides to stop it, and stopped once its machine says it is.
 const (
 	RunUp      = "up"
 	RunStop    = "stop"
@@ -152,11 +152,19 @@ const (
 // Run is one session docket started for a helper.
 type Run struct {
 	Name, HelperID, Machine, SessionID, State string
+	OnlyIdle                                  bool  // stop it only if it's idle (its machine checks)
 	CreatedAt, TriedAt                        int64 // TriedAt: when docket last tried to stop it
 }
 
+// How a try at stopping a run went.
+const (
+	StopDone   = "done"   // it's stopped, or was already gone
+	StopBusy   = "busy"   // it was to be stopped only if idle, and it isn't
+	StopFailed = "failed" // docket can't tell: try again
+)
+
 func (s *Store) runs(where string, args ...any) []Run {
-	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, created_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
+	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, only_idle, created_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil
 	}
@@ -164,7 +172,7 @@ func (s *Store) runs(where string, args ...any) []Run {
 	var out []Run
 	for rows.Next() {
 		var r Run
-		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.CreatedAt, &r.TriedAt) == nil {
+		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.OnlyIdle, &r.CreatedAt, &r.TriedAt) == nil {
 			out = append(out, r)
 		}
 	}
@@ -194,19 +202,23 @@ func (s *Store) GetRun(name string) (Run, bool) {
 	return rs[0], true
 }
 
-// StopRun asks for a run to be stopped, when it's up.
-func (s *Store) StopRun(name string) {
-	s.changed(`UPDATE helper_runs SET state='stop', tried_at=0 WHERE name=? AND state='up'`, name)
+// StopRun asks for a run that's up to be stopped: only if it's idle when its
+// machine looks, or whatever it's doing.
+func (s *Store) StopRun(name string, onlyIdle bool) {
+	s.changed(`UPDATE helper_runs SET state='stop', only_idle=?, tried_at=0 WHERE name=? AND state='up'`, boolInt(onlyIdle), name)
 }
 
-// RunStopTried records how a try at stopping a run went. One that was
-// wanted again meanwhile stays up.
-func (s *Store) RunStopTried(name string, stopped bool) {
-	state := RunStop
-	if stopped {
-		state = RunStopped
+// StopTried records how a try at stopping a run went. One that was wanted
+// again meanwhile stays up, and so does one that turned out to be busy.
+func (s *Store) StopTried(name, how string) {
+	switch how {
+	case StopDone:
+		s.changed(`UPDATE helper_runs SET state='stopped', tried_at=? WHERE name=? AND state='stop'`, now(), name)
+	case StopBusy:
+		s.changed(`UPDATE helper_runs SET state='up', tried_at=? WHERE name=? AND state='stop' AND only_idle=1`, now(), name)
+	default:
+		s.changed(`UPDATE helper_runs SET tried_at=? WHERE name=? AND state='stop'`, now(), name)
 	}
-	s.changed(`UPDATE helper_runs SET state=?, tried_at=? WHERE name=? AND state='stop'`, state, now(), name)
 }
 
 // StartRun claims a waiting helper for a new run, and gives that run the
@@ -272,8 +284,9 @@ func (s *Store) UndoRun(name string, counted bool) error {
 }
 
 // RunSeen ties a session to the run it reports in as, the first time it
-// does. Only a helper's current run counts. One docket had given up on (it
-// took too long) takes its questions back.
+// does. Only a helper's current run counts, from the machine it was started
+// on, and not one docket is already stopping. One docket had given up on
+// (it took too long) takes its questions back.
 func (s *Store) RunSeen(helperID, sessionID, machine, name string) error {
 	if sessionID == "" || name == "" {
 		return nil
@@ -284,16 +297,20 @@ func (s *Store) RunSeen(helperID, sessionID, machine, name string) error {
 	}
 	err = s.inTx(func(tx *sql.Tx) error {
 		t := now()
-		res, err := tx.Exec(`UPDATE helpers SET status='running', session_id=?, error='', machine=CASE WHEN ?<>'' THEN ? ELSE machine END, updated_at=?
-			WHERE id=? AND run=? AND session_id='' AND status IN ('starting','failed')`, sessionID, machine, machine, t, helperID, name)
+		res, err := tx.Exec(`UPDATE helper_runs SET session_id=? WHERE name=? AND helper_id=? AND machine=? AND state='up' AND session_id=''`, sessionID, name, helperID, machine)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(`UPDATE helper_runs SET session_id=? WHERE name=?`, sessionID, name); err != nil {
+		res, err = tx.Exec(`UPDATE helpers SET status='running', session_id=?, error='', updated_at=?
+			WHERE id=? AND run=? AND session_id='' AND status IN ('starting','failed')`, sessionID, t, helperID, name)
+		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
 		}
 		_, err = tx.Exec(`UPDATE talk SET got_at=?, error=CASE WHEN status='failed' THEN '' ELSE error END, status=CASE WHEN status='failed' THEN 'sent' ELSE status END
 			WHERE run=? AND who='you' AND status IN ('sent','failed') AND delivery_id=''`, t, name)
@@ -342,18 +359,24 @@ func (s *Store) FollowUp(q Talk, h Helper, d Delivery) bool {
 }
 
 // leaveRun moves a helper on from its run, to wait for a new one. The run is
-// to be stopped. Questions it never got wait for the next run; ones it got
-// and hasn't answered fail, since doing them twice could do harm.
+// to be stopped, whatever it's doing. A question certainly never sent to it
+// waits for the next run. Any other it might have fails, since doing it
+// twice could do harm: only the human asks it again. Nothing the old session
+// says later makes one its own again, though its answer still counts.
 func leaveRun(tx *sql.Tx, h Helper) error {
 	for _, x := range []struct {
 		q    string
 		args []any
 	}{
-		{`UPDATE helper_runs SET state='stop', tried_at=0 WHERE name=? AND state='up'`, []any{h.Run}},
-		{`UPDATE deliveries SET status='dropped', error='another session has it instead' WHERE status IN ('pending','sent')
+		{`UPDATE helper_runs SET state='stop', only_idle=0, tried_at=0 WHERE name=? AND state IN ('up','stop')`, []any{h.Run}},
+		{`UPDATE deliveries SET status='dropped', error='another session has it instead' WHERE status='pending' AND tried_at=0 AND attempts=0
 			AND id IN (SELECT delivery_id FROM talk WHERE via=? AND who='you' AND status='sent' AND had='' AND delivery_id<>'')`, []any{h.ID}},
-		{`UPDATE talk SET status='waiting', run='', delivery_id='', sent_at=0 WHERE via=? AND who='you' AND status='sent' AND had=''`, []any{h.ID}},
-		{`UPDATE talk SET status='failed', error='docket lost touch with the agent that has it', seen_at=0 WHERE via=? AND who='you' AND status='sent'`, []any{h.ID}},
+		{`UPDATE talk SET status='waiting', run='', delivery_id='', sent_at=0 WHERE via=? AND who='you' AND status='sent' AND had=''
+			AND delivery_id IN (SELECT id FROM deliveries WHERE status='dropped' AND tried_at=0 AND attempts=0)`, []any{h.ID}},
+		{`UPDATE deliveries SET status='dropped', error='docket has moved on from that session' WHERE status IN ('pending','sent')
+			AND id IN (SELECT delivery_id FROM talk WHERE via=? AND who='you' AND status='sent' AND delivery_id<>'')`, []any{h.ID}},
+		{`UPDATE talk SET status='failed', error='docket lost touch with the agent that has it', delivery_id='', seen_at=0 WHERE via=? AND who='you' AND status='sent' AND had<>''`, []any{h.ID}},
+		{`UPDATE talk SET status='failed', error='docket can''t tell whether the last agent got it', delivery_id='', seen_at=0 WHERE via=? AND who='you' AND status='sent'`, []any{h.ID}},
 		{`UPDATE helpers SET status='queued', run='', session_id='', error='', updated_at=? WHERE id=?`, []any{now(), h.ID}},
 	} {
 		if _, err := tx.Exec(x.q, x.args...); err != nil {
@@ -405,5 +428,5 @@ func (s *Store) FailHelper(h Helper, why string) bool {
 // session hasn't reported in for that long (seconds): one stuck on its first
 // screen would otherwise stay open for good.
 func (s *Store) StopUnseenRuns(after int64) {
-	s.changed(`UPDATE helper_runs SET state='stop', tried_at=0 WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
+	s.changed(`UPDATE helper_runs SET state='stop', only_idle=0, tried_at=0 WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
 }

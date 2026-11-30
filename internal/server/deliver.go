@@ -534,10 +534,14 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 			s.st.DeliveryDropped(d.ID, "machine "+d.Machine+" isn't in the config")
 			return
 		}
-		s.st.DeliveryFailed(d.ID, "machine "+d.Machine+" isn't in the config")
+		s.st.DeliveryFailed(d.ID, "machine "+d.Machine+" isn't in the config", true)
 		return
 	}
 	sess, _, _ := s.st.GetSession(d.SessionID)
+	if why := s.movedOn(sess); why != "" {
+		s.st.DeliveryDropped(d.ID, why)
+		return
+	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}
@@ -567,19 +571,25 @@ func (s *Server) mailbox(ctx context.Context, m Machine, d store.Delivery) {
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}
+	if !s.st.DeliveryTrying(d.ID) {
+		return // withdrawn, or it got there
+	}
 	body, _ := json.Marshal(mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet})
 	if _, err := s.remote(ctx, m, strings.NewReader(string(body)), "mailbox", "put"); err != nil {
-		s.st.DeliveryFailed(d.ID, err.Error())
+		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
 		return
 	}
 	s.st.DeliverySent(d.ID, "mailbox")
 }
 
 func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
+	if !s.st.DeliveryTrying(d.ID) {
+		return
+	}
 	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), "session", "send", "--pane", sess.Tmux); err != nil {
 		// Unsafe right now (someone attached, text in the input line, a
 		// dialog open): leave it and try again on the next pass.
-		s.st.DeliveryFailed(d.ID, err.Error())
+		s.st.DeliveryFailed(d.ID, err.Error(), false)
 		return
 	}
 	s.st.DeliverySent(d.ID, "tmux")
@@ -610,13 +620,43 @@ func (s *Server) resumeName(sess store.Session) (name, idea string) {
 	return "docket-" + short(sess.ID), ""
 }
 
+// refused reports that a machine answered, and said it can't do it.
+func refused(m Machine, err error) bool {
+	var r *remoteError
+	return m.Mode == "local" || errors.As(err, &r) && r.refused
+}
+
+// movedOn says why a session docket started gets nothing more (it might
+// otherwise be resumed for it), or "": a helper that has another session
+// now, or work an email led to that the human called off.
+func (s *Server) movedOn(sess store.Session) string {
+	if store.IsHelper(sess.Idea) {
+		if h, ok, err := s.st.GetHelper(sess.Idea); err != nil || ok && h.SessionID == sess.ID {
+			return ""
+		}
+		for _, run := range s.st.RunsOfSession(sess.ID) {
+			if run.HelperID == sess.Idea {
+				return "docket has moved on from that session"
+			}
+		}
+		return ""
+	}
+	if sess.Idea == "" {
+		return ""
+	}
+	if i, ok, err := s.st.GetIdea(sess.Idea); err == nil && ok && isEmailIdea(i) && i.SessionID != sess.ID {
+		return "that work was called off"
+	}
+	return ""
+}
+
 func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
 	if sess.Kind != "" && sess.Kind != "interactive" && sess.Kind != "bg" {
-		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")")
+		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")", true)
 		return
 	}
 	if sess.Cwd == "" {
-		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown")
+		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown", true)
 		return
 	}
 	name, idea := s.resumeName(sess)
@@ -624,10 +664,15 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	if idea != "" { // one docket started keeps the model and permissions it started with
 		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
-	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), args...); err != nil {
-		s.st.DeliveryFailed(d.ID, err.Error())
+	if !s.st.DeliveryTrying(d.ID) {
 		return
 	}
+	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), args...); err != nil && !(store.IsHelper(idea) && d.Attempts > 0 && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
+		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
+		return
+	}
+	// (A helper's run that's already up, after a try whose result got lost:
+	// that one worked.)
 	s.st.DeliverySent(d.ID, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }
