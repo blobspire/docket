@@ -542,3 +542,49 @@ func TestWhatWentWrongIsKept(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// Questions from before conversations existed. One an agent has had for a
+// day is over, and so is one nobody has got in a week, and neither is news.
+// One that's still waiting for its machine goes on waiting.
+func TestOldQuestionsAreUpgraded(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	const item = "dk-upgrade1"
+	st.UpsertItem(store.Item{ID: item, Kind: "review", Status: "done", Title: "x", Source: "cli", SessionID: "s-upgrade1", Machine: "mac", Project: "site"})
+	day := int64(86400)
+	for _, c := range []struct {
+		id, status string
+		age        int64
+	}{
+		{"had-today", "confirmed", day / 2}, {"had-long-ago", "confirmed", 2 * day},
+		{"waiting-30-hours", "pending", 30 * 3600}, {"sent-3-days", "sent", 3 * day}, {"waiting-8-days", "pending", 8 * day},
+	} {
+		st.AddDelivery(store.Delivery{ID: "d-" + c.id, ItemID: item, Machine: "mac", SessionID: "s-upgrade1", Nonce: "n-" + c.id, Text: "t", Kind: "ask", Question: c.id})
+		st.DB.Exec(`UPDATE deliveries SET status=?, created_at=created_at-?, sent_at=?, confirmed_at=CASE WHEN ?='confirmed' THEN ? ELSE NULL END WHERE id=?`,
+			c.status, c.age, time.Now().Unix()-c.age, c.status, time.Now().Unix()-c.age, "d-"+c.id)
+	}
+	st.DB.Exec(`DELETE FROM kv WHERE k='upgrade:talk'`)
+	again, err := store.Open(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
+	st.SweepQuestions(day, 7*day) // and docket's first look at them
+	for text, want := range map[string]string{
+		"had-today": "sent confirmed new", "had-long-ago": "failed confirmed seen",
+		"waiting-30-hours": "sent pending new", "sent-3-days": "sent sent new", "waiting-8-days": "failed dropped seen",
+	} {
+		q := qByText(t, e, item, text)
+		d, _ := st.GetDelivery(q.DeliveryID)
+		seen := "new"
+		if q.SeenAt > 0 {
+			seen = "seen"
+		}
+		if got := q.Status + " " + d.Status + " " + seen; got != want {
+			t.Errorf("%s: %s, want %s", text, got, want)
+		}
+	}
+	if st := st.TalkStates()[item]; st.Failed {
+		t.Error("an old question that's over is shown as news")
+	}
+}

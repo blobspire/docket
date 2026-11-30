@@ -62,3 +62,59 @@ func TestStopIdleLeavesASessionInUse(t *testing.T) {
 		}
 	}
 }
+
+// A session counts as gone only when tmux says it, or every session, isn't
+// there. Any other error says nothing about it.
+func TestStopTellsGoneFromAnError(t *testing.T) {
+	for says, gone := range map[string]bool{
+		"can't find session: help-abcdefgh-1":                                           true,
+		"no server running on /tmp/tmux-1000/default":                                   true,
+		"error connecting to /private/tmp/tmux-501/default (No such file or directory)": true,
+		"error connecting to /tmp/tmux-1000/default (Connection refused)":               true,
+		"error connecting to /tmp/tmux-1000/default (Permission denied)":                false,
+		"protocol version mismatch (client 8, server 7)":                                false,
+		"server exited unexpectedly":                                                    false,
+		"":                                                                              false,
+	} {
+		bin := t.TempDir()
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		os.WriteFile(filepath.Join(bin, "tmux"), []byte(fmt.Sprintf("#!/bin/sh\necho %q >&2\nexit 1\n", says)), 0o755)
+		if err := Stop("help-abcdefgh-1"); (err == nil) != gone {
+			t.Errorf("tmux says %q: %v", says, err)
+		}
+	}
+}
+
+// What's running under its name now is what's looked at, even if it's
+// another Claude Code session by then (/clear makes one).
+func TestStopIdleLooksAtWhatRunsThereNow(t *testing.T) {
+	const name, id, now = "help-abcdefgh-1", "sid-12345678", "sid-87654321"
+	for what, c := range map[string]struct {
+		entry     string
+		changed   time.Duration
+		wantsBusy bool
+	}{
+		"busy, by its pane":      {`"tmux":"help-abcdefgh-1:@3.%7","status":"busy"`, time.Hour, true},
+		"busy, by its name":      {`"name":"help-abcdefgh-1","status":"busy"`, time.Hour, true},
+		"idle, but just active":  {`"tmux":"help-abcdefgh-1:@3.%7","status":"idle"`, time.Minute, true},
+		"idle":                   {`"tmux":"help-abcdefgh-1:@3.%7","status":"idle"`, time.Hour, false},
+		"busy, in another's run": {`"tmux":"help-abcdefgh-12:@3.%7","name":"help-abcdefgh-12","status":"busy"`, time.Minute, false},
+	} {
+		t.Run(strings.ReplaceAll(what, " ", "-"), func(t *testing.T) {
+			conf, bin := t.TempDir(), t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", conf)
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+			os.MkdirAll(filepath.Join(conf, "sessions"), 0o755)
+			os.WriteFile(filepath.Join(conf, "sessions", "1.json"), []byte(fmt.Sprintf(`{"pid":%d,"sessionId":%q,%s}`, os.Getpid(), now, c.entry)), 0o644)
+			log := filepath.Join(conf, "projects", "-w", now+".jsonl")
+			os.MkdirAll(filepath.Dir(log), 0o755)
+			os.WriteFile(log, []byte("{}"), 0o644)
+			at := time.Now().Add(-c.changed)
+			os.Chtimes(log, at, at)
+			if busy, err := StopIdle(name, id); err != nil || busy != c.wantsBusy {
+				t.Fatalf("busy %v, %v", busy, err)
+			}
+		})
+	}
+}
