@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"regexp"
 	"sort"
@@ -101,6 +103,13 @@ func (v itemView) AnswerWhat() string { _, b := v.Answered(); return b }
 // DeliveryText and Stuck split DeliveryNote for templates.
 func (v itemView) DeliveryText() string { a, _ := v.DeliveryNote(); return a }
 func (v itemView) Stuck() bool          { _, b := v.DeliveryNote(); return b }
+
+// Asks identifies what the item asks: it changes when that does, and not
+// when the item is answered, closed or opened again.
+func (v itemView) Asks() string {
+	sum := sha256.Sum256([]byte(v.Title + "\x00" + v.Body + "\x00" + strings.Join(v.Options, "\x00")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // NoStash reports an item docket closes itself once its condition clears
 // (a watchdog alert, a failing login): stashing it means nothing.

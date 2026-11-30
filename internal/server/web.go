@@ -510,7 +510,11 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !ok {
 		it, ok, err = s.st.ResolveItem(r.PathValue("id"))
 	}
-	if err != nil || !ok {
+	if err != nil { // not "no such item": an open page would stop asking
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}

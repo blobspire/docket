@@ -94,11 +94,16 @@
   // haven't sent are kept for this tab, by item and box. So they
   // outlast the sheet being updated, closed or reloaded, and never turn up
   // in another kind of box. open: it was on screen, not put away.
+  // An answer's words are for the question as it was when you typed them
+  // (q). If the agent has changed it since, they aren't put back, where they
+  // could go along with your answer to something else: the empty box only
+  // says what they were.
   const wordsKey = (id, box) => `docket.words.${id}.${box}`;
-  const keepWords = (id, box, text, open = false) => ss.set(wordsKey(id, box), text.trim() ? JSON.stringify({ text, open }) : "");
+  const keepWords = (id, box, text, open = false, q = "") => ss.set(wordsKey(id, box), text.trim() ? JSON.stringify({ text, open, q }) : "");
+  const askedIn = (f) => (/^dk-(answer|followup)$/.test(f.dataset.part) && f.closest(".sheet").dataset.q) || "";
   const keepForm = (f) => {
     const sh = f && f.closest(".sheet"), x = f && $("textarea", f);
-    if (sh && x && f.dataset.part) keepWords(sh.dataset.id, f.dataset.part, x.value, !f.hidden);
+    if (sh && x && f.dataset.part) keepWords(sh.dataset.id, f.dataset.part, x.value, !f.hidden, askedIn(f));
   };
   const filled = new WeakSet();
   const fillForms = (sh) => $$(".dock form[data-part]", sh).forEach((f) => {
@@ -107,6 +112,11 @@
     filled.add(f);
     let kept = null;
     try { kept = JSON.parse(ss.get(wordsKey(sh.dataset.id, f.dataset.part)) || "null"); } catch (_) {}
+    if (kept && kept.q !== askedIn(f)) {
+      x.placeholder = `Before this changed, you typed: ${kept.text.length > 80 ? kept.text.slice(0, 79) + "…" : kept.text}`;
+      x.title = kept.text;
+      return;
+    }
     if (!kept || x.value || (!kept.open && !f.hidden)) return; // put away, they stay out of sight
     x.value = kept.text;
     if (kept.open) f.hidden = false;
@@ -353,7 +363,8 @@
   const held = [...answers, "done", "noise", "stash"];
   const heldUndoMs = 5000;
 
-  async function act(id, action, extra = {}) {
+  // box: whose words go with it, to forget once they're sent.
+  async function act(id, action, extra = {}, box = "") {
     if (!id || pending.has(id)) return false;
     pending.add(id);
     const inSheet = openId === id;
@@ -393,7 +404,7 @@
     // What u (and the toast's Undo) undoes next; an undo leaves nothing more.
     // Undo exactly what this logged; an action that logged nothing (a move to
     // where it already was) has nothing to undo.
-    if (answers.includes(action)) { keepWords(id, "dk-answer", ""); keepWords(id, "dk-followup", ""); }
+    if (box) keepWords(id, box, "");
     const undo = action === "undo" || action === "reopen" || !decision ? null : id;
     ss.set("docket.last", undo ? `${undo} ${decision}` : "");
     // After a done or an answer, the toast offers to keep it on the Stash.
@@ -600,15 +611,16 @@
       const id = el.closest("[data-id]")?.dataset.id;
       if (el.hasAttribute("data-noise")) return noteItem(id);
       const extra = {};
+      let box = "";
       if (el.dataset.option !== undefined) { extra.option = el.dataset.option; extra.label = $("span", el).textContent; }
       if (el.dataset.act === "snooze") extra.until = e.shiftKey ? "hour" : "tomorrow";
       // Words typed in the open reply box go along with an option, an
       // approval or a hand-off, never silently dropped.
       if (host && answers.includes(el.dataset.act)) {
         const f = $('[data-part="dk-answer"]', host), words = f && !f.hidden ? $("textarea", f).value.trim() : "";
-        if (words) extra.text = words;
+        if (words) { extra.text = words; box = "dk-answer"; }
       }
-      return act(id, el.dataset.act, extra);
+      return act(id, el.dataset.act, extra, box);
     }
     // A progress line or a timeline entry opens its item over the page.
     if ((el = t.closest("[data-open]")) && !(e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0)) {
@@ -642,7 +654,7 @@
       e.preventDefault();
       const text = $("textarea", f).value.trim();
       if (!text) { $("[data-reply-err]")?.removeAttribute("hidden"); return $("textarea", f).focus(); }
-      act(f.closest("[data-id]").dataset.id, "answer", { text });
+      act(f.closest("[data-id]").dataset.id, "answer", { text }, f.dataset.part);
     }
   });
   document.addEventListener("input", (e) => {
@@ -1126,17 +1138,24 @@
   // around those you are. It returns the ones in use, if that isn't enough.
   const arrange = (box, order) => {
     const follows = (p) => { let x = p ? p.nextElementSibling : box.firstElementChild; while (x && !x.dataset.part) x = x.nextElementSibling; return x; };
-    const fixed = new Set(order.filter((p) => p.parentNode === box && inUse(p)));
+    const fixed = order.filter((p) => p.parentNode === box && inUse(p));
+    // Between two of them, nothing comes or goes (they can be one selection):
+    // if it would have to, all of this waits.
+    const span = (list) => { const at = fixed.map((p) => list.indexOf(p)); return list.slice(Math.min(...at), Math.max(...at) + 1); };
+    if (fixed.length > 1) {
+      const is = span(pieces(box)), would = span(order);
+      if (is.length !== would.length || is.some((p, i) => p !== would[i])) return fixed;
+    }
     let prev = null;
     for (const p of order) {
-      if (!fixed.has(p) && follows(prev) !== p) {
+      if (!fixed.includes(p) && follows(prev) !== p) {
         if (prev) prev.after(p);
         else if (follows(null)) follows(null).before(p);
         else box.append(p);
       }
       prev = p;
     }
-    return pieces(box).every((p, i) => p === order[i]) ? [] : [...fixed];
+    return pieces(box).every((p, i) => p === order[i]) ? [] : fixed;
   };
   // Makes box's pieces the same as next's, except those in use (returned)
   // and those skip leaves for later. A piece that says which one it goes
@@ -1175,14 +1194,14 @@
   };
   // For each sheet with something waiting: whether it can go ahead now.
   const ready = new WeakMap();
-  const notBefore = new WeakMap(); // after a failed update: when to look again
+  const notBefore = new WeakMap(), failures = new WeakMap(); // after failed updates: when to look again, and how many
   // For each sheet, what the polls compare with: how things stood when it
   // was last fetched, which a piece that's waiting doesn't show yet.
   const stamps = new WeakMap();
   const stampsIn = (sh) => ({ item: sh.dataset.stamp || "", v: $("[data-v]", sh)?.dataset.v, check: $("[data-live]", sh)?.dataset.live });
   // One update at a time. A call while one runs gets the next one, which
   // it shares with any others.
-  let running = null, queued = null, failures = 0;
+  let running = null, queued = null;
   const updateSheet = () => {
     if (running) return queued || (queued = running.then(() => { queued = null; return updateSheet(); }));
     running = updateOnce().catch(() => {}).then(() => { running = null; });
@@ -1198,12 +1217,14 @@
       next = res.ok && $(".sheet", new DOMParser().parseFromString(await res.text(), "text/html"));
     } catch (_) {}
     if (shown() !== sh) return; // another item, or none, meanwhile
-    if (!next) { // again soon, then less often; not at all if it's gone
-      notBefore.set(sh, gone ? Infinity : performance.now() + Math.min(60000, 5000 * 2 ** failures++));
+    if (!next) { // again soon, then less often, and not often if it says there's no such item
+      const n = failures.get(sh) || 0;
+      failures.set(sh, n + 1);
+      notBefore.set(sh, performance.now() + (gone ? 60000 : Math.min(60000, 5000 * 2 ** n)));
       ready.set(sh, () => true);
       return;
     }
-    failures = 0;
+    failures.delete(sh);
     notBefore.delete(sh);
     stamps.set(sh, stampsIn(next));
     const box = scroller(sh), inner = $(".sh-in", sh), focus = sh.contains(document.activeElement) ? document.activeElement : null;
@@ -1222,7 +1243,7 @@
       rank: (p) => ["form", ".err", ".dk-a", ".dk-c"].findIndex((x) => p.matches(x)),
       skip: (p) => wait && p.matches(".dk-a, .dk-c") && (late = true),
     });
-    for (const k of ["aria-label", "data-session", "data-nostash", "data-targets"]) { // (targets: who can take a question)
+    for (const k of ["aria-label", "data-session", "data-nostash", "data-q", "data-targets"]) { // (targets: who can take a question)
       if (next.hasAttribute(k)) sh.setAttribute(k, next.getAttribute(k));
       else sh.removeAttribute(k);
     }

@@ -217,7 +217,7 @@
      the page swaps the pieces that changed (updateSheet in app.js). One
      that says which piece it goes with (data-with) waits when that does. */}}
 {{define "sheet"}}{{$it := .One}}
-<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{with $it.Talk}}{{if .CanAsk}} data-targets="{{.Targets}}"{{end}} data-stamp="{{.Stamp}}"{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}} data-q="{{$it.Asks}}"{{with $it.Talk}}{{if .CanAsk}} data-targets="{{.Targets}}"{{end}} data-stamp="{{.Stamp}}"{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
   <header class="sh-h">
     <a class="back" href="{{if $it.Stashed}}/stash{{else}}/{{end}}" data-back>{{template "i" "chev-l"}}<span>{{if $it.Stashed}}Stash{{else}}All{{end}}</span></a>
     <span class="pos" data-pos></span>

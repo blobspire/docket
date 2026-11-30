@@ -283,6 +283,12 @@ func (b *browser) enter() {
 	}
 }
 
+func (b *browser) key(name string) {
+	for _, kind := range []string{"rawKeyDown", "keyUp"} {
+		b.call("Input.dispatchKeyEvent", map[string]any{"type": kind, "key": name, "code": name})
+	}
+}
+
 // change updates an item as an agent or another device would, and makes the
 // open page look.
 func (b *browser) change(id, set string, args ...any) {
@@ -517,7 +523,7 @@ func TestPageKeepsWordsYouPutAway(t *testing.T) {
 		if got := b.js(replyBox + `.value`); got != "" {
 			t.Errorf("put away, %q is on screen", got)
 		}
-		b.change(id, `options='["Keep them"]'`)
+		b.change(id, `options='["Keep them","Delete them"]'`) // as it was when you typed them
 		b.until("it's put away again", replyBox+`.form.hidden`)
 		b.click(".sheet [data-reply-open]")
 		if got := b.js(replyBox + `.value`); got != "not for you" {
@@ -539,6 +545,131 @@ func TestPageDoesntTurnAnAnswerIntoAFollowUp(t *testing.T) {
 		if got := b.js(`[...document.querySelectorAll(".sheet textarea")].map((x) => x.value).join("")`); got != "" {
 			t.Errorf("%q is in it", got)
 		}
+	})
+}
+
+// Words for one question never go with the answer to another: when the
+// agent has changed what it asks, they aren't put back, only mentioned.
+func TestPageWordsBelongToTheirQuestion(t *testing.T) {
+	for what, change := range map[string]string{
+		"title":   `title='Which results folder should I clear?'`,
+		"text":    `body='Pick one. I would also clear the results.'`,
+		"options": `options='["Scratch only","Keep them"]'`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+				open()
+				b.click(".sheet [data-reply-open]")
+				b.typeText("Yes, go ahead and delete them all")
+				b.js(`location.href = "about:blank"`)
+				b.change(id, change)
+				open()
+				if got := b.js(replyBox + `.value + "|" + ` + replyBox + `.form.hidden`); got != "|true" {
+					t.Errorf("beside another question: %s", got)
+				}
+				b.click(".sheet [data-reply-open]")
+				if got := b.js(replyBox + `.placeholder`); !strings.Contains(got, "Yes, go ahead") {
+					t.Errorf("the box doesn't say what they were: %q", got)
+				}
+				b.click(`.sheet [data-option="0"]`)
+				b.until("the choice is sent", `document.body.innerText.includes("Sent “")`)
+				if it, _, _ := b.e.s.st.GetItem(id); strings.Contains(it.Answer, "go ahead") {
+					t.Fatalf("sent %q", it.Answer)
+				}
+			})
+		})
+	}
+}
+
+// Only the words that went are forgotten. A follow-up's are once it's sent.
+func TestPageForgetsOnlyWhatWasSent(t *testing.T) {
+	const followUp = `document.querySelector('.sheet [data-part="dk-followup"] textarea')`
+	kept := func(b *browser, id, box string) string {
+		return b.js(`sessionStorage.getItem("docket.words.` + id + `.` + box + `") || ""`)
+	}
+	inViews(t, "delivered", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.click(`.sheet [data-part="dk-followup"] textarea`)
+		b.typeText("also check run 8")
+		b.change(id, `status='open'`)
+		b.until("its options are back", `document.querySelector(".sheet [data-option]")`)
+		b.click(`.sheet [data-option="0"]`)
+		b.until("the choice is sent", `document.body.innerText.includes("Sent “Keep them”")`)
+		if got := kept(b, id, "dk-followup"); !strings.Contains(got, "also check run 8") {
+			t.Fatalf("the follow-up, which wasn't sent: %q", got)
+		}
+		b.change(id, `status='delivered'`)
+		open()
+		b.until("the follow-up is back", followUp+`?.value === "also check run 8"`)
+		b.js(followUp + `.focus()`)
+		b.enter()
+		b.until("it's sent", `!`+followUp+` || !`+followUp+`.value || location.pathname === "/"`)
+		b.until("it's forgotten", `!(sessionStorage.getItem("docket.words.`+id+`.dk-followup"))`)
+	})
+}
+
+// Nothing comes between two pieces you're using, or leaves.
+func TestPageKeepsTwoPiecesTogether(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.AddEvidence(store.Evidence{SHA256: strings.Repeat("c", 64), ItemID: id, Name: "c.bin", Mime: "application/octet-stream"})
+		st.AddEvidence(store.Evidence{SHA256: strings.Repeat("d", 64), ItemID: id, Name: "d.png", Mime: "image/png"})
+		st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE name='c.bin'`)
+		open()
+		const c, d = `document.querySelector('.sheet [data-part^="file-c"]')`, `document.querySelector('.sheet [data-part^="file-d"]')`
+		b.js(`(() => { const text = (p) => document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode();
+			const r = document.createRange(); r.setStart(text(` + c + `), 0); r.setEnd(text(` + d + `), 5); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
+		before := b.js(`getSelection().toString()`)
+		st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE name='d.png'`) // it goes first now
+		b.change(id, `title='New title'`)
+		for range 3 {
+			b.settle()
+		}
+		if got := b.js(`getSelection().toString()`); got != before {
+			t.Errorf("your selection went from %q to %q", before, got)
+		}
+		b.js(`getSelection().removeAllRanges()`)
+		b.until("it goes first once you let go", `(`+d+`.compareDocumentPosition(`+c+`) & 4)`)
+	})
+}
+
+// Failed updates come less and less often, for that sheet only, and one that
+// works starts over. "No such item" may be wrong, so it's asked again too.
+func TestPageBacksOff(t *testing.T) {
+	t.Run("overlay", func(t *testing.T) {
+		e := newEnv(t, "person = \"Cole\"\n")
+		b := newBrowser(t, e)
+		st := e.s.st
+		st.PatchSession("s-brow0001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+		for _, id := range []string{"dk-brow0001", "dk-brow0002"} {
+			st.UpsertItem(store.Item{ID: id, Kind: "ask", Title: "Old runs?", Body: "Pick one.", Source: "cli", SessionID: "s-brow0001", Machine: "box", Project: "demo", Options: []string{"a", "b"}})
+			pendingQuestion(t, e, id, "s-brow0001")
+		}
+		b.show("overlay", "dk-brow0001")
+		b.fail.Store(true)
+		before := b.gets.Load()
+		b.change("dk-brow0001", `title='New title'`)
+		time.Sleep(5 * time.Second) // 50 s to the page: it tries at about 0, 5, 15 and 35 s
+		if n := b.gets.Load() - before; n < 3 || n > 6 {
+			t.Errorf("%d tries in 50 s", n)
+		}
+		// Another item starts afresh.
+		b.fail.Store(false)
+		b.show("overlay", "dk-brow0002")
+		b.fail.Store(true)
+		before = b.gets.Load()
+		b.change("dk-brow0002", `title='New title'`)
+		time.Sleep(1500 * time.Millisecond)
+		if n := b.gets.Load() - before; n < 2 {
+			t.Errorf("%d tries in 15 s at another item", n)
+		}
+		b.fail.Store(false)
+		b.until("it catches up", `document.querySelector(".sheet .sh-t").textContent === "New title"`)
+		b.gone.Store(true)
+		b.change("dk-brow0002", `title='Newer title'`)
+		b.settle()
+		b.gone.Store(false)
+		b.until("after a moment of \"no such item\" it catches up", `document.querySelector(".sheet .sh-t").textContent === "Newer title"`)
 	})
 }
 
@@ -591,10 +722,10 @@ func TestPagePutsThingsInOrderLater(t *testing.T) {
 func TestPageKeepsFocusOnAMovedButton(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
-		b.js(`(() => { const bar = document.querySelector(".sheet .dock"); bar.prepend(bar.querySelector(".dk-c")); document.querySelector('.sheet [data-act="done"]').focus(); })()`)
+		b.js(`(() => { const bar = document.querySelector(".sheet .dock"); bar.append(bar.querySelector(".dk-a")); document.querySelector('.sheet [data-option="1"]').focus(); })()`)
 		b.change(id, `title='New title'`)
 		b.until("it's put in order", dockOrder+` === "dk-answer,dk-options,dk-actions"`)
-		if got := b.js(`document.activeElement.dataset.act || document.activeElement.className`); got != "done" {
+		if got := b.js(`document.activeElement.dataset.option || document.activeElement.className`); got != "1" {
 			t.Errorf("focus is on %q", got)
 		}
 	})
