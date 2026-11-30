@@ -577,6 +577,9 @@ func (s *Server) replyAct(w http.ResponseWriter, r *http.Request, t store.EmailT
 		if text == "" {
 			return nil, errors.New("say what to change")
 		}
+		if d, ok := s.st.LatestDraft(t.ID); ok && r.FormValue("version") != "" && d.Version != version {
+			return nil, fmt.Errorf("the draft changed since you opened it (now version %d); look it over, then ask for changes to it", d.Version)
+		}
 		if err := s.st.QueueDraft(t.ID, "revise", clipRunes(text, 4000)); err != nil {
 			return nil, err
 		}

@@ -236,9 +236,12 @@ func (s *Store) talkDigest() string {
 	return s.Get("talk:version") + "-" + fmt.Sprintf("%x", sum.Sum(nil)[:4])
 }
 
-// TalkStamp changes when an item's conversation does, or when anything
+// ItemStamp changes when an item or its conversation does, or when anything
 // its sheet says about an unanswered question does.
-func (s *Store) TalkStamp(itemID string) string {
+func (s *Store) ItemStamp(itemID string) string {
+	var it [5]string
+	s.DB.QueryRow(`SELECT status, updated_at, COALESCE(snoozed_until,0), stashed_at, (SELECT COUNT(*) FROM evidence e WHERE e.item_id=i.id)
+		FROM items i WHERE id=?`, itemID).Scan(&it[0], &it[1], &it[2], &it[3], &it[4])
 	rows, err := s.DB.Query(`SELECT t.id, t.status, t.error, COALESCE(se.bridge_id,''), t.status IN ('waiting','sent'), t.had, COALESCE(d.status,''), COALESCE(d.method,''), COALESCE(d.error,''),
 			COALESCE(h.status,''), COALESCE(h.error,''), COALESCE(h.machine,''), COALESCE(se.state,''), COALESCE(se.waiting_for,'')
 		FROM talk t LEFT JOIN deliveries d ON d.id=t.delivery_id LEFT JOIN helpers h ON h.id=t.via LEFT JOIN sessions se ON se.id=h.session_id
@@ -247,7 +250,8 @@ func (s *Store) TalkStamp(itemID string) string {
 		return ""
 	}
 	defer rows.Close()
-	sum, n := sha256.New(), 0
+	sum := sha256.New()
+	fmt.Fprintf(sum, "%q\n", it)
 	for rows.Next() {
 		var f [13]string
 		var open bool
@@ -256,10 +260,6 @@ func (s *Store) TalkStamp(itemID string) string {
 			clear(f[4:]) // where its agent is now says nothing about a question that's settled
 		}
 		fmt.Fprintf(sum, "%q\n", f)
-		n++
-	}
-	if n == 0 {
-		return ""
 	}
 	return fmt.Sprintf("%x", sum.Sum(nil)[:6])
 }

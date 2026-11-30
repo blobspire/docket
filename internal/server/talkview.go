@@ -19,7 +19,7 @@ type talkView struct {
 	Session store.Session
 	Targets string // who can take a question (askTargets), as JSON
 	CanAsk  bool
-	Stamp   string // store.TalkStamp when it was drawn: the open sheet reloads when that changes
+	Stamp   string // store.ItemStamp when it was drawn: the open sheet updates when that changes
 }
 
 type talkMsg struct {
@@ -33,7 +33,7 @@ type talkMsg struct {
 
 // talkFor builds an item's conversation.
 func (s *Server) talkFor(it store.Item, ds []store.Delivery) *talkView {
-	v := &talkView{Stamp: s.st.TalkStamp(it.ID)} // read first, so it never overstates what's shown
+	v := &talkView{Stamp: s.st.ItemStamp(it.ID)} // read first, so it never overstates what's shown
 	targets := s.askTargets(it)
 	if v.CanAsk = len(targets) > 0; v.CanAsk {
 		b, _ := json.Marshal(targets)

@@ -297,7 +297,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		out := map[string]string{"v": s.st.Version(), "check": s.checkStamp()}
 		if id := r.URL.Query().Get("item"); id != "" {
-			out["talk"] = s.st.TalkStamp(id)
+			out["item"] = s.st.ItemStamp(id)
 		}
 		json.NewEncoder(w).Encode(out)
 	})
