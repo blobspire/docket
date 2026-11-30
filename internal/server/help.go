@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -382,11 +383,30 @@ func (s *Server) followTick(context.Context) { s.sendToHelpers() }
 // stops their sessions, one at a time, so a start and a stop never cross.
 func (s *Server) helpTick(ctx context.Context) {
 	s.st.SweepQuestions(int64(askDay.Seconds()), int64(askWeek.Seconds()))
-	s.st.StopUnseenRuns(int64(askDay.Seconds()))
+	s.stopUnseenRuns()
 	s.sendToHelpers()
 	s.watchHelpers()
 	s.stopRuns(ctx)
 	s.placeHelpers(ctx)
+}
+
+// stopUnseenRuns stops runs docket gave up on a day ago, if their session
+// still hasn't reported in: one stuck on its first screen would otherwise
+// stay open for good. Their machine has to have been in reach for half an
+// hour since, so anything they did meanwhile would have been heard.
+func (s *Server) stopUnseenRuns() {
+	for _, r := range s.st.UnseenRuns(int64(askDay.Seconds())) {
+		m, _ := s.cfg.Machine(r.Machine)
+		key := "help:unseen:" + r.Name
+		switch since, _ := strconv.ParseInt(s.st.Get(key), 10, 64); {
+		case !s.upNow(m):
+			s.st.Set(key, "0")
+		case since == 0:
+			s.st.Set(key, strconv.FormatInt(time.Now().Unix(), 10))
+		case time.Since(time.Unix(since, 0)) > 30*time.Minute:
+			s.st.StopRun(r.Name, false)
+		}
+	}
 }
 
 // openQuestions are a helper's questions with no answer yet.

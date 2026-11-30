@@ -424,9 +424,8 @@ func (s *Store) FailHelper(h Helper, why string) bool {
 	return true
 }
 
-// StopUnseenRuns stops what's left of runs docket gave up on, when their
-// session hasn't reported in for that long (seconds): one stuck on its first
-// screen would otherwise stay open for good.
-func (s *Store) StopUnseenRuns(after int64) {
-	s.changed(`UPDATE helper_runs SET state='stop', only_idle=0, tried_at=0 WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
+// UnseenRuns are what's left of runs docket gave up on at least this long
+// ago (seconds), whose session never reported in.
+func (s *Store) UnseenRuns(after int64) []Run {
+	return s.runs(`WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
 }

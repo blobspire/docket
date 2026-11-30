@@ -706,3 +706,170 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 		})
 	}
 }
+
+// ---- asking ---------------------------------------------------------------------
+
+// answer adds an agent's answer to an item's conversation.
+func (b *browser) answer(id, talkID, text string) {
+	b.t.Helper()
+	if err := b.e.s.st.Answer(store.Talk{ID: talkID, ItemID: id, Via: store.ViaOwn, Text: text, SessionID: "s-brow0001", Machine: "box"}, nil); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *browser) unseen(id string) int { return b.e.s.st.TalkStates()[id].Unseen }
+
+// Try again updates the conversation and nothing else: what you're typing
+// stays.
+func TestPageTryAgainKeepsWhatYouType(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.AddTalk(store.Talk{ID: "ask-failed00001", ItemID: id, Who: "you", Via: "help-aaaaaaaa", Text: "Why?", Status: store.AskFailed, Error: "it stopped", SentAt: 1})
+		st.DB.Exec(`INSERT INTO helpers(id, item_id, status, created_at, updated_at) VALUES ('help-aaaaaaaa', ?, 'failed', 1, 1)`, id)
+		open()
+		b.js(`window.same = true`)
+		b.click(".sheet [data-reply-open]")
+		b.typeText("half a thought")
+		b.click(".sheet [data-ask-retry]")
+		b.until("it's tried again", `!document.querySelector(".sheet [data-ask-retry]")`)
+		if got := b.js(replyBox + `.value + " " + window.same + " " + (` + replyBox + `.form.hidden)`); got != "half a thought true false" {
+			t.Errorf("your reply, the same page, hidden: %s", got)
+		}
+		if q, _ := st.GetTalk("ask-failed00001"); q.Status == store.AskFailed && q.Error == "it stopped" {
+			t.Errorf("it wasn't tried again: %+v", q)
+		}
+	})
+}
+
+const (
+	popText  = `document.querySelector("#ds-text")`
+	popTitle = `(document.querySelector("#ds-title").textContent + (document.querySelector("#ds-text").closest("[hidden]") ? " (closed)" : ""))`
+)
+
+// A slow send leaves alone whatever you've opened since. A resend asks once,
+// whatever you asked elsewhere meanwhile.
+func TestPageSlowSendLeavesTheNextPopUpAlone(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.js(`(() => { const real = window.fetch; window.slow = 1200; window.drop = false;
+			window.fetch = async (u, o) => {
+				const ask = o && o.method === "POST" && String(u).endsWith("/act");
+				const res = await real(u, o);
+				if (ask && window.drop) { window.drop = false; throw new TypeError("dropped"); }
+				if (ask) await new Promise((r) => setTimeout(r, window.slow));
+				return res;
+			}; })()`)
+		b.js(`document.activeElement.blur(); document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.until("the pop-up opens", popTitle+` === "Ask an agent"`)
+		b.js(popText + `.focus()`)
+		b.typeText("What's the status?")
+		b.js(`document.querySelector("#ds-send").click()`)
+		time.Sleep(150 * time.Millisecond)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.js(`document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.js(`(() => { const t = ` + popText + `; t.focus(); t.value = ""; })()`)
+		b.typeText("Something else entirely")
+		b.until("the first is sent", `document.body.innerText.includes("Asked. The answer")`)
+		b.settle()
+		if got := b.js(popTitle + ` + ": " + ` + popText + `.value + " " + document.querySelector("#ds-send").disabled`); got != "Ask an agent: Something else entirely false" {
+			t.Errorf("the next pop-up: %s", got)
+		}
+
+		// This one's reply is lost. Ask about another item, then send it again.
+		b.js(`window.slow = 0; window.drop = true; document.querySelector("#ds-send").click()`)
+		b.until("it says docket isn't reachable", `document.querySelector("#ds-err").textContent.includes("reachable")`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.e.s.st.UpsertItem(store.Item{ID: "dk-brow0002", Kind: "issue", Source: "cli", Title: "Other", Project: "demo", SessionID: "s-brow0001", Machine: "box"})
+		b.js(`window.docketDictate.ask({ id: "dk-brow0002", title: "Other", targets: [{ via: "new", label: "A new agent", detail: "" }] })`)
+		b.js(popText + `.focus()`)
+		b.typeText("About the other")
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("the other is sent", popTitle+`.includes("closed")`)
+		b.js(`document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.until("its words are there", popText+`.value === "Something else entirely"`)
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("it's sent", popTitle+`.includes("closed")`)
+		talk, _ := b.e.s.st.TalkOn(id)
+		n := 0
+		for _, m := range talk {
+			if m.Text == "Something else entirely" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("asked %d times", n)
+		}
+	})
+}
+
+// Closing the pop-up gives the keyboard back to the item.
+func TestPageScrollsAfterThePopUpCloses(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		if strings.HasSuffix(t.Name(), "/page") {
+			t.Skip("its own page scrolls from anywhere")
+		}
+		open()
+		b.click(".sheet .sh-h [data-ask-agent]")
+		b.until("the pop-up opens", popTitle+` === "Ask an agent"`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		if got := b.js(`document.activeElement.className`); got != "sh-b" {
+			t.Errorf("the keyboard is with %q", got)
+		}
+	})
+}
+
+// A new answer doesn't move what you're reading below it, and counts as seen
+// only once its start has been on screen, even after you ask something else.
+// If docket doesn't hear that, it's told again.
+func TestPageAnswersAreSeenFromTheirStart(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.DB.Exec(`UPDATE talk SET status='answered'`)
+		for _, k := range []string{"b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s"} {
+			sha := strings.Repeat(k, 64)
+			st.AddEvidence(store.Evidence{SHA256: sha, ItemID: id, Name: k + ".bin", Mime: "application/octet-stream"})
+			st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE sha256=?`, sha)
+		}
+		open()
+		b.js(`(() => { const s = document.createElement("style"); s.textContent = "* { overflow-anchor: none !important }"; document.head.append(s); })()`)
+		const box = `(document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"))`
+		const line = `document.querySelector(".sheet .sh-h").getBoundingClientRect().bottom`
+		// Only the last 40 px of the conversation shows.
+		b.js(box + `.scrollTop += document.querySelector('.sheet [data-part="talk"]').getBoundingClientRect().bottom - ` + line + ` - 40`)
+		b.settle()
+		const file = `Math.round(document.querySelector('.sheet [data-part^="file-c"]').getBoundingClientRect().top)`
+		before := b.js(file)
+		long := strings.Repeat("A long answer, one paragraph of many.\n\n", 60)
+		b.answer(id, "ans-00000000001", long)
+		b.until("the answer is there", `document.querySelector(".sheet .tk-ag.new")`)
+		b.settle()
+		if after := b.js(file); after != before {
+			t.Errorf("what you're reading moved from %s to %s", before, after)
+		}
+		// Its end is on screen, and then its middle: not read from the start.
+		b.js(box + `.scrollTop -= 300`)
+		time.Sleep(1500 * time.Millisecond)
+		if b.unseen(id) != 1 {
+			t.Fatal("seen, though its start was never on screen")
+		}
+		// You ask something else: the answer still has to be seen itself.
+		st.AddTalk(store.Talk{ID: "ask-later000001", ItemID: id, Who: "you", Via: store.ViaOwn, Text: "And?", Status: store.AskAnswered})
+		b.until("your question is there", `document.querySelector('.sheet [data-part="talk"]').innerText.includes("And?")`)
+		b.js(`[...document.querySelectorAll(".sheet .tk")].pop().scrollIntoView({ block: "center" })`)
+		time.Sleep(1500 * time.Millisecond)
+		if b.unseen(id) != 1 {
+			t.Fatal("seen, though only your own question was on screen")
+		}
+		// docket doesn't hear the first time.
+		b.js(`(() => { const real = window.fetch; let drop = true; window.told = 0;
+			window.fetch = async (u, o) => { if (String(u).endsWith("/seen")) { window.told++; if (drop) { drop = false; throw new TypeError("offline"); } } return real(u, o); };
+			document.querySelector(".sheet .tk-ag.new .tk-h").scrollIntoView({ block: "center" }); })()`)
+		b.until("docket is told", `window.told >= 1`)
+		for end := time.Now().Add(12 * time.Second); b.unseen(id) > 0 && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if b.unseen(id) != 0 {
+			t.Errorf("still unseen, told %s times", b.js(`window.told`))
+		}
+	})
+}
