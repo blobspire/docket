@@ -80,15 +80,10 @@ func TestPageTypingOnIsntShortcuts(t *testing.T) {
 				if got := b.js(popText + `.readOnly`); got != "true" {
 					t.Errorf("what's typed while it's sent looks like part of it")
 				}
-				for range 120 { // until a key or so after it closes
-					if ms < 1000 {
-						b.keys("d", 20*time.Millisecond)
-					}
-					if b.js(popTitle+`.includes("closed")`) == "true" {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
+				for ms < 1000 && b.js(popTitle+`.includes("closed")`) != "true" { // until a key or so after it closes
+					b.keys("d", 20*time.Millisecond)
 				}
+				b.until("it closes", popTitle+`.includes("closed")`)
 				b.keys("xts 1 wh2, and then some more dxt12", 60*time.Millisecond) // for longer than a pause
 				b.settle()
 				if it, _, _ := b.e.s.st.GetItem(id); it.Status != "open" || b.decisions(id) != "" {
@@ -352,7 +347,7 @@ func TestPageDictatesToTheAgentYouPicked(t *testing.T) {
 		b.until("its words are back", popText+`.value === "DELETE THE OLD RUNS"`)
 		b.js(`document.querySelector("#ds-to").value = "new"`)
 		b.slowly("/do/send", 700)
-		b.js(`document.querySelector("#ds-send").click(); document.querySelector("#ds-send").click()`)
+		b.js(`document.querySelector("#ds-send").click(); ` + popText + `.form.requestSubmit()`) // as Cmd+Enter does
 		b.until("it's on its way", `window.came`)
 		b.js(`document.querySelector("[data-ds-close]").click()`)
 		b.js(another)
