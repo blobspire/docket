@@ -386,7 +386,11 @@ func TestCallingOffTakesBackWhatsOnItsWay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='sent' WHERE id='dl-sid-cleared01'`)
+	// (An answer that's been sent could still be sent again, too.)
+	for _, sid := range []string{"sid-cleared01", "sid-bystander"} {
+		st.AddDelivery(store.Delivery{ID: "dl-answer-" + sid, ItemID: "dk-onitsway9", Machine: "box", SessionID: sid, Nonce: "a" + sid, Text: "t"})
+	}
+	st.DB.Exec(`UPDATE deliveries SET status='sent' WHERE id='dl-sid-cleared01' OR id LIKE 'dl-answer-%'`)
 	if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
 		t.Fatal(err)
 	}
@@ -395,6 +399,11 @@ func TestCallingOffTakesBackWhatsOnItsWay(t *testing.T) {
 		d, _ := st.GetDelivery("dl-" + sid)
 		if got := q.Status + " " + d.Status; got != want {
 			t.Errorf("%s: %s, want %s", sid, got, want)
+		}
+	}
+	for sid, want := range map[string]string{"sid-cleared01": "dropped", "sid-bystander": "sent"} {
+		if d, _ := st.GetDelivery("dl-answer-" + sid); d.Status != want {
+			t.Errorf("%s: an answer that's been sent is %s, want %s", sid, d.Status, want)
 		}
 	}
 	// It isn't a helper for that: what it does elsewhere is an ordinary
@@ -634,6 +643,28 @@ func TestWhatCountsAsCalledOff(t *testing.T) {
 		if got := e.s.movedOn(old); want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%s: a session from before: %q", status, got)
 		}
+	}
+}
+
+// A plan proposed before docket marked them is known by its idea.
+func TestAnEmailsPlanFromBeforeStaysWithItsAgent(t *testing.T) {
+	e, _, th := workEnv(t, true)
+	st := e.s.st
+	idea, _ := st.ThreadIdea(th.ID)
+	const sid, id = "s-before0001", "dk-before001"
+	e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w"})
+	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: "A plan", Project: "windward", Options: []string{ProposeBuild, ProposeSave}})
+	st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = sid, id; return nil })
+	if st.Get(store.EmailProposal+id) != "" {
+		t.Fatal("setup: it's marked")
+	}
+	for _, x := range e.s.askTargets(mustItem(t, e, id)) {
+		if x.Via != store.ViaOwn {
+			t.Errorf("offered to %s", x.Via)
+		}
+	}
+	if err := e.s.Decide(id, Action{Kind: "ask", Text: "Is this safe?", To: askNew}); err == nil {
+		t.Error("a new agent took it")
 	}
 }
 

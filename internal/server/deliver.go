@@ -694,15 +694,9 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	if idea != "" { // one docket started keeps the model and permissions it started with
 		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
-	if store.IsHelper(idea) {
-		if _, ok := s.st.GetRun(name); !ok {
-			s.st.DeliveryDropped(d.ID, "docket didn't start that session")
-			return
-		}
-		if !s.st.RaiseRun(name) {
-			s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
-			return
-		}
+	if store.IsHelper(idea) && !s.st.RaiseRun(name) { // (or never started it)
+		s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
+		return
 	}
 	if !s.st.DeliveryTrying(d.ID) {
 		if store.IsHelper(idea) {

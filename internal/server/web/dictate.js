@@ -210,7 +210,7 @@
 
   let starting = false;
   async function startRec(d, stream) {
-    if (rec || starting || text.readOnly) return;
+    if (rec || starting) return;
     starting = true;
     // Closed, opened for something else, or sent what's typed, meanwhile.
     const mine = opening, late = () => !isOpen() || mine !== opening || text.readOnly;

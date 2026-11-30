@@ -213,7 +213,7 @@ func dictating(t *testing.T) (*env, *browser) {
 	b.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
 		window.waits = 0;
 		const until = async (f) => { if (f()) return; window.waits++; while (!f()) await new Promise((ok) => setTimeout(ok, 20)); window.waits--; };
-		navigator.mediaDevices.getUserMedia = async () => { await until(() => !window.micHeld); return { getTracks: () => [{ stop() {} }], getAudioTracks: () => [{ readyState: "live" }] }; };
+		navigator.mediaDevices.getUserMedia = async () => { await until(() => !window.micHeld); return { getTracks: () => [{ stop() { window.micOff = true; } }], getAudioTracks: () => [{ readyState: "live" }] }; };
 		window.AudioContext = class {
 			sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => { await until(() => !window.recHeld); throw new Error("none"); } };
 			async resume() {}
@@ -309,6 +309,11 @@ func TestPageALateMicrophoneIsntAnothers(t *testing.T) {
 			b.until("it's opening", `window.waits`)
 			b.js(`document.querySelector("[data-ds-close]").click()`)
 			b.js(another)
+			if held == "micHeld" { // it's turned off at once, however slow its recorder would be
+				b.js(`window.recHeld = true; window.micHeld = false`)
+				b.until("it's off", `window.micOff`)
+				b.js(`window.recHeld = false`)
+			}
 			b.js(`window.` + held + ` = false`)
 			b.until("it's open", `!window.waits`)
 			b.settle()
