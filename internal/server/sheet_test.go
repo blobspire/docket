@@ -80,6 +80,8 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		full("dk-part0001", "ask", "open"), full("dk-part0002", "approval", "open"), full("dk-part0003", "human_task", "open"),
 		full("dk-part0004", "review", "done"), full("dk-part0005", "ask", "delivered"), full("dk-part0006", "rule", "open"), full("dk-part0008", "ask", "open"),
 		{ID: "dk-part0007", Kind: "issue", Title: "Bare", Source: "cli", Project: "admin"},
+		{ID: "dk-part0009", Kind: "human_task", Title: "The agent could do it", Source: "cli", SessionID: "s-part0001", Machine: "box", Project: "vlm"},
+		{ID: "dk-part0010", Kind: store.KindProgress, Status: store.StatusLogged, Title: "Phase done", Source: "cli", SessionID: "s-part0001", Machine: "box", Project: "vlm"},
 	} {
 		if _, _, err := st.UpsertItem(it); err != nil {
 			t.Fatal(err)
@@ -90,8 +92,11 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		putBlob(t, e, "dk-part0001", f.name, f.mime, []byte("file "+f.name), int64(i))
 	}
 	st.AddEvidence(store.Evidence{SHA256: strings.Repeat("e", 64), ItemID: "dk-part0001", Name: "e.log"})
-	for _, id := range []string{"dk-part0001", "dk-part0002", "dk-part0003", "dk-part0004", "dk-part0005", "dk-part0006", "dk-part0007"} {
+	for _, id := range []string{"dk-part0001", "dk-part0002", "dk-part0003", "dk-part0004", "dk-part0005", "dk-part0006", "dk-part0007", "dk-part0009", "dk-part0010"} {
 		parts := sheetParts(t, getOK(t, e, "/item/"+id))
+		if id == "dk-part0009" && !strings.Contains(parts["dk-options"], `data-act="handoff"`) {
+			t.Errorf("no hand-off: the test doesn't cover it: %q", parts["dk-options"])
+		}
 		if id != "dk-part0001" {
 			continue
 		}
