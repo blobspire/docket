@@ -1,11 +1,15 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/store"
@@ -85,8 +89,10 @@ type itemView struct {
 	LastAction  string           // the human's latest logged action on it
 	Projects    []string         // where it can be moved
 	Person      string
-	Idea        string     // the idea it proposes a plan for (docket propose)
-	Email       *emailItem // an email reply: its thread
+	Idea        string      // the idea it proposes a plan for (docket propose)
+	Email       *emailItem  // an email reply: its thread
+	Check       *emailCheck // an alert about email: when docket tries again
+	Asks        string      // on the sheet: whatItAsks
 }
 
 // AnswerVerb and AnswerWhat split Answered for templates.
@@ -96,6 +102,20 @@ func (v itemView) AnswerWhat() string { _, b := v.Answered(); return b }
 // DeliveryText and Stuck split DeliveryNote for templates.
 func (v itemView) DeliveryText() string { a, _ := v.DeliveryNote(); return a }
 func (v itemView) Stuck() bool          { _, b := v.DeliveryNote(); return b }
+
+// whatItAsks identifies what an item asks: it changes when that does, and
+// not when the item is answered, closed or opened again, or as its files
+// are copied over.
+func whatItAsks(it store.Item, files []store.Evidence) string {
+	var names []string
+	for _, f := range files {
+		names = append(names, f.Name+" "+f.SHA256)
+	}
+	sort.Strings(names)
+	b, _ := json.Marshal([]any{it.Kind, it.Title, it.Body, it.Options, it.Recommend, names})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
 
 // NoStash reports an item docket closes itself once its condition clears
 // (a watchdog alert, a failing login): stashing it means nothing.
@@ -238,6 +258,11 @@ func (v itemView) ClosedHow() string {
 			return "You marked it done"
 		case strings.HasPrefix(res, "merged into "):
 			return "Merged into " + strings.TrimPrefix(res, "merged into ")
+		case v.NoStash() && v.Kind != "rule" && res != "" && res != "resolved by the agent":
+			// docket closes its own alerts (an agent can too): what it wrote
+			// says why, so no "The agent closed it".
+			r, n := utf8.DecodeRuneInString(res)
+			return string(unicode.ToUpper(r)) + res[n:]
 		case res == "" || res == "resolved by the agent":
 			return "The agent closed it"
 		}

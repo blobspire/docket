@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mail"
 	"github.com/blobspire/docket/internal/store"
 )
@@ -28,9 +29,13 @@ type emailSection struct {
 	HasPass    bool
 	Running    bool
 	Next       string // when the next pass runs
-	Problems   []string
+	Problems   []emailProblem
 	DigestDays int
 }
+
+// emailProblem is something wrong with reading or sorting mail, shown above
+// the replies. It links to its item, when there is one on the docket.
+type emailProblem struct{ Text, ItemID string }
 
 // digestLine is one line of the digest.
 type digestLine struct {
@@ -59,6 +64,9 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 	e.Rows = s.rows(open, "docket", false, projects)
 	e.Waiting = s.rows(waiting, "docket", false, projects)
 	e.Pass, e.HasPass = s.st.LastPass()
+	if e.Pass.Trigger == triggerRetry && e.Pass.Triaged == 0 {
+		e.Pass, e.HasPass = s.st.LastCheck() // a retry that sorted nothing says nothing about your mail
+	}
 	e.Running = s.st.RunningPass()
 	now := s.cfg.Now()
 	lines, _ := s.st.DigestLines(now)
@@ -73,29 +81,59 @@ func (s *Server) buildEmail(open, waiting []Ranked, projects []string) *emailSec
 			e.Digest = append(e.Digest, d)
 		}
 	}
-	if last, err := parseUnix(s.st.Get("email:last_pass")); err == nil {
-		var next time.Time
-		for _, sch := range s.cfg.Email.Schedule {
-			if sc, err := parseSchedule(sch); err == nil {
-				if n := sc.next(time.Unix(last, 0).In(s.cfg.loc)); next.IsZero() || n.Before(next) {
-					next = n
-				}
-			}
-		}
-		if !next.IsZero() {
-			e.Next = shortWhen(now, next)
-		}
+	if next := s.emailNextTry(); !next.IsZero() {
+		e.Next = shortWhen(now, next)
 	}
 	for _, a := range s.cfg.Email.Accounts {
 		if st := s.st.EmailAccountState(a.Name); st.Error != "" {
-			e.Problems = append(e.Problems, "Can't read "+a.Label+" mail")
+			e.Problems = append(e.Problems, emailProblem{"Can't read " + a.Label + " mail.", s.openKey("email-account:" + a.Name)})
 		}
 	}
-	if e.HasPass && strings.Contains(e.Pass.Error, "triage: ") {
-		e.Problems = append(e.Problems, "The last check couldn't sort new mail")
+	if failing := s.st.Get("email:triage-failing"); failing == failingLogin {
+		e.Problems = append(e.Problems, emailProblem{"Claude is signed out on " + s.serverName() + ", so new mail isn't being sorted. This clears once you've signed in and docket's next try works.", s.openKey("email-triage")})
+	} else if failing != "" {
+		e.Problems = append(e.Problems, emailProblem{"The last check couldn't sort new mail.", s.openKey("email-triage")})
 	}
 	e.DigestDays = s.cfg.Email.DigestDays
 	return e
+}
+
+// emailCheck is the line on an email alert's sheet: when docket last tried,
+// when it tries again, and a Check now button.
+type emailCheck struct {
+	Last, Next string
+	Running    bool
+	Stamp      string // checkStamp when it was drawn: the open sheet reloads when that changes
+}
+
+// checkStamp changes when a check (or a retry) starts or finishes.
+func (s *Server) checkStamp() string {
+	p, _ := s.st.LastPass()
+	return p.ID + map[bool]string{true: "+", false: ""}[s.st.RunningPass()]
+}
+
+// emailCheckFor is that line for an alert about reading or sorting mail
+// that's still on the docket, or nil for any other item.
+func (s *Server) emailCheckFor(it store.Item) *emailCheck {
+	if !s.cfg.Email.On() || it.Source != ingest.SrcWatchdog || closedStatus(it.Status) ||
+		(it.DedupeKey != "email-triage" && !strings.HasPrefix(it.DedupeKey, "email-account:")) {
+		return nil
+	}
+	now := s.cfg.Now()
+	c := &emailCheck{Running: s.st.RunningPass(), Stamp: s.checkStamp()}
+	p, ok := s.st.LastPass()
+	next := s.emailNextTry()
+	if it.DedupeKey != "email-triage" { // a retry doesn't read mail
+		p, ok = s.st.LastCheck()
+		next = notBefore(s.emailNextCheck(), now)
+	}
+	if ok {
+		c.Last = shortWhen(now, time.Unix(p.EndedAt, 0).In(s.cfg.loc))
+	}
+	if !next.IsZero() {
+		c.Next = shortWhen(now, next)
+	}
+	return c
 }
 
 // shortWhen is "14:05" today, "Mon 14:05" this week, else "Nov 3".
@@ -539,6 +577,9 @@ func (s *Server) replyAct(w http.ResponseWriter, r *http.Request, t store.EmailT
 		if text == "" {
 			return nil, errors.New("say what to change")
 		}
+		if d, ok := s.st.LatestDraft(t.ID); ok && r.FormValue("version") != "" && d.Version != version {
+			return nil, fmt.Errorf("the draft changed since you opened it (now version %d); look it over, then ask for changes to it", d.Version)
+		}
 		if err := s.st.QueueDraft(t.ID, "revise", clipRunes(text, 4000)); err != nil {
 			return nil, err
 		}
@@ -601,9 +642,12 @@ func (s *Server) replyAct(w http.ResponseWriter, r *http.Request, t store.EmailT
 		s.st.TouchItem(t.ItemID)
 		return map[string]any{"version": v}, nil
 	case "save-draft":
-		d, ok := s.st.DraftVersion(t.ID, version)
+		d, ok := s.st.LatestDraft(t.ID)
 		if !ok {
-			return nil, errors.New("no such draft")
+			return nil, errors.New("there's no draft to save yet")
+		}
+		if d.Version != version { // as with sending: only what the human was shown
+			return nil, fmt.Errorf("the draft changed since you opened it (now version %d); look it over again before saving it", d.Version)
 		}
 		a, _ := s.cfg.Email.Account(t.Account)
 		sig, err := a.LoadSignature(false)

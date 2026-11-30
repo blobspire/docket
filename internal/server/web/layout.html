@@ -204,9 +204,12 @@
 {{end}}
 
 {{/* The item sheet: the whole item, with the answer dock pinned under it.
-     The docket opens it over the list; /item/{id} shows it as a page. */}}
+     The docket opens it over the list; /item/{id} shows it as a page.
+     Each piece has a name (data-part, unique on the sheet): while it's open,
+     the page swaps the pieces that changed (updateSheet in app.js). One
+     that says which piece it goes with (data-with) waits when that does. */}}
 {{define "sheet"}}{{$it := .One}}
-<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}} data-q="{{$it.Asks}}"{{if eq $it.Kind "email"}} data-email{{end}}>
   <header class="sh-h">
     <a class="back" href="{{if $it.Stashed}}/stash{{else}}/{{end}}" data-back>{{template "i" "chev-l"}}<span>{{if $it.Stashed}}Stash{{else}}All{{end}}</span></a>
     <span class="pos" data-pos></span>
@@ -216,14 +219,14 @@
   <div class="sh-b"><div class="sh-in">
     {{if .Error}}<p class="banner stuck">{{template "i" "alert"}}<span>{{.Error}}</span></p>{{end}}
     {{$verb := $it.AnswerVerb}}{{$what := $it.AnswerWhat}}
-    {{if $it.Stashed}}<div class="banner kept">{{template "i" "stash"}}<div><b>On your Stash.</b> You stashed it {{ago $it.StashedAt}}. It leaves the Stash after 30 days.{{if $verb}} {{$verb}}{{with $what}} “{{.}}”{{end}}.{{end}}</div></div>
-    {{else if $it.Closed}}<div class="banner">{{template "i" "check"}}<div><b>Closed {{ago (closedAt $it.Item)}}.</b> {{$it.ClosedHow}}.</div></div>
+    {{if $it.Stashed}}<div class="banner kept" data-part="state">{{template "i" "stash"}}<div><b>On your Stash.</b> You stashed it {{ago $it.StashedAt}}. It leaves the Stash after 30 days.{{if $verb}} {{$verb}}{{with $what}} “{{.}}”{{end}}.{{end}}</div></div>
+    {{else if $it.Closed}}<div class="banner" data-part="state">{{template "i" "check"}}<div><b>Closed {{ago (closedAt $it.Item)}}.</b> {{$it.ClosedHow}}.</div></div>
     {{else if $it.Waiting}}{{$note := $it.DeliveryText}}
-      {{if $it.Stuck}}<div class="banner stuck">{{template "i" "alert"}}<div><b>Your answer hasn't reached the agent.</b> {{$verb}}{{with $what}} “{{.}}”{{end}} {{ago $it.AnsweredAt}}. {{$note}}.{{with $it.ResumeCommand}}<div class="acts"><button type="button" class="sb" data-copy="{{.}}">{{template "i" "copy"}}Copy the command to resume it</button></div>{{end}}</div></div>
-      {{else}}<div class="banner">{{template "i" "clock"}}<div><b>Waiting on the agent.</b> {{$verb}}{{with $what}} “{{.}}”{{end}} {{ago $it.AnsweredAt}}. {{$note}}. Nothing to do until it updates.</div></div>{{end}}
-    {{else if eq $it.Status "snoozed"}}<div class="banner">{{template "i" "moon"}}<div><b>Snoozed until {{clock $it.SnoozedUntil}}.</b> It comes back on its own.</div></div>
+      {{if $it.Stuck}}<div class="banner stuck" data-part="state">{{template "i" "alert"}}<div><b>Your answer hasn't reached the agent.</b> {{$verb}}{{with $what}} “{{.}}”{{end}} {{ago $it.AnsweredAt}}. {{$note}}.{{with $it.ResumeCommand}}<div class="acts"><button type="button" class="sb" data-copy="{{.}}">{{template "i" "copy"}}Copy the command to resume it</button></div>{{end}}</div></div>
+      {{else}}<div class="banner" data-part="state">{{template "i" "clock"}}<div><b>Waiting on the agent.</b> {{$verb}}{{with $what}} “{{.}}”{{end}} {{ago $it.AnsweredAt}}. {{$note}}. Nothing to do until it updates.</div></div>{{end}}
+    {{else if eq $it.Status "snoozed"}}<div class="banner" data-part="state">{{template "i" "moon"}}<div><b>Snoozed until {{clock $it.SnoozedUntil}}.</b> It comes back on its own.</div></div>
     {{end}}
-    <div class="kick">
+    <div class="kick" data-part="kick">
       {{if and $it.Waiting (not $it.Kept)}}<span class="chip k-wait">{{template "i" "clock"}}Waiting</span>{{else if $it.Idea}}<span class="chip k-idea">{{template "i" "bulb"}}Idea</span>{{else}}<span class="chip k-{{kindClass $it.Kind}}">{{kindName $it.Kind}}</span>{{end}}
       <span>{{projectName $it.Item}}{{with $it.Component}} · {{.}}{{end}}</span>
       {{with $it.Idea}}<span><a class="ia-from" href="/ideas#{{.}}">from your idea</a></span>{{end}}
@@ -233,24 +236,25 @@
       {{if $it.Paused}}<span class="paused">agent paused</span>{{end}}
       <span title="Filed {{clock $it.CreatedAt}}">filed {{ago $it.CreatedAt}}</span>{{with $it.UpdatedAgo}}<span title="Last changed {{clock $it.UpdatedAt}}">updated {{.}}</span>{{end}}
     </div>
-    <h2 class="sh-t">{{$it.Title}}</h2>
-    {{if and $it.Recommend (not $it.Options)}}<p class="recline"><b>Recommends:</b> {{$it.Recommend}}</p>{{end}}
-    {{with $it.Blocks}}<p class="recline"><b>Blocks:</b> {{.}}</p>{{end}}
-    {{with $it.Body}}<div class="prose">{{md .}}</div>{{end}}
-    {{with $it.Next}}<p class="recline rec-l"><b>Next:</b> {{.}}</p>{{end}}
-    {{with $it.Record}}<p class="recline rec-l" title="Where the full version is kept, in the project"><b>Record:</b> {{if isURL .}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">{{.}}</a>{{else}}<code>{{.}}</code>{{with $it.Machine}} <span class="muted">on {{.}}</span>{{end}}{{end}}</p>{{end}}
-    {{with asks .Delivery}}<div class="asks" aria-label="Your questions to the agent">{{range .}}<p class="ask-q"><span class="muted">You asked {{ago .CreatedAt}} ({{askStatus .}}):</span> {{.Question}}</p>{{end}}{{if asking $.Delivery}}<p class="muted ask-w" data-asking data-v="{{$.Version}}">{{template "i" "clock"}}Waiting for the agent's answer. It's added to the item above when it comes.</p>{{end}}</div>{{end}}
+    <h2 class="sh-t" data-part="title">{{$it.Title}}</h2>
+    {{if and $it.Recommend (not $it.Options)}}<p class="recline" data-part="recommends"><b>Recommends:</b> {{$it.Recommend}}</p>{{end}}
+    {{with $it.Blocks}}<p class="recline" data-part="blocks"><b>Blocks:</b> {{.}}</p>{{end}}
+    <div data-part="body">{{with $it.Body}}<div class="prose">{{md .}}</div>{{end}}</div>
+    {{with $it.Check}}<p class="recline rec-l" data-part="check" data-live="{{.Stamp}}">{{if .Running}}Checking now…{{else}}{{with .Last}}Last tried {{.}}. {{end}}{{with .Next}}Tries again at {{.}}. {{end}}<button type="button" class="lnk" data-email-check>Check now</button>{{end}}</p>{{end}}
+    {{with $it.Next}}<p class="recline rec-l" data-part="next"><b>Next:</b> {{.}}</p>{{end}}
+    {{with $it.Record}}<p class="recline rec-l" data-part="record" title="Where the full version is kept, in the project"><b>Record:</b> {{if isURL .}}<a href="{{.}}" target="_blank" rel="noopener noreferrer">{{.}}</a>{{else}}<code>{{.}}</code>{{with $it.Machine}} <span class="muted">on {{.}}</span>{{end}}{{end}}</p>{{end}}
+    <div data-part="asks">{{with asks .Delivery}}<div class="asks" aria-label="Your questions to the agent">{{range .}}<p class="ask-q"><span class="muted">You asked {{ago .CreatedAt}} ({{askStatus .}}):</span> {{.Question}}</p>{{end}}{{if asking $.Delivery}}<p class="muted ask-w" data-asking data-v="{{$.Version}}">{{template "i" "clock"}}Waiting for the agent's answer. It's added to the item above when it comes.</p>{{end}}</div>{{end}}</div>
     {{with $it.Email}}{{$e := .}}
-    {{if .Pending}}<div class="banner kept" data-email-pending="{{.Pending.ID}}" data-ms="{{.PendingMs}}">{{template "i" "send"}}<div><b>Sending{{if .PendingMs}} in <span data-left>{{secs .PendingMs}}</span> s{{end}}.</b> To {{range $i, $r := .To}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{if .Cc}}, cc {{range $i, $r := .Cc}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{end}}. <button type="button" class="lnk" data-email-undo="{{.Pending.ID}}">Undo</button></div></div>
-    {{else if .Sent}}<div class="banner">{{template "i" "check"}}<div><b>Sent {{ago .SentAt}}.</b> This version already went out.</div></div>{{end}}
-    {{with .Failed}}<div class="banner stuck">{{template "i" "alert"}}<div><b>It didn't send.</b> {{.}}</div></div>{{end}}
-    <div class="subh">{{template "i" "pen"}}Draft reply{{with .Draft}} · version {{.Version}}{{if eq .Source "edit"}}, your edit{{else if eq .Source "revision"}}{{if .YouAsked}}, with the changes you asked for{{else if .Instruction}}, updated for the requested work{{else}}, keeps your edit{{end}}{{end}}{{end}}</div>
-    {{if and .Stale (not .Sent)}}<div class="banner stuck">{{template "i" "alert"}}<div><b>{{.Thread.From.Display}} wrote again after this draft.</b> {{if .Writing}}A new version is being written.{{else}}Read their new message in the thread, then Redraft or Edit the reply.{{end}} <button type="button" class="lnk" data-email-do="redraft">Redraft</button></div></div>{{end}}
-    {{if .Writing}}<p class="muted" data-email-writing>{{if .Draft}}Writing a new version…{{else}}Writing a draft. It appears here in a minute or two.{{end}}</p>{{end}}
-    {{if and (not .Draft) (not .Job)}}<p class="muted">No draft yet. <button type="button" class="lnk" data-email-do="redraft">Write one</button></p>{{end}}
-    {{if and .Job (eq .Job.Status "failed") (not .Writing)}}<div class="banner stuck">{{template "i" "alert"}}<div><b>The draft couldn't be written.</b> {{.Job.Error}} <button type="button" class="lnk" data-email-do="retry">Try again</button></div></div>{{end}}
+    {{if .Pending}}<div class="banner kept" data-part="em-out" data-email-pending="{{.Pending.ID}}" data-ms="{{.PendingMs}}" data-v="{{$.Version}}">{{template "i" "send"}}<div><b>Sending{{if .PendingMs}} in <span data-left>{{secs .PendingMs}}</span> s{{end}}.</b> To {{range $i, $r := .To}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{if .Cc}}, cc {{range $i, $r := .Cc}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{end}}. <button type="button" class="lnk" data-email-undo="{{.Pending.ID}}">Undo</button></div></div>
+    {{else if .Sent}}<div class="banner" data-part="em-out">{{template "i" "check"}}<div><b>Sent {{ago .SentAt}}.</b> This version already went out.</div></div>{{end}}
+    {{with .Failed}}<div class="banner stuck" data-part="em-failed">{{template "i" "alert"}}<div><b>It didn't send.</b> {{.}}</div></div>{{end}}
+    <div class="subh" data-part="em-draft-h" data-with="em-draft">{{template "i" "pen"}}Draft reply{{with .Draft}} · version {{.Version}}{{if eq .Source "edit"}}, your edit{{else if eq .Source "revision"}}{{if .YouAsked}}, with the changes you asked for{{else if .Instruction}}, updated for the requested work{{else}}, keeps your edit{{end}}{{end}}{{end}}</div>
+    {{if and .Stale (not .Sent)}}<div class="banner stuck" data-part="em-stale">{{template "i" "alert"}}<div><b>{{.Thread.From.Display}} wrote again after this draft.</b> {{if .Writing}}A new version is being written.{{else}}Read their new message in the thread, then Redraft or Edit the reply.{{end}} <button type="button" class="lnk" data-email-do="redraft">Redraft</button></div></div>{{end}}
+    {{if .Writing}}<p class="muted" data-part="em-writing" data-email-writing data-v="{{$.Version}}">{{if .Draft}}Writing a new version…{{else}}Writing a draft. It appears here in a minute or two.{{end}}</p>{{end}}
+    {{if and (not .Draft) (not .Job)}}<p class="muted" data-part="em-none">No draft yet. <button type="button" class="lnk" data-email-do="redraft">Write one</button></p>{{end}}
+    {{if and .Job (eq .Job.Status "failed") (not .Writing)}}<div class="banner stuck" data-part="em-job">{{template "i" "alert"}}<div><b>The draft couldn't be written.</b> {{.Job.Error}} <button type="button" class="lnk" data-email-do="retry">Try again</button></div></div>{{end}}
     {{with .Draft}}
-    <div class="dr" data-email-draft data-thread="{{$e.Thread.ID}}" data-version="{{.Version}}" data-seen="{{$e.Seen}}">
+    <div class="dr" data-part="em-draft" data-email-draft data-thread="{{$e.Thread.ID}}" data-version="{{.Version}}" data-seen="{{$e.Seen}}">
       <div class="dr-h">
         <div><span class="muted">To</span> {{range $i, $r := $e.To}}{{if $i}}, {{end}}<span class="addr{{if $r.Outside}} out{{end}}"{{if $r.Outside}} title="Not anyone who wrote in this conversation"{{end}}>{{with $r.Name}}{{.}} {{end}}&lt;{{$r.Email}}&gt;</span>{{end}}</div>
         {{if $e.Cc}}<div><span class="muted">Cc</span> {{range $i, $r := $e.Cc}}{{if $i}}, {{end}}<span class="addr{{if $r.Outside}} out{{end}}"{{if $r.Outside}} title="Not anyone who wrote in this conversation"{{end}}>{{with $r.Name}}{{.}} {{end}}&lt;{{$r.Email}}&gt;</span>{{end}}</div>{{end}}
@@ -270,8 +274,8 @@
       {{if $e.Holding}}<details class="dr-hold"><summary>A holding reply you can send now</summary><div class="dr-b">{{$e.Holding}}</div></details>{{end}}
     </div>
     {{end}}
-    <div class="subh">{{template "i" "user"}}The email{{if .Earlier}} · {{add .Earlier 1}} messages{{end}}</div>
-    <div class="em-box">
+    <div class="subh" data-part="em-mail-h">{{template "i" "user"}}The email{{if .Earlier}} · {{add .Earlier 1}} messages{{end}}</div>
+    <div class="em-box" data-part="em-mail">
       <div class="em-h"><b>{{.Latest.From.Display}}</b> <span class="muted">&lt;{{.Latest.From.Email}}&gt; · {{.Latest.When}} · {{.Label}}</span></div>
       <div class="em-s">{{.Thread.Subject}}</div>
       <div class="rd-txt clamp">{{.Latest.Text}}</div>
@@ -279,18 +283,18 @@
     </div>
     {{end}}
     {{if .Attachments}}
-    <div class="subh">{{template "i" "clip"}}Attachments · {{len .Attachments}}</div>
+    <div class="subh" data-part="files">{{template "i" "clip"}}Attachments · {{len .Attachments}}</div>
     {{range .Attachments}}
-      {{if eq .Kind "image"}}<figure class="fig"><button type="button" data-lb="{{$it.ID}}:{{.Index}}" aria-label="Open {{.Name}} larger"><img src="/blob/{{.SHA256}}?type={{.Mime}}" alt="{{.Name}}" loading="lazy"></button><figcaption><span>{{.Name}}</span><span>{{bytes .Size}}</span></figcaption></figure>
-      {{else if eq .Kind "video"}}<figure class="fig"><video controls preload="metadata" src="/blob/{{.SHA256}}?type={{.Mime}}"></video><figcaption><span>{{.Name}}</span><span>{{bytes .Size}}</span></figcaption></figure>
-      {{else if eq .Kind "doc"}}<article class="doc"><div class="doc-h">{{template "i" "file"}}<span class="doc-n">{{.Name}}</span><span class="sz">{{bytes .Size}}</span><a href="/blob/{{.SHA256}}?type={{.Type}}" target="_blank" rel="noopener" aria-label="Open {{.Name}} on its own">{{template "i" "ext"}}</a></div><div class="doc-b prose clamp">{{.Doc}}</div><button type="button" class="doc-more" aria-expanded="false" hidden>Show the whole file</button></article>
-      {{else if eq .Kind "file"}}<a class="filecard" href="/blob/{{.SHA256}}?type={{.Mime}}" target="_blank" rel="noopener">{{template "i" "file"}}<span>{{.Name}}</span><span class="sz">{{bytes .Size}}</span></a>
-      {{else}}<p class="muted small">{{.Name}}: {{if .Gone}}the file was gone from its machine before it could be copied.{{else}}still being copied from its machine…{{end}}</p>{{end}}
+      {{if eq .Kind "image"}}<figure class="fig" data-part="file-{{.SHA256}}"><button type="button" data-lb="{{$it.ID}}:{{.Index}}" aria-label="Open {{.Name}} larger"><img src="/blob/{{.SHA256}}?type={{.Mime}}" alt="{{.Name}}" loading="lazy"></button><figcaption><span>{{.Name}}</span><span>{{bytes .Size}}</span></figcaption></figure>
+      {{else if eq .Kind "video"}}<figure class="fig" data-part="file-{{.SHA256}}"><video controls preload="metadata" src="/blob/{{.SHA256}}?type={{.Mime}}"></video><figcaption><span>{{.Name}}</span><span>{{bytes .Size}}</span></figcaption></figure>
+      {{else if eq .Kind "doc"}}<article class="doc" data-part="file-{{.SHA256}}"><div class="doc-h">{{template "i" "file"}}<span class="doc-n">{{.Name}}</span><span class="sz">{{bytes .Size}}</span><a href="/blob/{{.SHA256}}?type={{.Type}}" target="_blank" rel="noopener" aria-label="Open {{.Name}} on its own">{{template "i" "ext"}}</a></div><div class="doc-b prose clamp">{{.Doc}}</div><button type="button" class="doc-more" aria-expanded="false" hidden>Show the whole file</button></article>
+      {{else if eq .Kind "file"}}<a class="filecard" data-part="file-{{.SHA256}}" href="/blob/{{.SHA256}}?type={{.Mime}}" target="_blank" rel="noopener">{{template "i" "file"}}<span>{{.Name}}</span><span class="sz">{{bytes .Size}}</span></a>
+      {{else}}<p class="muted small" data-part="file-{{.SHA256}}"{{if not .Gone}} data-copying{{end}}>{{.Name}}: {{if .Gone}}the file was gone from its machine before it could be copied.{{else}}still being copied from its machine…{{end}}</p>{{end}}
     {{end}}
     {{end}}
     {{if $it.SessionID}}
-    <div class="subh">{{template "i" "user"}}From</div>
-    <div class="from">
+    <div class="subh" data-part="from-h">{{template "i" "user"}}From</div>
+    <div class="from" data-part="from">
       <div class="from-i">{{template "i" "term"}}</div>
       <div class="from-x"><div class="from-t">{{with $it.SessionTitle}}{{.}}{{else}}Session {{printf "%.8s" $it.SessionID}}{{end}}</div><div class="from-m">{{with $it.Machine}}{{.}}{{end}}{{with $it.Session.Cwd}} · {{tilde .}}{{end}}{{with $it.SessionState}} · {{.}}{{end}}</div></div>
       {{if or $it.Session.BridgeID $it.ResumeCommand}}<div class="from-a">
@@ -298,16 +302,16 @@
         {{with $it.ResumeCommand}}<button type="button" class="sb" data-copy="{{.}}" title="{{.}}">{{template "i" "copy"}}Copy resume command</button>{{end}}
       </div>{{end}}
     </div>
-    {{with $it.Session.LastMessage}}<details class="last"><summary>Its last message</summary><div class="prose">{{md .}}</div></details>{{end}}
+    {{with $it.Session.LastMessage}}<details class="last" data-part="last"><summary>Its last message</summary><div class="prose">{{md .}}</div></details>{{end}}
     {{end}}
-    <div class="det">
+    <div class="det" data-part="det">
       <span>{{$it.ID}}</span>
       <span>filed {{clock $it.CreatedAt}}{{if gt $it.MentionCount 1}} · {{$it.MentionCount}} times{{end}}</span>
       {{if not $it.SessionID}}{{with $it.Machine}}<span>{{.}}</span>{{end}}{{end}}
       {{range .Delivery}}{{if not .LiveOnly}}<span>{{if or (eq .Kind "done") (and (eq .Kind "") (has .Text "marked this done:"))}}done note{{else if eq .Kind "note"}}note{{else if eq .Kind "ask"}}question{{else}}answer{{end}} {{.Status}}{{with .Method}} via {{.}}{{end}}{{if .ConfirmedAt}} {{clock .ConfirmedAt}}{{end}}{{with .Error}}: {{.}}{{end}}</span>{{end}}{{end}}
     </div>
     {{if and $it.Projects (not $it.Kept)}}
-    <div class="move">
+    <div class="move" data-part="move">
       <label>Project <select data-reclassify="project">{{$p := projectName $it.Item}}{{range $it.Projects}}<option{{if eq . $p}} selected{{end}}>{{.}}</option>{{end}}<option value="__new">New…</option></select></label>
       <label>Urgency <select data-reclassify="urgency">{{$u := $it.Urgency}}{{range $v := list "now" "soon" "normal"}}<option{{if eq $v $u}} selected{{end}}>{{$v}}</option>{{end}}</select></label>
     </div>
@@ -319,7 +323,7 @@
 
 {{define "fb"}}<button type="button" class="fb f-{{index . 0}}"{{if eq (index . 0) "noise"}} data-noise{{else}} data-act="{{index . 0}}"{{end}}{{if index . 4}} disabled{{end}} title="{{index . 5}}">{{template "i" (index . 1)}}<span>{{index . 2}}</span>{{with index . 3}}<kbd>{{.}}</kbd>{{end}}</button>{{end}}
 
-{{define "reply"}}<form class="ans" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="{{or .Action "answer"}}"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-reply-err hidden>Write a reply first.</p>{{end}}
+{{define "reply"}}<form class="ans" data-part="dk-{{or .Box .Action "answer"}}" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="{{or .Action "answer"}}"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" autocomplete="off" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-part="dk-{{or .Box .Action "answer"}}-err" data-reply-err hidden>Write a reply first.</p>{{end}}
 
 {{/* The answer dock: the agent's options on top, then the same five
      actions in the same places on every item. */}}
@@ -327,19 +331,19 @@
 <footer class="dock">
 {{if .Logged}}
   {{if .CanAsk}}{{template "reply" (askForm .ID)}}{{end}}
-  <div class="dk-c">
+  <div class="dk-c" data-part="dk-actions">
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "" "Posting this wasn't worth it; the agent hears your note")}}
   </div>
 {{else if .Kept}}
   {{if .CanAsk}}{{template "reply" (askForm .ID)}}{{end}}
-  <div class="dk-c">
+  <div class="dk-c" data-part="dk-actions">
     {{template "fb" (list "reopen" "undo" "Back to docket" "" "" "Put it back on your docket")}}
     <span class="sp"></span>
     {{if .Stashed}}{{template "fb" (list "unstash" "x" "Remove from Stash" "" "" "Take it off the Stash")}}{{else if not .NoStash}}{{template "fb" (list "stash" "stash" "Stash" "t" "" "Keep it on your Stash")}}{{end}}
   </div>
 {{else if .Waiting}}
-  {{if and .SessionID (eq .Status "delivered")}}{{template "reply" (reply .ID "Add a follow-up for the agent" false)}}{{end}}
-  <div class="dk-c">
+  {{if and .SessionID (eq .Status "delivered")}}{{template "reply" (followUp .ID)}}{{end}}
+  <div class="dk-c" data-part="dk-actions">
     {{template "fb" (list "done" "check" "Done" "d" "" "Take it off your docket")}}
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "1" "You've already answered it")}}
     {{template "fb" (list "dismiss" "x" "Dismiss" "x" "" "Take it off your docket; the answer still goes to the agent")}}
@@ -355,7 +359,7 @@
   {{if and (or .SessionID $emailWork) (not $rule)}}
     {{if or .Options (eq .Kind "approval")}}
       {{if .SessionID}}{{template "reply" (reply .ID "Answer in your own words" true)}}{{end}}
-      <div class="dk-a">
+      <div class="dk-a" data-part="dk-options">
         {{if .Options}}{{$rec := .Recommend}}{{range $i, $o := .Options}}<button type="button" class="ob{{if recommended $o $rec}} rec{{end}}" data-act="choose" data-option="{{$i}}" data-key="{{add $i 1}}" title="Send “{{$o}}” to the agent">{{if lt $i 9}}<kbd>{{add $i 1}}</kbd>{{end}}<span>{{$o}}</span>{{if recommended $o $rec}}<span class="rt">Recommended</span>{{end}}</button>{{end}}
         {{else}}<button type="button" class="ob rec" data-act="approve" data-key="1" title="Approve it">{{template "i" "check"}}<span>Approve</span><kbd>1</kbd></button><button type="button" class="ob" data-act="decline" data-key="2" title="Decline it">{{template "i" "x"}}<span>Decline</span><kbd>2</kbd></button>{{end}}
         {{if .CanHandOff}}<button type="button" class="ob" data-act="handoff" title="Send it back to the agent with your go-ahead to do it itself (h)">{{template "i" "bolt"}}<span>Have the agent do it</span><kbd>h</kbd></button>{{end}}
@@ -364,7 +368,7 @@
     {{else if .CanHandOff}}
       {{/* A task or issue its agent could do itself, given the go-ahead. */}}
       {{template "reply" (reply .ID (replyHint .Kind) true)}}
-      <div class="dk-a">
+      <div class="dk-a" data-part="dk-options">
         <button type="button" class="ob" data-act="handoff" data-key="1" title="Send it back to the agent with your go-ahead to do it itself (h)">{{template "i" "bolt"}}<span>Have the agent do it</span><kbd>1</kbd></button>
         <button type="button" class="ob ghost" data-reply-open title="Reply to the agent">{{template "i" "pen"}}<span>Reply</span><kbd>r</kbd></button>
       </div>
@@ -372,9 +376,9 @@
       {{template "reply" (reply .ID (replyHint .Kind) false)}}
     {{end}}
   {{else if $rule}}
-    <div class="dk-a"><button type="button" class="ob rec" data-act="approve" data-key="1">{{template "i" "check"}}<span>Approve the rule</span><kbd>1</kbd></button><button type="button" class="ob" data-act="decline" data-key="2">{{template "i" "x"}}<span>Reject</span><kbd>2</kbd></button></div>
+    <div class="dk-a" data-part="dk-options"><button type="button" class="ob rec" data-act="approve" data-key="1">{{template "i" "check"}}<span>Approve the rule</span><kbd>1</kbd></button><button type="button" class="ob" data-act="decline" data-key="2">{{template "i" "x"}}<span>Reject</span><kbd>2</kbd></button></div>
   {{end}}
-  <div class="dk-c">
+  <div class="dk-c" data-part="dk-actions">
     {{if not $rule}}{{template "fb" (list "done" "check" "Done" "d" "" (doneHint .))}}
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "" "Close it, and tell agents this didn't need you")}}{{end}}
     {{template "fb" (list "dismiss" "x" "Dismiss" "x" "" "Close it without telling anyone")}}
@@ -391,8 +395,8 @@
      to your mail's drafts. Send has no number key: it takes a click. */}}
 {{define "emaildock"}}{{$e := .Email}}
   {{if and $e $e.Draft (not $e.Pending) (not $e.Sent)}}
-  <form class="ans" data-email-revise hidden><textarea name="text" rows="1" placeholder="What should change? (shorter, mention Friday, …)" aria-label="What should change"></textarea><button type="button" class="ans-x" data-email-revise-x aria-label="Cancel">{{template "i" "x"}}</button><button type="submit" class="send" aria-label="Ask for the changes">{{template "i" "send"}}</button></form>
-  <div class="dk-a">
+  <form class="ans" data-part="dk-revise" data-email-revise hidden><textarea name="text" rows="1" autocomplete="off" placeholder="What should change? (shorter, mention Friday, …)" aria-label="What should change"></textarea><button type="button" class="ans-x" data-email-revise-x aria-label="Cancel">{{template "i" "x"}}</button><button type="submit" class="send" aria-label="Ask for the changes">{{template "i" "send"}}</button></form>
+  <div class="dk-a" data-part="dk-options">
     <button type="button" class="ob rec" data-email-do="send" data-version="{{$e.Draft.Version}}"{{if $e.Writing}} disabled{{end}} title="Send this version (you get {{$e.HoldSecs}} s to undo)">{{template "i" "send"}}<span>Send</span></button>
     {{if and $e.Holding (not $e.HoldingSent)}}<button type="button" class="ob" data-email-do="holding" data-version="{{$e.Draft.Version}}"{{if $e.Writing}} disabled{{end}} title="Send the holding reply now; the full reply comes later">{{template "i" "clock"}}<span>Send holding reply</span></button>{{end}}
     <button type="button" class="ob ghost" data-email-revise-open title="Tell the agent what to change">{{template "i" "pen"}}<span>Ask for changes</span></button>
@@ -400,7 +404,7 @@
     <button type="button" class="ob ghost" data-email-do="save-draft" data-version="{{$e.Draft.Version}}" title="Put it in your mail's Drafts folder instead">{{template "i" "file"}}<span>{{$e.SaveName}}</span></button>
   </div>
   {{end}}
-  <div class="dk-c">
+  <div class="dk-c" data-part="dk-actions">
     {{template "fb" (list "done" "check" "Don't reply" "d" "" "Close it without replying")}}
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "" "Close it, and teach triage it didn't need a reply")}}
     {{template "fb" (list "dismiss" "x" "Dismiss" "x" "" "Close it")}}

@@ -1043,6 +1043,12 @@ func (s *Store) Snooze(id string, until int64) error {
 	return err
 }
 
+// WakeItem returns one snoozed item to the queue now.
+func (s *Store) WakeItem(id string) error {
+	_, err := s.DB.Exec(`UPDATE items SET status='open', snoozed_until=NULL, updated_at=? WHERE id=? AND status='snoozed'`, now(), id)
+	return err
+}
+
 // Wake returns snoozed items whose time has come to the queue.
 func (s *Store) Wake() (int, error) {
 	res, err := s.DB.Exec(`UPDATE items SET status='open', snoozed_until=NULL, updated_at=? WHERE status='snoozed' AND snoozed_until <= ?`, now(), now())

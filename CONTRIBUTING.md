@@ -5,7 +5,7 @@ Thanks for helping. docket is small on purpose: one Go binary, no runtime depend
 ## Develop
 
 ```sh
-make test     # go test -race ./...
+make test     # go test -race ./...; the page tests use headless Chrome, if there is one
 make vet      # go vet + gofmt check
 sh tests/shim_test.sh   # the plugin's shell shims
 make dist     # static binaries for linux/darwin × amd64/arm64

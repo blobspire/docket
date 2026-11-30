@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -99,6 +100,11 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	},
 	"reply": func(id, placeholder string, hide bool) replyForm {
 		return replyForm{ID: id, Placeholder: placeholder, Hide: hide}
+	},
+	// followUp is the box for more words once the agent has the answer. It
+	// has its own name, so words typed for the answer don't turn up in it.
+	"followUp": func(id string) replyForm {
+		return replyForm{ID: id, Placeholder: "Add a follow-up for the agent", Box: "followup"}
 	},
 	// askForm is the dock's question box for an item the human dealt with.
 	"askForm": func(id string) replyForm {
@@ -301,7 +307,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /blob/{sha}", s.blob)
 	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"v": s.st.Version()})
+		json.NewEncoder(w).Encode(map[string]string{"v": s.st.Version(), "check": s.checkStamp()})
 	})
 	mux.HandleFunc("POST /api/collect", func(w http.ResponseWriter, r *http.Request) {
 		s.KickPull("")
@@ -423,6 +429,7 @@ type replyForm struct {
 	ID, Placeholder string
 	Hide            bool   // folded until Reply (or r) opens it: the options come first
 	Action          string // what it posts: answer (the default), or ask
+	Box             string // its name, when that isn't what it posts
 }
 
 type leadRow struct {
@@ -442,7 +449,9 @@ type machineRow struct {
 
 func (s *Server) render(w http.ResponseWriter, name string, p page) {
 	p.Person = s.cfg.Person
-	p.Version = s.st.Version()
+	if p.Version == "" { // else it was read before what the page shows
+		p.Version = s.st.Version()
+	}
 	p.Mic = s.cfg.Transcribe.URL != ""
 	p.IdeaCount = s.ideaAttention()
 	if ps, err := s.st.Projects(false); err == nil {
@@ -496,13 +505,20 @@ func (s *Server) pageQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
+	// What the open page compares with is read before anything it shows: a
+	// change in between is then seen at its next look, not missed.
+	version, checked := s.st.Version(), s.checkStamp()
 	// An item's own id shows that item (a merged one included); only an id
 	// that isn't an item (an agent's re-filing alias) forwards.
 	it, ok, err := s.st.GetItem(r.PathValue("id"))
 	if err == nil && !ok {
 		it, ok, err = s.st.ResolveItem(r.PathValue("id"))
 	}
-	if err != nil || !ok {
+	if err != nil { // not "no such item": an open page would stop asking
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -522,7 +538,11 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 		one.Email = s.emailItem(it)
 		one.Projects = nil // an email reply stays in Email
 	}
+	if one.Check = s.emailCheckFor(it); one.Check != nil {
+		one.Check.Stamp = checked
+	}
 	one.LastAction = s.st.LastDecision(it.ID)
+	one.Asks = whatItAsks(it, ev)
 	var atts []attachment
 	images := 0
 	for _, e := range ev {
@@ -567,7 +587,7 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 			images++
 		}
 	}
-	s.render(w, "item.html", page{Title: it.Title, Nav: "docket", One: &one, Attachments: atts, Session: &sess, Delivery: ds, Error: r.URL.Query().Get("err")})
+	s.render(w, "item.html", page{Version: version, Title: it.Title, Nav: "docket", One: &one, Attachments: atts, Session: &sess, Delivery: ds, Error: r.URL.Query().Get("err")})
 }
 
 // textDoc reports evidence that reads as text: markdown, plain text, logs, CSV.
@@ -793,7 +813,9 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 	a.Decision, _ = strconv.ParseInt(r.FormValue("decision"), 10, 64)
 	if o := r.FormValue("option"); o != "" {
 		a.Option, _ = strconv.Atoi(o)
+		a.Label = r.FormValue("label")
 	}
+	a.Asked = r.FormValue("asked")
 	switch r.FormValue("until") {
 	case "tomorrow":
 		t := s.cfg.Now().AddDate(0, 0, 1)
@@ -816,8 +838,12 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Requested-With") == "fetch" {
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
+			out := map[string]string{"error": err.Error()}
+			if c := (changedError{}); errors.As(err, &c) {
+				out["asks"] = c.asks
+			}
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			json.NewEncoder(w).Encode(out)
 			return
 		}
 		// The decision this logged, so the toast's Undo takes back this one

@@ -55,7 +55,7 @@ func (s *Server) readAccount(ctx context.Context, a mail.Account) (emailRead, er
 			rcpt, cur, err := c.Recipients(sent, now.AddDate(-1, 0, 0))
 			s.st.AddContacts(a.Name, rcpt)
 			if err != nil {
-				s.log.Printf("email %s: reading who you've written to: %v (retrying next time)", a.Name, err)
+				s.log.Printf("email %s: reading who you've written to: %s (retrying next time)", a.Name, clipErr(err.Error()))
 			} else {
 				s.st.SetContactsScanned(a.Name)
 			}
