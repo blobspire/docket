@@ -740,7 +740,8 @@ func TestPageWordsGoToAllOfTheirQuestion(t *testing.T) {
 	}
 }
 
-// A double press isn't a second look.
+// A double press isn't a second look. Pressing on for longer than one takes
+// sends your words, as pressing again later would.
 func TestPageADoublePressSendsNothing(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
@@ -749,24 +750,34 @@ func TestPageADoublePressSendsNothing(t *testing.T) {
 		b.away()
 		b.change(id, newQuestion)
 		open()
-		// Again and again, for as long as a double press takes.
-		b.js(`(async () => {
-			const press = () => document.querySelector('.sheet:not(.busy) [data-option="0"]')?.click();
-			window.presses = 0;
-			const f = window.fetch;
-			window.fetch = (u, o) => { if (String(u).endsWith("/act")) window.presses++; return f(u, o); };
-			press();
-			const from = performance.now();
-			while (performance.now() - from < 1500) { await new Promise((ok) => setTimeout(ok, 5)); press(); }
-			window.pressed = 1;
+		b.js(`(() => {
+			const f = window.fetch, log = [];
+			window.fetch = async (u, o) => {
+				const r = await f(u, o);
+				if (String(u).endsWith("/act")) { log.push([r.status, performance.now()]); sessionStorage.setItem("presses", JSON.stringify(log)); }
+				return r;
+			};
+			setInterval(() => document.querySelector('.sheet:not(.busy) [data-option="0"]')?.click(), 5);
 		})()`)
-		b.until("pressed", `window.pressed`)
-		b.settle()
-		if n := b.js(`window.presses`); n == "0" || n == "1" {
-			t.Fatalf("pressed %s times", n)
+		b.until("it's sent", `(sessionStorage.getItem("presses") || "").includes("[200,")`)
+		var presses [][2]float64
+		if err := json.Unmarshal([]byte(b.js(`sessionStorage.getItem("presses")`)), &presses); err != nil {
+			t.Fatal(err)
 		}
-		if it, _, _ := b.e.s.st.GetItem(id); it.Answer != "" {
-			t.Fatalf("a double press sent %q", it.Answer)
+		var sent float64
+		refusals := 0
+		for _, p := range presses {
+			if p[0] == 200 {
+				sent = p[1]
+				break
+			}
+			refusals++
+		}
+		if after := sent - presses[0][1]; refusals < 2 || after < 2000 {
+			t.Fatalf("sent %.0f ms after it was first refused, with %d presses refused", after, refusals)
+		}
+		if it, _, _ := b.e.s.st.GetItem(id); !strings.Contains(it.Answer, someWords) {
+			t.Fatalf("sent %q", it.Answer)
 		}
 	})
 }
