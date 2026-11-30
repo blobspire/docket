@@ -84,6 +84,18 @@ docket is how agents reach the human, not where their work is kept. Sessions run
 - **The timeline** (`/timeline?p=<project>`): a project's history, by day, newest first, built from what docket already keeps: results (reviews not dismissed, done or not), action items (asks, approvals and tasks not dismissed, done or not), progress, problems, the human's decisions, and ideas that shipped (with their pull request). An action item or problem says how it ended (marked done, closed by its agent, expired, or answered and waiting on the agent) and when. **Results** and **Action items** are filters, so a result or a past task from months ago is two taps away. It replaced the Done page (`/done` redirects here); something dismissed isn't kept on it but Search still finds it, and a closed item's page puts it back on the docket.
 - **Ask the agent**: on any item the human has dealt with (closed, or a progress entry) that came from an agent's session, a question box sends the question to that session by the usual paths (waking it, or resuming an ended session on a machine the server reaches; on a laptop, an ended session gets it in its mailbox when it's next resumed, and the sheet says so). The item stays where it is: the question is a delivery of its own kind, not an answer, so it changes nothing about the item's status. The agent answers onto the item with `docket add`, and the open sheet reloads when the answer lands.
 
+## An open item changes while you read it
+
+An agent can change an item while the human has it open. While something on it is pending (a question, a draft, a check), the sheet fetches it again whenever docket changes and swaps only the pieces that changed (`updateSheet` in `app.js`). After a refused or failed action, it's fetched too. What the human is using (a box they're typing in, text they've selected, a playing video) waits until they let go, and the dock's buttons wait for anything above them, so they never get ahead of what's being read.
+
+An answer only goes to the question it was for:
+
+- **An option** is sent with its text. If the item's option says something else by now, it's refused.
+- **Words** are sent with what the item asked when they were last typed (a hash of its kind, title, text, options, recommendation and files). If it asks something else by now, they're refused and the sheet shows what it asks. They can then be sent again: the new question has to be on screen, and a double press doesn't count. The server makes this check, so it doesn't matter how the words got there: a box put away and opened again, a reload, or Back.
+- **An email draft** is sent, saved or revised only if it's the latest version and the one on screen.
+
+Unsent words are kept in the browser tab for each item and box, and always come back to the same box. Only what was sent is forgotten.
+
 ## Handing an item back
 
 Agents sometimes file as a task something they could do themselves with the human's go-ahead: a config change outside their repository, a step auto mode refused, commands written up for the human to run. Two things keep that from costing the human a terminal:
