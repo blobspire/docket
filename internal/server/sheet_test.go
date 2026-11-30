@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -384,6 +385,44 @@ func TestWhatAnItemAsks(t *testing.T) {
 	st.DB.Exec(`UPDATE items SET status='done', resolved_at=6`)
 	if err := e.s.Decide(id, Action{Kind: "ask", Text: "Which were they?", Asked: first}); err != nil {
 		t.Errorf("a question: %v", err)
+	}
+}
+
+// What's been dealt with says so, whatever it asks now.
+func TestAnAnsweredItemSaysSoFirst(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	const id = "dk-words003"
+	st.PatchSession("s-words003", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w/vlm")})
+	st.UpsertItem(store.Item{ID: id, Kind: "ask", Title: "Old runs?", Source: "cli", SessionID: "s-words003", Machine: "box", Project: "vlm", Options: []string{"Keep them", "Delete them"}})
+	for status, says := range map[string]string{"answered": "already answered", "delivered": "has reached the agent", "done": "already closed"} {
+		st.DB.Exec(`UPDATE items SET status=?, answer='x', answered_at=5, resolved_at=6`, status)
+		for _, a := range []Action{
+			{Kind: "choose", Option: 0, Label: "Another option"},
+			{Kind: "choose", Option: 0, Text: "Yes", Asked: "another"},
+		} {
+			if err := e.s.Decide(id, a); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%s, %+v: %v", status, a, err)
+			}
+		}
+	}
+}
+
+// The browser never fills in a box on the sheet itself: it doesn't know
+// which question, or which box, the words were for.
+func TestTheBrowserDoesntFillInTheDock(t *testing.T) {
+	src, err := os.ReadFile("web/layout.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxes := regexp.MustCompile(`<textarea name="text"[^>]*>`).FindAllString(string(src), -1)
+	if len(boxes) < 2 {
+		t.Fatalf("found %d boxes", len(boxes))
+	}
+	for _, box := range boxes {
+		if !strings.Contains(box, `autocomplete="off"`) {
+			t.Errorf("the browser can fill in %s", box)
+		}
 	}
 }
 

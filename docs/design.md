@@ -91,7 +91,7 @@ An agent can change an item while the human has it open. While something on it i
 An answer only goes to the question it was for:
 
 - **An option** is sent with its text. If the item's option says something else by now, it's refused.
-- **Words** are sent with what the item asked when they were last typed (a hash of its kind, title, text, options, recommendation and files). If it asks something else by now, they're refused and the sheet shows what it asks. They can then be sent again: the new question has to be on screen, and a double press doesn't count. The server makes this check, so it doesn't matter how the words got there: a box put away and opened again, a reload, or Back.
+- **Words** are sent with what the item asked when they were last typed (a hash of its kind, title, text, options, recommendation and files). If it asks something else by now, they're refused and the sheet shows what it asks. The change shows at once, whatever the human was pointing at or had selected, and for 2 seconds after that the sheet takes no answer, so a double press isn't a second look. Then the words can be sent again. The server makes this check, so it doesn't matter how the words got there: a box put away and opened again, a reload, or Back.
 - **An email draft** is sent, saved or revised only if it's the latest version and the one on screen.
 
 Unsent words are kept in the browser tab for each item and box, and always come back to the same box. Only what was sent is forgotten.

@@ -98,9 +98,8 @@
   // They're for what the item asked when you last typed in the box (q, its
   // data-q then), however they come to be in it later. An answer says so
   // when it's sent, and the server refuses it if the item asks something
-  // else by now. Sent again, the words are for that: once you've been told,
-  // it's what's on screen, and you've had a moment to look (a double press
-  // isn't a second look).
+  // else by now. Sent again, the words are for what it was refused for
+  // (told), if that's what's on screen.
   const wordsKey = (id, box) => `docket.words.${id}.${box}`;
   const keptWords = (id, box) => { try { return JSON.parse(ss.get(wordsKey(id, box)) || "null"); } catch (_) { return null; } };
   const keepWords = (id, box, text, open = false, q = "") => ss.set(wordsKey(id, box), text.trim() ? JSON.stringify({ text, open, q }) : "");
@@ -110,18 +109,18 @@
     if (sh && x && f.dataset.part) keepWords(sh.dataset.id, f.dataset.part, x.value, !f.hidden, typedFor.get(x) || "");
   };
   const askedIn = (x) => {
-    const q = x.closest(".sheet").dataset.q, t = told.get(x);
-    return t && t.q === q && performance.now() - t.at > 2000 ? q : typedFor.get(x) || "unknown";
+    const q = x.closest(".sheet").dataset.q;
+    return told.get(x) === q ? q : typedFor.get(x) || "unknown";
   };
-  // What was sent isn't kept; what you've typed since is.
-  const forgetWords = (id, box, text) => { if (keptWords(id, box)?.text.trim() === text) keepWords(id, box, ""); };
+  // What was sent isn't kept, unless you've typed more since.
+  const forgetWords = (id, x, sent) => { if (x.value.trim() === sent) keepWords(id, x.form.dataset.part, ""); };
   const filled = new WeakSet();
   const fillForms = (sh) => $$(".dock form[data-part]", sh).forEach((f) => {
     const x = $("textarea", f);
     if (!x || filled.has(f)) return;
     filled.add(f);
     const kept = keptWords(sh.dataset.id, f.dataset.part);
-    if (!kept || x.value || (!kept.open && !f.hidden)) return; // put away, they stay out of sight
+    if (!kept || x.value) return;
     x.value = kept.text;
     typedFor.set(x, kept.q);
     if (kept.open) f.hidden = false;
@@ -316,11 +315,14 @@
   // words: the box whose words go with it, if any.
   async function act(id, action, extra = {}, words = null) {
     if (!id || pending.has(id)) return false;
-    if (words) extra = { ...extra, text: words.value.trim(), asked: askedIn(words) };
-    const box = words && words.form.dataset.part;
-    pending.add(id);
     const inSheet = openId === id;
     const sh = inSheet ? sheetEl() : null;
+    if (sh && answers.includes(action) && justChanged(sh)) {
+      toast("This just changed: look it over, then answer", { err: true });
+      return false;
+    }
+    if (words) extra = { ...extra, text: words.value.trim(), asked: askedIn(words) };
+    pending.add(id);
     sh?.classList.add("busy");
     const rw = $(`.rw[data-id="${escId(id)}"]`);
     const movedFrom = !inSheet && sel === id && leaves(action) && rw ? id : null;
@@ -328,14 +330,15 @@
     if (movedFrom) { sel = movedTo = nextAfter(id); markSel(true); }
     if (rw && leaves(action)) rw.classList.add("leaving");
     const msg = said(action, extra, id); // while the sheet still shows this item
-    let err = "", decision = "";
+    let err = "", decision = "", changed = false;
     try {
       const body = new URLSearchParams({ action, ...extra });
       const res = await fetch(`/item/${encodeURIComponent(id)}/act`, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, signal: timeout(20000) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) err = data.error || `Couldn't ${verb[action] || action}`;
-      if (data.asks && words && told.get(words)?.q !== data.asks) told.set(words, { q: data.asks, at: performance.now() });
-      if (res.ok) decision = data.decision || "";
+      else decision = data.decision || "";
+      changed = !!data.asks;
+      if (changed && words) told.set(words, data.asks);
     } catch (_) {
       err = `Couldn't ${verb[action] || action}: the server didn't answer`;
     }
@@ -351,13 +354,14 @@
       if (movedFrom && (sel === movedTo || sel === null) && !openId) { sel = movedFrom; markSel(true); } // it's still there, and you haven't moved on
       toast(err, { err: true });
       refresh();
-      if (inSheet) updateSheet(); // it may have changed since you opened it
+      if (changed && sh) showChange(sh);
+      else if (inSheet) updateSheet(); // it may have changed since you opened it
       return false;
     }
     // What u (and the toast's Undo) undoes next; an undo leaves nothing more.
     // Undo exactly what this logged; an action that logged nothing (a move to
     // where it already was) has nothing to undo.
-    if (box) forgetWords(id, box, extra.text);
+    if (words) forgetWords(id, words, extra.text);
     const undo = action === "undo" || action === "reopen" || !decision ? null : id;
     ss.set("docket.last", undo ? `${undo} ${decision}` : "");
     // After a done or an answer, the toast offers to keep it on the Stash.
@@ -605,6 +609,7 @@
   document.addEventListener("input", (e) => {
     if (e.target.matches(".dock form[data-part] textarea")) {
       typedFor.set(e.target, e.target.closest(".sheet").dataset.q);
+      told.delete(e.target);
       keepForm(e.target.form);
     }
     if (e.target.matches("[data-reply] textarea")) { $("[data-reply-err]")?.setAttribute("hidden", ""); grow(e.target); placeToast(); }
@@ -1017,10 +1022,10 @@
     if (btn) btn.disabled = true;
     try {
       if (f.hasAttribute("data-email-revise")) {
-        const text = $("textarea", f).value.trim();
+        const x = $("textarea", f), text = x.value.trim();
         if (!text) { toast("Say what should change", { err: true }); return; }
         await emailPost(thread, "revise", { text, version: (d && d.dataset.version) || "" });
-        forgetWords(f.closest(".sheet").dataset.id, f.dataset.part, text);
+        forgetWords(f.closest(".sheet").dataset.id, x, text);
         toast("Asked for the changes. The new version appears here.");
       } else {
         await emailPost(thread, "edit", { version: d.dataset.version, seen: d.dataset.seen, html: $(".dr-ed", f).innerHTML, to: f.to.value, cc: f.cc.value });
@@ -1058,7 +1063,20 @@
       [p, ...$$("form", p)].some((f) => f.matches("form:not([hidden])") && (f.matches("[data-email-edit], [data-email-revise]") || $$("textarea", f).some((x) => x.value.trim()))) ||
       $$("video", p).some((v) => !v.paused) ||
       // Text you're selecting, except in a status line.
-      (!p.hasAttribute("data-live") && !!sel && !sel.isCollapsed && [...Array(sel.rangeCount).keys()].some((k) => sel.getRangeAt(k).intersectsNode(p)));
+      (!showing && !p.hasAttribute("data-live") && !!sel && !sel.isCollapsed && [...Array(sel.rangeCount).keys()].some((k) => sel.getRangeAt(k).intersectsNode(p)));
+  };
+  // An answer was refused because the item changed. Its sheet shows that at
+  // once: not held by the pointer that pressed, or by text you've selected.
+  // It takes no answer until you've had 2 seconds to look (a double press
+  // isn't a second look, and a button may be another one by now).
+  let showing = null;
+  const shownAt = new WeakMap();
+  const justChanged = (sh) => showing === sh || performance.now() - (shownAt.get(sh) ?? -Infinity) < 2000;
+  const showChange = async (sh) => {
+    showing = sh;
+    await updateSheet();
+    if (showing === sh) showing = null;
+    shownAt.set(sh, performance.now());
   };
   // Buttons don't change under a pointer that's on its way to them, under
   // something open over them, or (they're turned off) while you edit a reply.
@@ -1066,7 +1084,7 @@
   const aim = (e) => { if (e.target.closest?.(".dock")) aimed = performance.now(); };
   addEventListener("pointermove", aim, { passive: true });
   addEventListener("pointerdown", aim, { passive: true });
-  const buttonsWait = (sh) => performance.now() - aimed < 3000 || !nscrim.hidden || !lbEl.hidden ||
+  const buttonsWait = (sh) => (!showing && performance.now() - aimed < 3000) || !nscrim.hidden || !lbEl.hidden ||
     !!(window.docketDictate && window.docketDictate.isOpen()) || !!$("[data-email-edit]:not([hidden])", sh);
   const shown = () => (solo ? $(".sheet") : liveSheet());
   const scroller = (sh) => (solo ? document.scrollingElement : sheetScroller(sh));
@@ -1146,8 +1164,9 @@
   // was last fetched, which a piece that's waiting doesn't show yet.
   const stamps = new WeakMap();
   const stampsIn = (sh) => ({ v: $("[data-v]", sh)?.dataset.v, check: $("[data-live]", sh)?.dataset.live });
-  // What it asks, as the server sent it. Until all of that is on screen, the
-  // sheet's data-q is still what it asked before.
+  // What it asks, as the server sent it. data-q says which that is, so it
+  // changes once all of it has. With only some of it changed, what's on
+  // screen is a mix that nobody asked: words typed then are for no question.
   const asksIn = (sh) => ["title", "recommends", "body", "dk-options"].map((name) => {
     const p = $(`[data-part="${name}"]`, sh);
     return p ? sent.get(p) || p.outerHTML : "";
@@ -1180,7 +1199,7 @@
     failures.delete(sh);
     notBefore.delete(sh);
     stamps.set(sh, stampsIn(next));
-    const asks = asksIn(next);
+    const asked = asksIn(sh), asks = asksIn(next);
     const box = scroller(sh), inner = $(".sh-in", sh), focus = sh.contains(document.activeElement) ? document.activeElement : null;
     // What you're reading (the first piece below the sheet's header) stays
     // where it is on the screen, unless you're at the top.
@@ -1197,6 +1216,7 @@
       skip: (p) => wait && p.matches(".dk-a, .dk-c") && (late = true),
     });
     if (asksIn(sh) === asks) sh.dataset.q = next.dataset.q;
+    else if (asksIn(sh) !== asked) sh.dataset.q = "mixed";
     for (const k of ["aria-label", "data-session", "data-nostash"]) {
       if (next.hasAttribute(k)) sh.setAttribute(k, next.getAttribute(k));
       else sh.removeAttribute(k);
