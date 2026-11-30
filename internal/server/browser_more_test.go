@@ -208,7 +208,24 @@ func TestPageALateTranscriptIsntAnothers(t *testing.T) {
 	st.PatchSession("s-brow0001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
 	st.UpsertItem(store.Item{ID: "dk-brow0001", Kind: "ask", Title: "Old runs?", Source: "cli", SessionID: "s-brow0001", Machine: "box", Project: "demo"})
 	b.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
-		navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); await c.resume(); const o = c.createOscillator(), d = c.createMediaStreamDestination(); o.connect(d); o.start(); return d.stream; };
+		// A microphone that needs no sound hardware (a laptop with its lid
+		// closed has none, nor may CI's machines).
+		navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }], getAudioTracks: () => [{ readyState: "live" }] });
+		window.AudioContext = class {
+			sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => { throw new Error("none"); } };
+			async resume() {}
+			async close() {}
+			createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+			createGain() { return { gain: {}, connect() {} }; }
+			createScriptProcessor() {
+				let beat;
+				const node = {
+					connect() { beat = setInterval(() => node.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(1600).fill(0.1) } }), 100); },
+					disconnect() { clearInterval(beat); },
+				};
+				return node;
+			}
+		};
 		const real = window.fetch; window.held = 0; window.freed = 0;
 		window.fetch = async (u, o) => {
 			const res = await real(u, o);
