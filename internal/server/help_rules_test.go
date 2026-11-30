@@ -884,7 +884,6 @@ func TestUndoingABuildNeverResumesIt(t *testing.T) {
 			live, ctl := fakeBins(t)
 			e, _, idea, item := buildingEmailWork(t)
 			st := e.s.st
-			st.EditIdea(idea, func(x *store.Idea) error { x.SessionName = idea + "-1"; return nil })
 			touch(live, idea+"-1", "")
 			st.PatchSession("sid-build777", store.SessionPatch{State: store.Str(state), Cwd: store.Str(t.TempDir())})
 			mustAsk(t, e, item, "How far along?", store.ViaOwn)

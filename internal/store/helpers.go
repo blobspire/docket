@@ -227,7 +227,7 @@ func (s *Store) StopRun(name string, onlyIdle bool) {
 func (s *Store) RaiseRun(name string) bool {
 	ok := false
 	err := s.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`UPDATE helper_runs SET state='up', raised_at=?, raises=raises+1 WHERE name=? AND (state<>'stop' OR only_idle=1)
+		res, err := tx.Exec(`UPDATE helper_runs SET state='up', raised_before=raised_at, raised_at=?, raises=raises+1 WHERE name=? AND (state<>'stop' OR only_idle=1)
 			AND name=(SELECT run FROM helpers WHERE id=helper_id)`, now(), name)
 		if err != nil {
 			return err
@@ -242,7 +242,7 @@ func (s *Store) RaiseRun(name string) bool {
 // RaiseOver records that a try at starting or resuming a run's session is
 // over for certain: it worked, or nothing came of it.
 func (s *Store) RaiseOver(name string) {
-	s.DB.Exec(`UPDATE helper_runs SET raised_at=0 WHERE name=?`, name)
+	s.DB.Exec(`UPDATE helper_runs SET raised_at=raised_before, raised_before=0 WHERE name=?`, name)
 }
 
 // StopTried records how a try at stopping a run went. then is the run as it

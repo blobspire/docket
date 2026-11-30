@@ -60,8 +60,12 @@ func (s *Server) Decide(id string, a Action) error {
 	before, _, _ := s.st.GetItem(id)
 	err := s.decide(id, a)
 	if err == nil && before.ID != "" {
-		s.ideaDecided(before, a)  // a proposal's idea follows what was decided
-		s.emailDecided(before, a) // and an email reply's thread does too
+		err = s.ideaDecided(before, a) // a proposal's idea follows what was decided
+		s.emailDecided(before, a)      // and an email reply's thread does too
+		if err != nil {
+			s.log.Printf("item %s: %s: its idea: %v", before.ID, a.Kind, err)
+			err = fmt.Errorf("that's recorded, but docket couldn't update its idea, so a build could still be running (%w). Undo or reopen this, then do it again", err)
+		}
 	}
 	return err
 }
@@ -654,12 +658,6 @@ func (s *Server) movedOn(sess store.Session) string {
 	}
 	if !store.IsHelper(sess.Idea) {
 		if s.st.CalledOff(sess) {
-			return "that work was called off"
-		}
-		// One called off before docket kept track of that: nothing an email
-		// led to is being built now, and it isn't the idea's session.
-		if i, ok, err := s.st.GetIdea(sess.Idea); err == nil && ok && i.FromEmail() && sess.Run == "" && i.SessionID != sess.ID &&
-			slices.Contains([]string{store.IdeaProposed, store.IdeaSaved, store.IdeaDismissed}, i.Status) {
 			return "that work was called off"
 		}
 		return ""

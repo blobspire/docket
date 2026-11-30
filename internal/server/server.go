@@ -36,9 +36,6 @@ type Server struct {
 	pullKick       map[string]chan struct{}
 
 	finishMu sync.Mutex // one dictation finishes at a time
-
-	callOffMu sync.Mutex
-	callOffs  map[string]lateCallOff // by idea: what couldn't be recorded yet
 	// startFn starts a session on a local or pull machine (tests replace it).
 	startFn func(ctx context.Context, m Machine, prompt string, args []string) error
 	// hold is how long a delivery carrying the human's decision waits before

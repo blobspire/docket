@@ -481,7 +481,7 @@ code { font-family: var(--mono); font-size: .9em; }
 body.sheet-open .fab, body.ds-open .fab, .sheet-page ~ .fab { display: none; }
 body:has(.updated:not([hidden])) .fab { bottom: 84px; }
 .dscrim { position: fixed; inset: 0; z-index: 25; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 16px; animation: fade .16s ease-out; }
-.dsheet { width: min(560px, 100%); display: grid; gap: 14px; padding: 18px 18px 16px; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); animation: pop .22s cubic-bezier(.2, .8, .2, 1); }
+.dsheet { width: min(560px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 14px; padding: 18px 18px 16px; border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); animation: pop .22s cubic-bezier(.2, .8, .2, 1); }
 .ds-h { display: flex; align-items: center; gap: 10px; }
 .ds-h h3 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.015em; }
 .ds-h select { margin-left: auto; max-width: 52%; font: inherit; font-size: 14px; color: var(--fg); background: var(--surface); border: 1px solid var(--line-2); border-radius: 9px; padding: 6px 8px; }

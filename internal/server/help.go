@@ -174,7 +174,7 @@ func (s *Server) ownTarget(it store.Item) (t askTarget, ready, ok bool) {
 		return t, false, false
 	}
 	m, ok := s.cfg.Machine(sess.Machine)
-	if !ok {
+	if !ok || s.movedOn(sess) != "" {
 		return t, false, false
 	}
 	t = askTarget{Via: store.ViaOwn, Label: "The agent that filed it"}
@@ -440,13 +440,15 @@ func (s *Server) noteReach() {
 	}
 	s.reachAt = now
 	for _, m := range s.cfg.Machines {
-		switch since := s.st.Get(reachKey + m.Name); {
+		since := s.st.Get(reachKey + m.Name)
+		at, _ := strconv.ParseInt(since, 10, 64)
+		switch {
 		case !s.upNow(m):
 			if since != "" {
 				s.st.Set(reachKey+m.Name, "")
 			}
-		case since == "":
-			s.st.Set(reachKey+m.Name, strconv.FormatInt(time.Now().Unix(), 10))
+		case at == 0 || at > now: // (the clock was set back)
+			s.st.Set(reachKey+m.Name, strconv.FormatInt(now, 10))
 		}
 	}
 }

@@ -257,7 +257,6 @@ func TestAnAnswerFollowsItsSession(t *testing.T) {
 		fakeBins(t)
 		e, _, idea, _ := buildingEmailWork(t)
 		st := e.s.st
-		st.EditIdea(idea, func(x *store.Idea) error { x.SessionName = idea + "-1"; return nil })
 		env := map[string]string{"DOCKET_IDEA": idea, "DOCKET_RUN": idea + "-1"}
 		e.sendFrom(t, "box", record.Record{Event: "SessionEnd", SessionID: "sid-build777", Env: env})
 		e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: "sid-cleared7", Cwd: "/w", Env: env})

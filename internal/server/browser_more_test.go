@@ -1009,3 +1009,338 @@ func TestPageAShortcutPressedAgainWorks(t *testing.T) {
 		}
 	})
 }
+
+// press presses a key that isn't a letter or a digit. (With text, it types
+// that.)
+func (b *browser) press(key, code, text string, vk, modifiers int) {
+	down := map[string]any{"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": modifiers}
+	if text != "" {
+		down["text"] = text
+	}
+	b.call("Input.dispatchKeyEvent", down)
+	b.call("Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk})
+}
+
+// slowStorage makes the browser's storage take ms longer.
+func (b *browser) slowStorage(ms int) {
+	b.js(fmt.Sprintf(`Object.defineProperty(IDBTransaction.prototype, "oncomplete", { set(f) { this.addEventListener("complete", (e) => setTimeout(() => f(e), %d)); } }); 1`, ms))
+}
+
+// asked is what's been asked about dictating's item.
+func asked(t *testing.T, e *env) (out []string) {
+	t.Helper()
+	for range 4 {
+		time.Sleep(300 * time.Millisecond)
+		e.s.ideasTick(e.ctx)
+	}
+	talk, _ := e.s.st.TalkOn("dk-brow0001")
+	for _, m := range talk {
+		if m.Who == "you" {
+			out = append(out, m.Text)
+		}
+	}
+	return out
+}
+
+// What you said is never left out: Send waits for it to be in the box, and a
+// look for it that fails isn't the last. Sent, it's all there, once.
+func TestPageSendWaitsForWhatYouSaid(t *testing.T) {
+	const looked = `/^\/dictation\/dict-[a-z0-9]+$/.test(String(u)) && !(o && o.method === "POST")`
+	for how, meanwhile := range map[string]string{
+		"held":   `window.wordsHeld = true`,
+		"failed": `{ const f = window.fetch; window.lost = 0; window.fetch = async (u, o) => { if (window.lost < 2 && ` + looked + `) { window.lost++; throw new TypeError("no"); } return f(u, o); }; }`,
+	} {
+		t.Run(how, func(t *testing.T) {
+			e, b := dictating(t)
+			b.js(meanwhile)
+			b.record(true)
+			b.click("#ds-rec")
+			b.js(popText + `.focus()`)
+			b.typeText("but keep run 7")
+			if how == "held" {
+				b.until("its words are ready", `window.waits`)
+				b.click("#ds-send")
+				b.until("it says why not", `document.querySelector("#ds-err").textContent.includes("isn't here yet")`)
+				b.js(`window.wordsHeld = false`)
+			}
+			b.until("its words are here", popText+`.value === "DELETE THE OLD RUNS\n\nbut keep run 7"`)
+			b.click("#ds-send")
+			b.until("it's sent", popTitle+`.includes("closed")`)
+			if got := asked(t, e); len(got) != 1 || got[0] != "DELETE THE OLD RUNS\n\nbut keep run 7" {
+				t.Fatalf("asked %q", got)
+			}
+		})
+	}
+	t.Run("sent as soon as it can be", func(t *testing.T) {
+		e, b := dictating(t)
+		b.record(true)
+		b.click("#ds-rec")
+		b.js(popText + `.focus()`)
+		b.typeText("but keep run 7")
+		for range 40 {
+			if b.js(popTitle+`.includes("closed")`) == "true" {
+				break
+			}
+			b.js(`document.querySelector("#ds-send").click()`)
+			time.Sleep(50 * time.Millisecond)
+		}
+		if got := asked(t, e); len(got) != 1 || got[0] != "DELETE THE OLD RUNS\n\nbut keep run 7" {
+			t.Fatalf("asked %q", got)
+		}
+	})
+}
+
+// What you change while your words are being made out stays changed.
+func TestPageEditsWhileTranscribingStay(t *testing.T) {
+	for edited, want := range map[string]string{
+		"Look at run 12":           "Look at run 12\n\nDELETE THE OLD RUNS",
+		"Look at run 1 and then 2": "Look at run 1\n\nDELETE THE OLD RUNS\n\nand then 2",
+		"Check run 1":              "Check run 1\n\nDELETE THE OLD RUNS",
+		"":                         "DELETE THE OLD RUNS",
+		"Look at run 1":            "Look at run 1\n\nDELETE THE OLD RUNS",
+	} {
+		t.Run(strings.ReplaceAll("to "+edited, " ", "-"), func(t *testing.T) {
+			_, b := dictating(t)
+			b.js(`window.wordsHeld = true`)
+			b.record(true)
+			b.js(popText + `.focus()`)
+			b.typeText("Look at run 1")
+			b.click("#ds-rec")
+			b.until("its words are ready", `window.waits`)
+			b.js(fmt.Sprintf(`%s.value = %q; window.wordsHeld = false`, popText, edited))
+			b.until("they're here", popText+`.value.includes("DELETE")`)
+			if got := b.js(popText + `.value`); got != want {
+				t.Errorf("it says %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// On slow storage, stopping takes a while. A second press meanwhile does
+// nothing, and what you've opened since isn't touched.
+func TestPageStoppingSlowly(t *testing.T) {
+	for _, button := range []string{"#ds-send", "#ds-rec"} {
+		t.Run("pressed twice/"+button[1:], func(t *testing.T) {
+			e, b := dictating(t)
+			b.js(`{ window.mics = 0; const g = navigator.mediaDevices.getUserMedia; navigator.mediaDevices.getUserMedia = async (o) => { const s = await g(o); window.mics++; return { getTracks: () => [{ stop() { window.mics--; } }], getAudioTracks: s.getAudioTracks }; }; }`)
+			b.slowStorage(100)
+			b.record(button == "#ds-rec")
+			b.js(popText + `.focus()`)
+			b.typeText("Typed too.")
+			b.js(fmt.Sprintf(`{ const x = document.querySelector(%q); x.click(); setTimeout(() => x.click(), 60); }`, button))
+			time.Sleep(2500 * time.Millisecond)
+			if b.js(recording) == "true" || b.js(`window.mics`) != "0" {
+				t.Errorf("it's recording again: microphones on: %s", b.js(`window.mics`))
+			}
+			if button == "#ds-send" {
+				if got := asked(t, e); len(got) != 1 || got[0] != "Typed too.\n\nDELETE THE OLD RUNS" {
+					t.Errorf("asked %q", got)
+				}
+			} else if ds, _ := e.s.st.RecentDictations(0); len(ds) != 1 {
+				t.Errorf("%d dictations", len(ds))
+			}
+		})
+	}
+	t.Run("closed, and another opened", func(t *testing.T) {
+		e, b := dictating(t)
+		b.slowStorage(100)
+		b.record(true)
+		b.js(`document.querySelector("#ds-rec").click(); setTimeout(() => { document.querySelector("[data-ds-close]").click(); ` + another + `; }, 40)`)
+		b.until("the other's open", `document.querySelector("#ds-it").textContent === "Another item"`)
+		b.js(popText + `.focus()`)
+		b.typeText("Mine")
+		b.until("the first is saved", `document.body.innerText.includes("it's on the Ideas page")`)
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if ds, _ := e.s.st.RecentDictations(0); len(ds) == 1 && ds[0].Status == store.DictDraft {
+				break
+			}
+		}
+		b.settle()
+		if got := b.js(`document.querySelector("#ds-it").textContent + ": " + ` + popText + `.value + " / " + document.querySelector("#ds-rec").disabled`); got != "Another item: Mine / false" {
+			t.Errorf("the other item's pop-up: %s", got)
+		}
+		if got := asked(t, e); len(got) != 0 {
+			t.Errorf("asked %q", got)
+		}
+	})
+}
+
+// While a checked dictation is sent, nothing can be typed or said. If that
+// fails, it can be, and sent again. If you close it first, it isn't called a
+// draft.
+func TestPageACheckedDictationIsSent(t *testing.T) {
+	checked := func(t *testing.T) (*env, *browser) {
+		e, b := dictating(t)
+		b.record(true)
+		b.click("#ds-rec")
+		b.until("its words are here", popText+`.value === "DELETE THE OLD RUNS"`)
+		return e, b
+	}
+	const state = `[document.querySelector("#ds-send").disabled, ` + popText + `.readOnly, document.querySelector("#ds-rec").disabled].join()`
+	t.Run("failed", func(t *testing.T) {
+		e, b := checked(t)
+		b.js(`{ const f = window.fetch; window.fails = true; window.fetch = async (u, o) => { if (window.fails && String(u).endsWith("/do/send")) { window.came = 1; await new Promise((ok) => setTimeout(ok, 1500)); throw new Error("no"); } return f(u, o); }; }`)
+		b.click("#ds-send")
+		b.until("it's on its way", `window.came`)
+		if got := b.js(state); got != "true,true,true" {
+			t.Errorf("while it's sent: %s", got)
+		}
+		b.until("it says so", `document.querySelector("#ds-err").textContent`)
+		if got := b.js(state); got != "false,false,false" {
+			t.Errorf("once it's failed: %s", got)
+		}
+		b.js(popText + `.focus()`)
+		b.typeText(" now")
+		b.js(`window.fails = false`)
+		b.click("#ds-send")
+		b.until("it's sent", popTitle+`.includes("closed")`)
+		if got := asked(t, e); len(got) != 1 || got[0] != "DELETE THE OLD RUNS now" {
+			t.Fatalf("asked %q", got)
+		}
+	})
+	t.Run("closed meanwhile", func(t *testing.T) {
+		_, b := checked(t)
+		b.slowly("/do/send", 1000)
+		b.click("#ds-send")
+		b.until("it's on its way", `window.came`)
+		b.js(`window.said = ""; new MutationObserver(() => { window.said += document.querySelector("#toast-t").textContent; }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.until("it's sent", `document.body.innerText.includes("Asked. The answer")`)
+		if got := b.js(`window.said`); strings.Contains(got, "draft") {
+			t.Errorf("it said %q", got)
+		}
+	})
+}
+
+// A focused button keeps its own Space, right after typing too.
+func TestPageSpaceOnAButtonAfterTyping(t *testing.T) {
+	tabTo := func(t *testing.T, b *browser, button string) {
+		t.Helper()
+		for n := 0; n < 5 && b.js(`document.activeElement.matches("`+button+`")`) != "true"; n++ {
+			b.press("Tab", "Tab", "", 9, 0)
+			time.Sleep(100 * time.Millisecond)
+		}
+		if b.js(`document.activeElement.matches("`+button+`")`) != "true" {
+			t.Fatalf("can't get to it: on %s", b.js(`document.activeElement.outerHTML.slice(0, 200)`))
+		}
+		b.press(" ", "Space", " ", 32, 0)
+	}
+	t.Run("reply", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			b.still()
+			open()
+			b.click(".sheet [data-reply-open]")
+			b.keys("ok", 10*time.Millisecond)
+			tabTo(t, b, ".sheet .ans .send")
+			b.until("it's sent", `document.body.innerText.includes("Sent")`)
+			if it, _, _ := b.e.s.st.GetItem(id); it.Answer != "ok" {
+				t.Fatalf("sent %q", it.Answer)
+			}
+		})
+	})
+	t.Run("note", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			b.still()
+			open()
+			b.keys("w", 0)
+			b.until("the note opens", `!document.querySelector("#nscrim").hidden`)
+			b.js(`document.querySelector("#note-ta").focus()`)
+			b.keys("no", 10*time.Millisecond)
+			tabTo(t, b, "#note .pri")
+			for end := time.Now().Add(8 * time.Second); b.decisions(id) == "" && time.Now().Before(end); {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if got := b.decisions(id); got != "noise " {
+				t.Fatalf("decisions: %q", got)
+			}
+		})
+	})
+}
+
+// Shift, on its way to a shortcut, isn't typing. Nor does the wait start
+// again on the next page once a shortcut has worked.
+func TestPageShortcutsComeBack(t *testing.T) {
+	ask := func(b *browser) {
+		b.slowly("/act", 100)
+		b.popUp()
+		b.keys("Is it ok?", 5*time.Millisecond)
+		b.cmdEnter()
+		b.until("it closes", popTitle+`.includes("closed")`)
+	}
+	const helpUp = `!document.querySelector(".help").hidden`
+	t.Run("shift", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			open()
+			ask(b)
+			for n := 0; n < 5 && b.js(helpUp) != "true"; n++ {
+				b.call("Input.dispatchKeyEvent", map[string]any{"type": "rawKeyDown", "key": "Shift", "code": "ShiftLeft", "windowsVirtualKeyCode": 16, "modifiers": 8})
+				time.Sleep(60 * time.Millisecond)
+				b.press("?", "Slash", "?", 191, 8)
+				time.Sleep(640 * time.Millisecond)
+			}
+			if b.js(helpUp) != "true" {
+				t.Fatal("? pressed every 700 ms never works")
+			}
+		})
+	})
+	t.Run("next-page", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			open()
+			ask(b)
+			time.Sleep(1200 * time.Millisecond)
+			b.keys("?", 0)
+			b.until("a shortcut works", helpUp)
+			b.call("Page.navigate", map[string]any{"url": b.url + "/stash"})
+			b.until("the next page", `location.pathname === "/stash" && document.readyState === "complete"`)
+			b.keys("?", 0)
+			b.until("one works there at once", helpUp)
+		})
+	})
+}
+
+// The box the changes to a draft were typed in can be gone by the time
+// they've been sent. They're still sent, and forgotten.
+func TestPageChangesSentAfterTheirBoxHasGone(t *testing.T) {
+	for _, view := range []string{"overlay", "page"} {
+		t.Run(view, func(t *testing.T) {
+			e, f, _, th := replyEnv(t)
+			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
+				t.Fatal(err)
+			}
+			e.runDrafts()
+			b := newBrowser(t, e)
+			b.show(view, th.ItemID)
+			b.slowly("/revise", 2500)
+			b.click(".sheet [data-email-revise-open]")
+			b.typeText("shorter please")
+			b.cmdEnter()
+			b.until("the server has it", `window.came`)
+			b.js(`document.querySelector('.sheet [data-part="dk-revise"]').remove()`)
+			b.until("it says so", `document.body.innerText.includes("Asked for the changes")`)
+			if got := b.js(`JSON.stringify(Object.entries(sessionStorage).filter(([k, v]) => k.includes("revise") && v.includes("shorter")))`); got != "[]" {
+				t.Errorf("kept as if it hadn't been sent: %s", got)
+			}
+		})
+	}
+}
+
+// On a small screen, the pop-up scrolls, so you can get to all of it.
+func TestPageThePopUpFitsSideways(t *testing.T) {
+	for _, size := range [][2]int{{667, 375}, {844, 390}, {375, 380}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			_, b := dictating(t)
+			b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": size[0], "height": size[1], "deviceScaleFactor": 2, "mobile": false})
+			b.show("page", "dk-brow0001")
+			b.popUp()
+			time.Sleep(900 * time.Millisecond) // it slides in
+			for _, what := range []string{"[data-ds-close]", "#ds-send"} {
+				b.js(`document.querySelector("` + what + `").scrollIntoView({ block: "center" })`)
+				time.Sleep(200 * time.Millisecond)
+				if got := b.js(`(() => { const r = document.querySelector("` + what + `").getBoundingClientRect(), e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return r.top >= 0 && r.bottom <= innerHeight && !!e && !!e.closest("` + what + `"); })()`); got != "true" {
+					t.Errorf("you can't get to %s", what)
+				}
+			}
+		})
+	}
+}

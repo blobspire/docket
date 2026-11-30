@@ -29,8 +29,13 @@ func buildingEmailWork(t *testing.T) (e *env, f *fakeModel, idea, item string) {
 		t.Fatal(err)
 	}
 	e.s.startEmailBuilds()
-	st.PatchSession("sid-build777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w"), Idea: store.Str(idea)})
-	st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.SessionID = store.IdeaBuilding, "sid-build777"; return nil })
+	st.PatchSession("sid-build777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("busy"), HasPlugin: store.Bool(true), Cwd: store.Str("/w"), Idea: store.Str(idea), Run: store.Str(idea + "-1")})
+	if _, err := st.ClaimIdea(idea, func(x *store.Idea) error {
+		x.Status, x.SessionID, x.SessionName, x.Machine = store.IdeaBuilding, "sid-build777", idea+"-1", "box"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	return e, f, idea, i.ItemID
 }
 

@@ -307,14 +307,22 @@ func TestAClaimedHelperIsntResumed(t *testing.T) {
 
 // ---- calling work off ------------------------------------------------------------
 
+func theIdea(t *testing.T, e *env, id string) store.Idea {
+	t.Helper()
+	i, ok, err := e.s.st.GetIdea(id)
+	if !ok || err != nil {
+		t.Fatal(id, err)
+	}
+	return i
+}
+
 // An ordinary agent that took up a saved plan only loses the idea when the
 // human takes that back. Its other work goes on.
 func TestCallingOffLeavesOrdinaryAgentsAlone(t *testing.T) {
 	for how, undo := range map[string][2]Action{
-		"save, undo":     {{Kind: "choose", Option: 1}, {Kind: "undo"}},
-		"stash, reopen":  {{Kind: "stash"}, {Kind: "reopen"}},
-		"save, dismiss":  {{Kind: "choose", Option: 1}, {Kind: "dismiss"}},
-		"an older build": {{Kind: "choose", Option: 1}, {Kind: "undo"}},
+		"save, undo":    {{Kind: "choose", Option: 1}, {Kind: "undo"}},
+		"stash, reopen": {{Kind: "stash"}, {Kind: "reopen"}},
+		"save, dismiss": {{Kind: "choose", Option: 1}, {Kind: "dismiss"}},
 	} {
 		t.Run(strings.NewReplacer(" ", "-", ",", "").Replace(how), func(t *testing.T) {
 			e, _, th := workEnv(t, true)
@@ -329,9 +337,6 @@ func TestCallingOffLeavesOrdinaryAgentsAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			const sid = "sid-ordinary1"
-			if how == "an older build" { // one docket started, before this
-				st.EditIdea(idea, func(x *store.Idea) error { x.SessionName = idea + "-1"; return nil })
-			}
 			e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w"})
 			st.PatchSession(sid, store.SessionPatch{HasPlugin: store.Bool(true)})
 			take := ideaCmd("take", idea)
@@ -416,64 +421,182 @@ func TestCallingOffTakesBackWhatsOnItsWay(t *testing.T) {
 	}
 }
 
-// It's one step: when it can't all be recorded, nothing is, and docket tries
-// again, unless something has moved the idea on meanwhile.
-func TestACallOffThatCantBeRecordedIsTriedAgain(t *testing.T) {
-	for how, want := range map[string]string{"undo": store.IdeaProposed, "dismiss": store.IdeaDismissed, "done": store.IdeaDismissed, "stash": store.IdeaSaved} {
-		for _, since := range []string{"", "failed", "built", "decided", "another"} {
-			t.Run(how+"-"+since, func(t *testing.T) {
-				e, live, _, idea, item, ev := emailBuild(t, "box")
+// It's one step: when it can't all be recorded, nothing is, and the human is
+// told. Undoing or reopening it, and doing it again, then works.
+func TestACallOffThatCantBeRecordedSaysSo(t *testing.T) {
+	for how, again := range map[string]Action{"undo": {Kind: "dismiss"}, "dismiss": {Kind: "undo"}, "done": {Kind: "reopen"}, "stash": {Kind: "reopen"}} {
+		t.Run(how, func(t *testing.T) {
+			e, live, _, idea, item, ev := emailBuild(t, "box")
+			st := e.s.st
+			ev("SessionStart", record.Record{})
+			st.DB.Exec(`CREATE TRIGGER nope BEFORE INSERT ON helper_runs BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+			if err := e.s.Decide(item, Action{Kind: how}); err == nil || !strings.Contains(err.Error(), "still be running") || !strings.Contains(err.Error(), "disk full") {
+				t.Errorf("it says %v", err)
+			}
+			for range 3 {
+				e.s.ideasTick(e.ctx)
+			}
+			if i := theIdea(t, e, idea); i.Status != store.IdeaBuilding || i.SessionID != "sid-emailbuild" || len(liveSessions(live)) != 1 {
+				t.Fatalf("half of it was done: %+v, live %v", i, liveSessions(live))
+			}
+			st.DB.Exec(`DROP TRIGGER nope`)
+			for _, a := range []Action{again, {Kind: how}} {
+				if err := e.s.Decide(item, a); err != nil && len(liveSessions(live)) != 0 {
+					t.Fatalf("%s: %v", a.Kind, err)
+				}
+			}
+			if i := theIdea(t, e, idea); i.Status == store.IdeaBuilding || len(liveSessions(live)) != 0 || !st.CalledOff(store.Session{ID: "sid-emailbuild", Idea: idea}) {
+				t.Fatalf("done again: %+v, live %v", i, liveSessions(live))
+			}
+		})
+	}
+}
+
+// Every build started on the go-ahead is stopped, on its own machine,
+// whoever has the idea by then. An agent that took it up only loses it.
+func TestABuildIsStoppedWhoeverHasTheIdea(t *testing.T) {
+	for _, how := range []string{"undo", "dismiss", "stash"} {
+		for _, reported := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s-reported-%v", how, reported), func(t *testing.T) {
+				e, live, ctl, idea, item, ev := emailBuild(t, "lab")
 				st := e.s.st
-				ev("SessionStart", record.Record{})
-				st.DB.Exec(`CREATE TRIGGER nope BEFORE INSERT ON helper_runs BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+				if reported {
+					ev("SessionStart", record.Record{})
+					ev("cli.file", record.Record{Item: &record.Item{ID: "dk-oldbuild", Kind: "ask", Title: "Which login?", Project: "windward", Options: []string{"a", "b"}}})
+				}
+				st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.Error = store.IdeaFailed, "it looked that way"; return nil })
+				e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: "sid-ordinary1", Cwd: "/w"})
+				take := ideaCmd("take", idea)
+				take.Event, take.SessionID = "cli.idea", "sid-ordinary1"
+				e.sendFrom(t, "box", take)
+				if i := theIdea(t, e, idea); i.SessionID != "sid-ordinary1" || i.Machine != "box" || len(liveSessions(live)) != 1 {
+					t.Fatalf("setup: %+v, live %v", i, liveSessions(live))
+				}
 				if err := e.s.Decide(item, Action{Kind: how}); err != nil {
 					t.Fatal(err)
 				}
-				e.s.retryCallOffs()
-				if i, _, _ := st.GetIdea(idea); i.Status != store.IdeaBuilding || i.SessionID != "sid-emailbuild" || len(liveSessions(live)) != 1 {
-					t.Fatalf("half of it was done: %+v, live %v", i, liveSessions(live))
+				off := theIdea(t, e, idea)
+				if l := liveSessions(live); len(l) != 0 || off.SessionID != "" || !strings.Contains(readF(ctl, "ssh.log"), "'stop'") {
+					t.Fatalf("live %v; %+v", l, off)
 				}
-				want, off := want, true
-				st.EditIdea(idea, func(x *store.Idea) error {
-					switch since {
-					case "failed": // it only looks that way
-						x.Status = store.IdeaFailed
-					case "built":
-						if x.Status = store.IdeaBuilt; want != store.IdeaProposed {
-							want, off = store.IdeaBuilt, false // as if it had shipped first
-						}
-					case "decided":
-						x.Status, want, off = store.IdeaSaved, store.IdeaSaved, false
-					case "another":
-						x.SessionName, want, off = idea+"-2", store.IdeaBuilding, false
+				for range 3 {
+					ageAll(e, 61)
+					e.s.stopRuns(e.ctx)
+				}
+				ev("SessionStart", record.Record{})
+				ev("UserPromptSubmit", record.Record{})
+				ev("cli.idea", ideaCmd("done", idea))
+				if i := theIdea(t, e, idea); i.SessionID != "" || i.Status != off.Status {
+					t.Fatalf("it has the idea again: %+v", i)
+				}
+				if sess, _, _ := st.GetSession("sid-ordinary1"); sess.State == "ended" || st.CalledOff(store.Session{ID: "sid-ordinary1", Idea: idea}) {
+					t.Error("the agent that took it up was called off too")
+				}
+				if reported { // nor does an answer to what it asked resume it
+					st.PatchSession("sid-emailbuild", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(1), Cwd: store.Str("/w")})
+					if err := e.s.Decide("dk-oldbuild", Action{Kind: "choose", Option: 0}); err != nil {
+						t.Fatal(err)
 					}
-					return nil
-				})
-				st.DB.Exec(`DROP TRIGGER nope`)
-				if since == "" {
-					e.s.ideasTick(e.ctx)
-				} else {
-					e.s.retryCallOffs()
-				}
-				i, _, _ := st.GetIdea(idea)
-				if called := st.CalledOff(store.Session{ID: "sid-emailbuild", Idea: idea}); i.Status != want || called != off || (i.SessionID == "") != off || (len(liveSessions(live)) == 0) != off {
-					t.Fatalf("called off: %v, want %v; it's %+v, live %v", called, off, i, liveSessions(live))
-				}
-				if len(e.s.callOffs) != 0 {
-					t.Errorf("still to be tried: %+v", e.s.callOffs)
+					e.s.deliverAll(e.ctx)
+					if ds, _ := st.ItemDeliveries("dk-oldbuild"); ds[0].Status != "dropped" || len(liveSessions(live)) != 0 {
+						t.Fatalf("its answer is %s, live %v", ds[0].Status, liveSessions(live))
+					}
 				}
 			})
 		}
 	}
-	t.Run("decided-again", func(t *testing.T) {
-		e, live, _, idea, item, ev := emailBuild(t, "box")
-		ev("SessionStart", record.Record{})
-		e.s.st.DB.Exec(`CREATE TRIGGER nope BEFORE INSERT ON helper_runs BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
-		e.s.Decide(item, Action{Kind: "undo"})
-		e.s.st.DB.Exec(`DROP TRIGGER nope`)
-		e.s.Decide(item, Action{Kind: "choose", Option: 1})
-		if i, _, _ := e.s.st.GetIdea(idea); i.Status != store.IdeaSaved || len(liveSessions(live)) != 0 || len(e.s.callOffs) != 0 {
-			t.Fatalf("saved for later instead: %+v, live %v, still to be tried %+v", i, liveSessions(live), e.s.callOffs)
+}
+
+// researched is an email's idea saved for later, then researched from the
+// Ideas page, whose session has proposed its own plan (dk-itsplan1) and
+// asked something else (dk-itsask01).
+func researched(t *testing.T) (e *env, live, idea, sid string) {
+	t.Helper()
+	live, _ = fakeBins(t)
+	e, _, th := workEnv(t, true)
+	dir := t.TempDir()
+	e.s.st.SetDir("box", dir, "windward")
+	e.s.hold = 0
+	idea, _ = e.s.st.ThreadIdea(th.ID)
+	if err := e.s.Decide(theIdea(t, e, idea).ItemID, Action{Kind: "choose", Option: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.doIdeaAct(e.ctx, theIdea(t, e, idea), "research"); err != nil {
+		t.Fatal(err)
+	}
+	e.s.placeIdeas(e.ctx)
+	sid = "sid-research1"
+	env := map[string]string{"DOCKET_IDEA": idea, "DOCKET_RUN": theIdea(t, e, idea).SessionName}
+	send := func(r record.Record) { r.SessionID, r.Cwd, r.Env = sid, dir, env; e.sendFrom(t, "box", r) }
+	send(record.Record{Event: "SessionStart"})
+	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "windward", Options: []string{"a", "b"}}})
+	if i := theIdea(t, e, idea); i.ItemID != "dk-itsplan1" || i.SessionID != sid || i.Status != store.IdeaProposed || len(liveSessions(live)) != 1 {
+		t.Fatalf("setup: %+v, live %v", i, liveSessions(live))
+	}
+	return
+}
+
+// Only a build of docket's own proposal is called off. Research, and the
+// plan it led to, go on as they would for any idea, whatever's pressed.
+func TestResearchIsntCalledOff(t *testing.T) {
+	act := func(t *testing.T, e *env, idea, how string) {
+		t.Helper()
+		if err := e.s.doIdeaAct(e.ctx, theIdea(t, e, idea), how); err != nil {
+			t.Fatalf("%s on the Ideas page: %v", how, err)
+		}
+	}
+	decide := func(t *testing.T, e *env, item string, a Action) {
+		t.Helper()
+		if err := e.s.Decide(item, a); err != nil {
+			t.Fatalf("%s on %s: %v", a.Kind, item, err)
+		}
+	}
+	delivered := func(t *testing.T, e *env, item, text string) {
+		t.Helper()
+		e.s.deliverAll(e.ctx)
+		ds, _ := e.s.st.ItemDeliveries(item)
+		for _, d := range ds {
+			if strings.Contains(d.Text, text) && d.Status != "dropped" {
+				return
+			}
+		}
+		t.Fatalf("%q didn't reach it: %+v", text, ds)
+	}
+	for _, c := range [][2]string{{"dismiss", "save"}, {"stash", "dismiss"}} {
+		t.Run("its plan, put away twice, then built/"+c[0]+"-"+c[1], func(t *testing.T) {
+			e, live, idea, sid := researched(t)
+			decide(t, e, "dk-itsplan1", Action{Kind: c[0]})
+			act(t, e, idea, c[1])
+			decide(t, e, "dk-itsplan1", Action{Kind: "reopen"})
+			decide(t, e, "dk-itsplan1", Action{Kind: "choose", Option: 0})
+			delivered(t, e, "dk-itsplan1", ProposeBuild)
+			if i := theIdea(t, e, idea); i.Status != store.IdeaBuilding || i.SessionID != sid || len(liveSessions(live)) != 1 {
+				t.Fatalf("%+v, live %v", i, liveSessions(live))
+			}
+		})
+	}
+	t.Run("researched again, and not after all", func(t *testing.T) {
+		e, live, idea, _ := researched(t)
+		decide(t, e, "dk-itsplan1", Action{Kind: "choose", Option: 1})
+		act(t, e, idea, "research")
+		act(t, e, idea, "save")
+		decide(t, e, "dk-itsask01", Action{Kind: "choose", Option: 0})
+		delivered(t, e, "dk-itsask01", "Chose")
+		if len(liveSessions(live)) != 1 {
+			t.Fatalf("live %v", liveSessions(live))
+		}
+	})
+	t.Run("its build looked as if it failed", func(t *testing.T) {
+		e, live, idea, sid := researched(t)
+		decide(t, e, "dk-itsplan1", Action{Kind: "choose", Option: 0})
+		e.s.st.EditIdea(idea, func(x *store.Idea) error { x.Status = store.IdeaFailed; return nil })
+		act(t, e, idea, "dismiss")
+		decide(t, e, "dk-itsplan1", Action{Kind: "reopen"})
+		decide(t, e, "dk-itsask01", Action{Kind: "choose", Option: 0})
+		delivered(t, e, "dk-itsask01", "Chose")
+		if i := theIdea(t, e, idea); i.SessionID != sid || len(liveSessions(live)) != 1 {
+			t.Fatalf("%+v, live %v", i, liveSessions(live))
 		}
 	})
 }
@@ -545,7 +668,7 @@ func TestTheIdeasPageCallsOffABuild(t *testing.T) {
 				ev("SessionStart", record.Record{})
 				ev("cli.idea", ideaCmd("done", idea))
 				now, _, _ := st.GetIdea(idea)
-				if len(liveSessions(live)) != 0 || now.SessionID != "" || now.Status != off.Status || off.Status != map[string]string{"save": store.IdeaSaved, "dismiss": store.IdeaDismissed}[how] {
+				if len(liveSessions(live)) != 0 || now.SessionID != off.SessionID || reported != (off.SessionID != "") || now.Status != off.Status || off.Status != map[string]string{"save": store.IdeaSaved, "dismiss": store.IdeaDismissed}[how] {
 					t.Fatalf("live %v; it was %+v, and it's %+v", liveSessions(live), off, now)
 				}
 				if sess, ok := e.s.buildSession(mustItem(t, e, item)); ok {
@@ -571,35 +694,128 @@ func TestTheIdeasPageCallsOffABuild(t *testing.T) {
 	}
 }
 
-// Taking back the go-ahead stops a build that says it's done, and it can be
-// built again.
-func TestABuildThatSaysItsDoneCanBeCalledOff(t *testing.T) {
-	e, live, _, idea, item, ev := emailBuild(t, "box")
-	st := e.s.st
-	ev("SessionStart", record.Record{})
-	ev("cli.idea", ideaCmd("done", idea))
-	before, _, _ := st.GetIdea(idea)
-	if before.Status != store.IdeaBuilt || len(liveSessions(live)) != 1 {
-		t.Fatalf("setup: %s, live %v", before.Status, liveSessions(live))
+// An agent can say it has shipped, and go on working. Taking back the
+// go-ahead stops it. But what shipped stays that way, whatever's done with
+// its proposal after that (the reply to the email says what became of it),
+// and it's only built again if the human says so again.
+func TestShippedWorkStaysShipped(t *testing.T) {
+	setup := func(t *testing.T) (e *env, live, idea, item string, ev func(string, record.Record)) {
+		e, live, _, idea, item, ev = emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		ev("cli.idea", ideaCmd("done", idea))
+		if i := theIdea(t, e, idea); i.Status != store.IdeaBuilt || len(liveSessions(live)) != 1 {
+			t.Fatalf("setup: %+v, live %v", i, liveSessions(live))
+		}
+		if err := e.s.Decide(item, Action{Kind: "reopen"}); err != nil {
+			t.Fatal(err)
+		}
+		if i := theIdea(t, e, idea); mustItem(t, e, item).Status != "open" || i.Status != store.IdeaBuilt || len(liveSessions(live)) != 0 {
+			t.Fatalf("reopened: %s, %+v, live %v", mustItem(t, e, item).Status, i, liveSessions(live))
+		}
+		// (It still has its answer, but it isn't who to ask any more.)
+		if sess, ok := e.s.buildSession(mustItem(t, e, item)); ok {
+			t.Errorf("%s counts as the approved build", sess.ID)
+		}
+		e.s.st.DB.Exec(`UPDATE ideas SET ended_at=ended_at-60`)
+		return
 	}
-	if err := e.s.Decide(item, Action{Kind: "reopen"}); err != nil {
-		t.Fatal(err)
+	for _, then := range []Action{{Kind: "undo"}, {Kind: "done"}, {Kind: "dismiss"}, {Kind: "stash"}, {Kind: "choose", Option: 1}} {
+		t.Run(then.Kind, func(t *testing.T) {
+			e, live, idea, item, _ := setup(t)
+			if err := e.s.Decide(item, then); err != nil {
+				t.Fatal(err)
+			}
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+			if i := theIdea(t, e, idea); i.Status != store.IdeaBuilt || len(liveSessions(live)) != 0 {
+				t.Fatalf("%+v, live %v", i, liveSessions(live))
+			}
+		})
 	}
-	for mustItem(t, e, item).Status != "open" {
+	t.Run("built again", func(t *testing.T) {
+		e, live, idea, item, ev := setup(t)
+		was := theIdea(t, e, idea)
+		if err := e.s.Decide(item, Action{Kind: "choose", Option: 0}); err != nil {
+			t.Fatal(err)
+		}
+		e.s.hold = time.Minute // the Undo window
+		e.s.startEmailBuilds()
+		if i := theIdea(t, e, idea); i.Status != store.IdeaBuilt {
+			t.Fatalf("in the Undo window: %+v", i)
+		}
+		e.s.hold = 0
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		i := theIdea(t, e, idea)
+		if l := liveSessions(live); len(l) != 1 || l[0] == was.SessionName || i.SessionName != l[0] || i.Status != store.IdeaStarting {
+			t.Fatalf("built again: %+v, live %v", i, l)
+		}
+		ev("SessionStart", record.Record{}) // the first one
+		if i := theIdea(t, e, idea); i.SessionID != "" {
+			t.Fatalf("the first one has it: %+v", i)
+		}
 		if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if i, _, _ := st.GetIdea(idea); len(liveSessions(live)) != 0 || i.Status != store.IdeaProposed {
-		t.Fatalf("reopened: %s, live %v", i.Status, liveSessions(live))
-	}
-	if err := e.s.Decide(item, Action{Kind: "choose", Option: 0}); err != nil {
+		if i := theIdea(t, e, idea); i.Status != store.IdeaProposed || len(liveSessions(live)) != 0 {
+			t.Fatalf("undone: %+v, live %v", i, liveSessions(live))
+		}
+	})
+	t.Run("just shipped", func(t *testing.T) { // its item is only then closed
+		e, live, _, idea, item, ev := emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		e.s.st.EditIdea(idea, func(x *store.Idea) error { x.Status = store.IdeaBuilt; return nil })
+		e.s.startEmailBuilds()
+		e.s.placeIdeas(e.ctx)
+		if i := theIdea(t, e, idea); i.Status != store.IdeaBuilt || len(liveSessions(live)) != 1 || mustItem(t, e, item).Status != "answered" {
+			t.Fatalf("%+v, live %v", i, liveSessions(live))
+		}
+	})
+}
+
+// An Undo that comes just before a build is queued wins.
+func TestAnUndoneBuildIsntQueued(t *testing.T) {
+	e, _, th := workEnv(t, true)
+	st := e.s.st
+	e.s.hold = 0
+	idea, _ := st.ThreadIdea(th.ID)
+	i := theIdea(t, e, idea)
+	if err := e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 0}); err != nil {
 		t.Fatal(err)
 	}
-	e.s.startEmailBuilds()
-	e.s.placeIdeas(e.ctx)
-	if l := liveSessions(live); len(l) != 1 || l[0] == before.SessionName {
-		t.Fatalf("built again: %v", l)
+	approved := mustItem(t, e, i.ItemID)
+	for _, a := range []Action{{Kind: "undo"}, {Kind: "choose", Option: 1}} {
+		if err := e.s.Decide(i.ItemID, a); err != nil {
+			t.Fatal(err)
+		}
+		// (The second answer comes in the same second as the first.)
+		st.DB.Exec(`UPDATE items SET answered_at=? WHERE id=? AND status='answered'`, approved.AnsweredAt, i.ItemID)
+		st.QueueBuild(theIdea(t, e, idea), approved)
+		if now := theIdea(t, e, idea); now.Status == store.IdeaQueued {
+			t.Fatalf("after %s: %+v", a.Kind, now)
+		}
+	}
+	// Nor is one whose idea has moved on.
+	e.s.Decide(i.ItemID, Action{Kind: "undo"})
+	e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 0})
+	then := theIdea(t, e, idea)
+	for what, edit := range map[string]func(*store.Idea){
+		"saved":     func(x *store.Idea) { x.Status = store.IdeaSaved },
+		"an agent":  func(x *store.Idea) { x.SessionID = "s-someone01" },
+		"its plan":  func(x *store.Idea) { x.ItemID = "dk-itsplan1" },
+		"as it was": func(*store.Idea) {},
+	} {
+		st.EditIdea(idea, func(x *store.Idea) error {
+			x.Status, x.SessionID, x.ItemID = then.Status, then.SessionID, then.ItemID
+			edit(x)
+			return nil
+		})
+		st.QueueBuild(then, mustItem(t, e, i.ItemID))
+		if now := theIdea(t, e, idea); (now.Status == store.IdeaQueued) != (what == "as it was") {
+			t.Errorf("%s: %+v", what, now)
+		}
 	}
 }
 
@@ -608,7 +824,6 @@ func TestABuildThatSaysItsDoneCanBeCalledOff(t *testing.T) {
 func TestWhatCountsAsCalledOff(t *testing.T) {
 	e, _, _, idea, item, ev := emailBuild(t, "box")
 	st := e.s.st
-	first, _, _ := st.GetIdea(idea)
 	if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil { // before it ever reported in
 		t.Fatal(err)
 	}
@@ -618,9 +833,14 @@ func TestWhatCountsAsCalledOff(t *testing.T) {
 		i, _, _ := st.GetIdea(idea)
 		return i
 	}
-	// An older client doesn't say which run it is.
-	if i := say("sid-oldclient", map[string]string{"DOCKET_IDEA": idea}, record.Record{Event: "SessionStart", Cwd: "/w"}); i.SessionID != "" {
+	// An older client doesn't say which run it is, so it's the one that was
+	// current when it first reported in.
+	older := map[string]string{"DOCKET_IDEA": idea}
+	if i := say("sid-oldclient", older, record.Record{Event: "SessionStart", Cwd: "/w"}); i.SessionID != "" {
 		t.Errorf("it took the idea up again: %+v", i)
+	}
+	if !st.CalledOff(store.Session{ID: "sid-oldclient", Idea: idea}) {
+		t.Error("it doesn't count as called off")
 	}
 	// Its command doesn't, but its session has.
 	ev("SessionStart", record.Record{})
@@ -635,14 +855,19 @@ func TestWhatCountsAsCalledOff(t *testing.T) {
 	if i := say("", nil, save); i.Status != store.IdeaSaved {
 		t.Errorf("saved without a session, it's %s", i.Status)
 	}
-	// Nor is the next build, once there is one, or one from before docket
-	// kept runs, while it's being built.
-	old := store.Session{ID: "sid-before01", Idea: idea}
-	for status, want := range map[string]string{store.IdeaBuilding: "", store.IdeaProposed: "called off", store.IdeaSaved: "called off", store.IdeaDismissed: "called off", store.IdeaFailed: ""} {
-		st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.SessionName = status, first.SessionName+"0"; return nil })
-		if got := e.s.movedOn(old); want == "" && got != "" || !strings.Contains(got, want) {
-			t.Errorf("%s: a session from before: %q", status, got)
-		}
+	// Nor is the next build, whichever its client. The first still is.
+	if err := e.s.doIdeaAct(e.ctx, theIdea(t, e, idea), "build"); err != nil {
+		t.Fatal(err)
+	}
+	e.s.placeIdeas(e.ctx)
+	if i := say("sid-oldclient", older, record.Record{Event: "UserPromptSubmit", Cwd: "/w"}); i.SessionID != "" {
+		t.Errorf("the first has the next one's idea: %+v", i)
+	}
+	if i := say("sid-nextbuild", older, record.Record{Event: "SessionStart", Cwd: "/w"}); i.SessionID != "sid-nextbuild" || st.CalledOff(store.Session{ID: "sid-nextbuild", Idea: idea}) {
+		t.Errorf("the next one doesn't: %+v", i)
+	}
+	if st.CalledOff(store.Session{ID: "sid-unknown01", Idea: idea}) || st.CalledOff(store.Session{Idea: idea}) {
+		t.Error("what docket knows nothing about counts as called off")
 	}
 }
 
@@ -665,6 +890,138 @@ func TestAnEmailsPlanFromBeforeStaysWithItsAgent(t *testing.T) {
 	}
 	if err := e.s.Decide(id, Action{Kind: "ask", Text: "Is this safe?", To: askNew}); err == nil {
 		t.Error("a new agent took it")
+	}
+}
+
+// A plan for an email's idea stays with its agent even if docket doesn't
+// link it: its session was called off, or only answers questions. So does
+// one from before docket marked them, once another replaces it.
+func TestAnEmailsPlanStaysWithItsAgentLinkedOrNot(t *testing.T) {
+	offered := func(e *env, id string) (out string) {
+		for _, x := range e.s.askTargets(mustItem(t, e, id)) {
+			out += x.Via + " "
+		}
+		return out
+	}
+	refused := func(t *testing.T, e *env, id string) {
+		t.Helper()
+		if err := e.s.Decide(id, Action{Kind: "ask", Text: "Is this safe?", To: askNew}); err == nil {
+			t.Error("a new agent took it")
+		}
+	}
+	for _, how := range []string{"undo", "dismiss", "stash"} {
+		t.Run("called-off-"+how, func(t *testing.T) {
+			e, _, _, idea, item, ev := emailBuild(t, "box")
+			ev("SessionStart", record.Record{})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "windward"}})
+			if err := e.s.Decide(item, Action{Kind: how}); err != nil {
+				t.Fatal(err)
+			}
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			if theIdea(t, e, idea).ItemID == "dk-itsplan1" {
+				t.Fatal("setup: it's linked")
+			}
+			// Nothing reaches its session, so that isn't offered either.
+			if got := offered(e, "dk-itsplan1"); got != "" {
+				t.Errorf("its plan is offered to %s", got)
+			}
+			refused(t, e, "dk-itsplan1")
+			if got := offered(e, "dk-itsask01"); got != askNew+" " {
+				t.Errorf("what else it filed is offered to %s", got)
+			}
+		})
+	}
+	t.Run("a helper's", func(t *testing.T) {
+		e, _, th := workEnv(t, true)
+		st := e.s.st
+		e.captureStarts()
+		st.SetDir("box", t.TempDir(), "site")
+		idea, _ := st.ThreadIdea(th.ID)
+		h := siteHelper(t, e, "dk-planhelp", "sid-planhelp")
+		e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-planhelp", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run},
+			Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+		refused(t, e, "dk-itsplan1")
+	})
+	t.Run("replaced", func(t *testing.T) {
+		e, _, idea, _ := researched(t)
+		e.s.st.DB.Exec(`DELETE FROM kv WHERE k LIKE 'email-proposal:%'`) // it's from before
+		e.s.st.Set(store.ClosedBy+"dk-itsplan1", "help-aaaaaaaa")        // another agent closed it once
+		e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-another01", Cwd: "/w",
+			Item: &record.Item{ID: "dk-itsplan2", Kind: "ask", Title: "Another plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+		if it := mustItem(t, e, "dk-itsplan1"); it.Status != "done" || theIdea(t, e, idea).ItemID != "dk-itsplan2" {
+			t.Fatalf("setup: %s", it.Status)
+		}
+		if by := e.s.st.Get(store.ClosedBy + "dk-itsplan1"); by != "" {
+			t.Errorf("closed by its own idea's next plan, and %s still gets the blame", by)
+		}
+		refused(t, e, "dk-itsplan1")
+	})
+}
+
+// A question for the agent that filed an item fails if docket gives up on
+// getting it there, unless it got there. A helper's goes to its next run.
+func TestAQuestionThatCantGetThereFails(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	for n, c := range []struct{ via, had, want string }{
+		{store.ViaOwn, "", store.AskFailed},
+		{store.ViaOwn, " sid-x ", store.AskSent},
+		{"help-aaaaaaaa", "", store.AskSent},
+	} {
+		id := fmt.Sprintf("dk-cantget%d", n)
+		st.UpsertItem(store.Item{ID: id, Kind: "issue", Source: "cli", Title: "x", Project: "site"})
+		st.AddDelivery(store.Delivery{ID: "dl-" + id, ItemID: id, Machine: "gone", SessionID: "sid-x", Nonce: "n", Text: "t", Kind: "ask", TalkID: "ask-" + id})
+		st.AddTalk(store.Talk{ID: "ask-" + id, ItemID: id, Who: "you", Via: c.via, Text: "Q", SessionID: "sid-x", Machine: "gone", DeliveryID: "dl-" + id, Had: c.had, Status: store.AskSent, SentAt: time.Now().Unix()})
+	}
+	for n := range 3 {
+		if err := st.DeliveryDropped(fmt.Sprintf("dl-dk-cantget%d", n), "docket has moved on"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, want := range []string{store.AskFailed, store.AskSent, store.AskSent} {
+		id := fmt.Sprintf("dk-cantget%d", n)
+		q, _ := st.GetTalk("ask-" + id)
+		if d, _ := st.GetDelivery("dl-" + id); d.Status != "dropped" || q.Status != want || want == store.AskFailed && q.Error != "docket has moved on" {
+			t.Errorf("%s: its message is %s, and it's %s %q, want %s", q.Via, d.Status, q.Status, q.Error, want)
+		}
+	}
+}
+
+// A start or resume whose result got lost could still bring its session up,
+// even if a later try certainly didn't.
+func TestALaterTryDoesntSettleAnEarlierOne(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	h := siteHelper(t, e, "dk-earlier1", "sid-earlier1")
+	st.RaiseRun(h.Run) // lost
+	st.RaiseRun(h.Run)
+	st.RaiseOver(h.Run) // certain
+	st.StopRun(h.Run, false)
+	run, _ := st.GetRun(h.Run)
+	if st.StopTried(run, store.StopDone); run.RaisedAt == 0 {
+		t.Error("the earlier one is forgotten")
+	}
+	if run, _ = st.GetRun(h.Run); run.State != store.RunStop {
+		t.Fatalf("it's %s", run.State)
+	}
+	ageAll(e, 6*60)
+	run, _ = st.GetRun(h.Run)
+	st.StopTried(run, store.StopDone)
+	if run, _ = st.GetRun(h.Run); run.State != store.RunStopped {
+		t.Fatalf("5 minutes later it's %s", run.State)
+	}
+}
+
+// If the clock is set back, waits start over instead of not counting.
+func TestAClockSetBackDoesntHoldUpWaits(t *testing.T) {
+	e := newEnv(t, askCfg)
+	e.s.noteReach()
+	e.s.st.Set(reachKey+"box", fmt.Sprint(time.Now().Add(5*time.Hour).Unix()))
+	e.s.noteReach()
+	if w := e.s.waited(e.m, 0); w < 0 {
+		t.Fatalf("waited %v", w)
 	}
 }
 
@@ -712,6 +1069,33 @@ func TestWhatAHelperFilesIsApart(t *testing.T) {
 	file("dk-apart104", "k3")
 	if it, ok, _ := st.ResolveItem("dk-apart104"); !ok || it.ID != "dk-apart100" {
 		t.Errorf("another agent's name for its item is now %s", it.ID)
+	}
+
+	// An item nobody's known to have filed isn't a helper's, even if a
+	// record doesn't say which session it's from.
+	st.UpsertItem(store.Item{ID: "dk-apart105", Kind: "issue", Source: "cli", Title: "Nobody's", Project: "site"})
+	for _, r := range []record.Record{
+		{Event: "cli.file", Item: &record.Item{ID: "dk-apart105", Kind: "issue", Title: "Mine", Project: "site"}},
+		{Event: "cli.add", Payload: []byte(`{"item_id":"dk-apart105","record":"its/own.md"}`)},
+	} {
+		r.Env = as
+		e.sendFrom(t, "box", r)
+	}
+	if it := mustItem(t, e, "dk-apart105"); it.Title != "Nobody's" || it.Record != "" {
+		t.Errorf("a helper changed it: %q, record %q", it.Title, it.Record)
+	}
+
+	// Sessions that only say they're helpers are apart from each other too.
+	claims := func(sid string, r record.Record) {
+		r.SessionID, r.Env = sid, map[string]string{"DOCKET_HELP": "help-nosuch00"}
+		e.sendFrom(t, "box", r)
+	}
+	for n, sid := range []string{"sid-claims01", "sid-claims02"} {
+		claims(sid, record.Record{Event: "cli.file", Item: &record.Item{ID: fmt.Sprintf("dk-apart11%d", n), Kind: "ask", Title: sid, Project: "site", Key: "k9"}})
+	}
+	claims("sid-claims02", record.Record{Event: "cli.done", Done: &record.Done{Key: "k9", Project: "site"}})
+	if a, b := mustItem(t, e, "dk-apart110"), mustItem(t, e, "dk-apart111"); a.Title != "sid-claims01" || a.Status != "open" || b.Status != "done" {
+		t.Errorf("one is %q, %s, and the other %s", a.Title, a.Status, b.Status)
 	}
 
 	// And its record line.

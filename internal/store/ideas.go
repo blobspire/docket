@@ -360,6 +360,15 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	if err != nil || !ok {
 		return false, err
 	}
+	if run == "" && i.FromEmail() { // an older client doesn't say: it's the one that was current when it first reported in
+		s.DB.QueryRow(`SELECT run FROM sessions WHERE id=? AND idea=?`, sessionID, ideaID).Scan(&run)
+		if run == "" && i.SessionName != "" && machine == i.Machine {
+			run = i.SessionName
+			if _, err := s.DB.Exec(`UPDATE sessions SET run=? WHERE id=? AND idea=?`, run, sessionID, ideaID); err != nil {
+				return false, err
+			}
+		}
+	}
 	if i.SessionID != "" {
 		return false, nil
 	}
@@ -368,9 +377,6 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	}
 	if i.SessionName != "" && i.Machine != "" && machine != i.Machine {
 		return false, nil // not where docket started it
-	}
-	if run == "" { // an older client doesn't say: it can only be the current one
-		run = i.SessionName
 	}
 	if s.CalledOff(Session{ID: sessionID, Idea: ideaID, Run: run}) {
 		return false, nil // it can't take up what was called off

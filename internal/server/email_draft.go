@@ -570,9 +570,10 @@ func approvedBuild(it store.Item) bool {
 
 // startEmailBuilds starts the build for an email proposal whose Build it is
 // older than the Undo window (an Undo inside it starts nothing). The build
-// session gets the approved plan only.
+// session gets the approved plan only. Work that's built is only built again
+// if they say so again.
 func (s *Server) startEmailBuilds() {
-	ideas, err := s.st.EmailIdeasProposed(emailIdeaMark)
+	ideas, err := s.st.EmailIdeasToBuild()
 	if err != nil {
 		return
 	}
@@ -581,19 +582,15 @@ func (s *Server) startEmailBuilds() {
 			continue
 		}
 		it, ok, _ := s.st.GetItem(i.ItemID)
-		if !ok || !emailProposal(it, i) || i.SessionID != "" || it.Status != "answered" || !approvedBuild(it) {
+		if !ok || !emailProposal(it, i) || i.Status == store.IdeaProposed && i.SessionID != "" || it.Status != "answered" || !approvedBuild(it) {
 			continue
 		}
 		if time.Since(time.Unix(it.AnsweredAt, 0)) < s.hold {
 			continue
 		}
-		s.st.EditIdea(i.ID, func(x *store.Idea) error {
-			if x.Status != store.IdeaProposed {
-				return nil
-			}
-			x.Status, x.Route, x.SessionID, x.Error = store.IdeaQueued, "build", "", ""
-			return nil
-		})
+		if err := s.st.QueueBuild(i, it); err != nil {
+			s.log.Printf("idea %s: queue its build: %v", i.ID, err)
+		}
 		s.kickIdeas()
 	}
 }

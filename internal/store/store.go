@@ -313,7 +313,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
-	if _, err := db.Exec(emailSchema + draftSchema + talkSchema); err != nil {
+	if _, err := db.Exec(emailSchema + draftSchema + talkSchema + buildsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: email schema: %w", err)
 	}
@@ -324,6 +324,10 @@ func Open(path string) (*Store, error) {
 	if err := upgradeTalk(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: talk: %w", err)
+	}
+	if err := upgradeBuilds(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: builds: %w", err)
 	}
 	// Every stored message takes MAX(seq)+1, and every draft reads MAX(seq):
 	// without an index each is a scan of all mail. (Made here, not in the
@@ -1334,9 +1338,18 @@ func insertDelivery(tx *sql.Tx, d Delivery) error {
 	return err
 }
 
-// DeliveryDropped gives up on a live-only delivery whose session is gone.
+// DeliveryDropped gives up on a delivery. A question for the agent that
+// filed the item has nobody else to go to, so it fails, unless it got there.
+// (A helper's goes to its next run.)
 func (s *Store) DeliveryDropped(id, why string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := failQuestions(tx, why, `via='own' AND had='' AND id=(SELECT talk_id FROM deliveries WHERE id=?)`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+		return err
+	})
+	s.bumpTalk()
 	return err
 }
 

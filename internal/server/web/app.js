@@ -769,8 +769,9 @@
   const toggleHelp = () => { const h = $(".help"); h.hidden = !h.hidden; };
   let g = false;
   // A box can close under you as you type on (what you typed has just been
-  // sent, say). Keys typed on aren't shortcuts: those need a second without
-  // typing first, on the next page too. Escape ends it at once.
+  // sent, say). Keys typed on aren't shortcuts: for a second, on the next
+  // page too, and each key within half a second of the last starts that
+  // again. Escape ends it at once.
   let typedAt = Date.now() - (+ss.get("docket.typed") || 0) < 5000 ? Date.now() : 0;
   ss.set("docket.typed", "");
   let keyAt = 0;
@@ -781,13 +782,17 @@
     const k = e.key, a = document.activeElement;
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable;
     const dictating = !!(window.docketDictate && window.docketDictate.isOpen());
+    const types = k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey, button = a.matches("a, button, summary");
     const gap = Date.now() - keyAt;
-    keyAt = Date.now();
+    if (types) keyAt = Date.now(); // (not Shift, on its way to ?)
     if (k === "Escape") typedAt = 0;
     else if (typing || dictating) typedAt = Date.now();
-    else if (Date.now() - typedAt < 1000 && k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      if (gap < 500) typedAt = Date.now(); // still typing (not a shortcut, pressed again because it did nothing)
-      return e.preventDefault();
+    else if (types && !(k === " " && button)) {
+      if (Date.now() - typedAt < 1000) {
+        if (gap < 500) typedAt = Date.now(); // still typing (not a shortcut, pressed again because it did nothing)
+        return e.preventDefault();
+      }
+      ss.set("docket.typed", ""); // a shortcut: you've stopped typing
     }
     if (dictating) return; // the capture sheet has the keys
     if (e.metaKey || e.ctrlKey || e.altKey) {
@@ -815,7 +820,7 @@
       return;
     }
     // A focused link or button keeps its own Enter and Space.
-    if ((k === "Enter" || k === " ") && a && a !== document.body && a.matches("a, button, summary")) return;
+    if ((k === "Enter" || k === " ") && button) return;
     if (g) {
       g = false;
       const to = { d: "/", q: "/", t: "/stash", p: "/timeline", i: "/ideas", l: "/leads", e: "/evidence", b: "/brain", h: "/health", s: "/search" }[k];
@@ -1118,14 +1123,14 @@
     e.stopPropagation();
     const thread = threadOf(f), d = draftOf(f);
     if (!thread) return;
-    const btn = $("button[type=submit]", f);
+    const btn = $("button[type=submit]", f), id = f.closest(".sheet")?.dataset.id; // (by the time it's sent, f may be gone)
     if (btn) btn.disabled = true;
     try {
       if (f.hasAttribute("data-email-revise")) {
         const x = $("textarea", f), text = x.value.trim();
         if (!text) { toast("Say what should change", { err: true }); return; }
         await emailPost(thread, "revise", { text, version: (d && d.dataset.version) || "" });
-        forgetWords(f.closest(".sheet").dataset.id, x, text);
+        forgetWords(id, x, text);
         justTyped();
         toast("Asked for the changes. The new version appears here.");
       } else {

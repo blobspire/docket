@@ -201,7 +201,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			return nil
 		}
 		// (An agent that's only answering questions leaves another's as it is.)
-		if rec := recordLine(a.Record); rec != "" && (it.SessionID == sid || helperFrom(s, sid, r) == "") {
+		if rec := recordLine(a.Record); rec != "" && (sid != "" && it.SessionID == sid || helperFrom(s, sid, r) == "") {
 			if err := s.SetRecord(it.ID, rec); err != nil {
 				return err
 			}
@@ -231,7 +231,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		case d.ItemID != "":
 			it, ok, _ = s.ResolveItem(d.ItemID)
 		case d.Key != "" && helperFrom(s, sid, r) != "":
-			it, ok = s.CurrentByKey(helperKey(helperFrom(s, sid, r), d.Key)) // only what it filed itself
+			it, ok = s.CurrentByKey(helperKey(helperFrom(s, sid, r), sid, d.Key)) // only what it filed itself
 		case d.Key != "":
 			k := keyNorm(d.Key)
 			if p := store.Slug(d.Project); p != "" {
@@ -491,7 +491,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 			return err
 		}
 		if in.Key != "" && !progress {
-			it.DedupeKey = helperKey(helper, in.Key)
+			it.DedupeKey = helperKey(helper, it.SessionID, in.Key)
 		}
 	} else if in.Key != "" && !progress {
 		k := keyNorm(in.Key)
@@ -559,8 +559,17 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	return nil
 }
 
+// unknownHelper is a session that says it's a helper, but that docket didn't
+// start.
+const unknownHelper = "help-unknown"
+
 // helperKey is the key of something a helper filed.
-func helperKey(helper, key string) string { return "help:" + helper + ":" + keyNorm(key) }
+func helperKey(helper, sid, key string) string {
+	if helper == unknownHelper { // each is its own
+		helper += ":" + sid
+	}
+	return "help:" + helper + ":" + keyNorm(key)
+}
 
 // projectFor picks a project for an item that didn't name one (older
 // clients, the shim's fallback records): the lead's project, then the
@@ -793,7 +802,7 @@ func helperFrom(s *store.Store, sid string, r record.Record) string {
 	// It says it's one, but docket didn't start it: it can't answer as one,
 	// and it can't close anything a helper can't either.
 	if store.IsHelper(r.Env["DOCKET_HELP"]) {
-		return "help-unknown"
+		return unknownHelper
 	}
 	return ""
 }

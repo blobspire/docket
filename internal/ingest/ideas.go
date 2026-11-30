@@ -77,11 +77,17 @@ func mayWorkOn(s *store.Store, ideaID, sid string, r record.Record) bool {
 // on the human. A newer proposal replaces the old one.
 func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine string) error {
 	idea, ok, err := s.GetIdea(ideaID)
-	if err != nil || !ok || !mayWorkOn(s, ideaID, sid, r) {
+	if err != nil || !ok {
 		return err
 	}
+	// It's a plan for the idea whoever filed it, linked or not.
 	if idea.FromEmail() {
-		s.Set(store.EmailProposal+itemID, "1")
+		if err := s.Set(store.EmailProposal+itemID, "1"); err != nil {
+			return err
+		}
+	}
+	if !mayWorkOn(s, ideaID, sid, r) {
+		return nil
 	}
 	old := ""
 	_, err = s.EditIdea(ideaID, func(i *store.Idea) error {
@@ -103,6 +109,11 @@ func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine 
 		return err
 	}
 	if old != "" && old != itemID {
+		if idea.FromEmail() { // it may be from before docket marked them
+			if err := s.Set(store.EmailProposal+old, "1"); err != nil {
+				return err
+			}
+		}
 		return closeItem(s, old, "replaced by a newer proposal")
 	}
 	return nil
@@ -179,6 +190,9 @@ func closeItem(s *store.Store, id, note string) error {
 	}
 	if !active(it.Status) && it.Status != "delivered" {
 		return nil
+	}
+	if s.Get(store.ClosedBy+id) != "" { // another agent closed it before; this is its own
+		s.Set(store.ClosedBy+id, "")
 	}
 	return s.SetStatus(id, "done", note, "")
 }

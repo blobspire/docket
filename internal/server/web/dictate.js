@@ -169,6 +169,7 @@
   let rec = null; // the recording in progress: {d, stream, ctx, node, pcm, n, seq, started, ...}
   let paused = null; // a dictation the locked screen interrupted, waiting to continue or send
   let review = null; // a dictation transcribing for the human to check
+  let waiting = false; // for its words: until they're in the box, sending would leave them out
   let tick = 0;
 
   const setMsg = (t, bad = false) => { if (msg) { msg.textContent = t; msg.classList.toggle("bad", bad); } };
@@ -208,9 +209,9 @@
     upload(r.d, false).catch(() => {});
   }));
 
-  let starting = false;
+  let starting = false, stopping = false;
   async function startRec(d, stream) {
-    if (rec || starting) return;
+    if (rec || starting || stopping) return;
     starting = true;
     // Closed, opened for something else, or sent what's typed, meanwhile.
     const mine = opening, late = () => !isOpen() || mine !== opening || text.readOnly;
@@ -313,16 +314,23 @@
   // go to the router whatever the toggle says; closing (the sheet is going
   // away) skips the review, leaving a draft on the Ideas page.
   async function stopRec(send = false, closing = false) {
-    const t = text.value.trim(), p = proj.value, to = q ? toSel.value : ""; // read now: closing the sheet clears them
-    const d = (await stopTracks()) || paused;
-    if (!d) return;
-    paused = null;
-    d.auto = send || !auto || auto.checked;
-    d.project = d.ask ? "" : p;
-    if (d.ask && to) d.to = to;
-    d.text = t;
-    d.done = true;
-    await putDict(d);
+    if (stopping) return; // (if you've closed it meanwhile, that one sees to the rest)
+    stopping = true;
+    const t = text.value.trim(), p = proj.value, to = q ? toSel.value : "", mine = opening; // read now: closing the sheet clears them
+    const sendNow = send || !auto || auto.checked;
+    let d;
+    try {
+      d = (await stopTracks()) || paused;
+      if (!d) return;
+      paused = null;
+      d.auto = sendNow;
+      d.project = d.ask ? "" : p;
+      if (d.ask && to) d.to = to;
+      d.text = t;
+      d.done = true;
+      await putDict(d);
+    } finally { stopping = false; }
+    if (!isOpen() || mine !== opening) closing = true; // closed (or opened for something else) meanwhile
     if (d.auto || closing) {
       if (!closing) close(true);
       if (d.ask) drafts.delete(d.ask);
@@ -331,26 +339,34 @@
       return;
     }
     review = d;
+    waiting = true;
     setMsg("Transcribing…");
     recBtn.disabled = true;
     try {
       await upload(d, true);
       for (let i = 0; i < 600 && review === d; i++) {
-        const j = await (await fetch(`/dictation/${d.id}`, { signal: timeout(8000) })).json().catch(() => ({}));
+        // (One look that fails isn't the end of it.)
+        const j = await fetch(`/dictation/${d.id}`, { signal: timeout(8000) }).then((r) => r.json()).catch(() => ({}));
         if (review !== d) break; // closed meanwhile: what's here now isn't its
         if (j.status === "draft" || j.status === "sent" || j.status === "routed" || j.status === "routing") {
-          // With what you've typed since, if anything, after it.
-          const now = text.value.trim(), since = now.startsWith(t) ? now.slice(t.length).trim() : now;
-          if (j.text) text.value = since ? `${j.text}\n\n${since}` : j.text;
+          // It starts with what you'd typed before. What you've typed since
+          // goes after it. If you've changed what was there, yours stays,
+          // and what you said goes after that.
+          const now = text.value.trim(), words = j.text || "", said = words.startsWith(t) ? words.slice(t.length).trim() : words;
+          const since = now.startsWith(t) && (!t || now === t || /\s/.test(now[t.length])) ? now.slice(t.length).trim() : null;
+          if (words) text.value = (since === null ? [now, said] : [words, since]).filter(Boolean).join("\n\n");
+          waiting = false;
           setMsg(j.status === "draft" ? "Check it, fix anything misheard, then Send." : "Sent.");
           text.focus();
           break;
         }
-        if (j.status === "failed") { setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
+        if (j.status === "failed") { waiting = false; setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
         await sleep(1000);
       }
     } catch (e) {
-      setMsg("Couldn't send the recording: " + e.message, true);
+      const why = "Couldn't send the recording: " + e.message;
+      if (review === d) { review = null; waiting = false; setMsg(why, true); } // there's nothing to wait for: type it instead
+      else toast(why, { err: true });
     } finally {
       recBtn.disabled = !canRecord;
     }
@@ -398,8 +414,9 @@
     if (!isOpen()) return;
     if (q && !quiet && !rec && !paused && !review) drafts.set(q.id, text.value);
     if (rec || paused || starting) stopRec(false, true);
-    else if (review && !quiet) toast("Saved as a draft on the Ideas page.");
+    else if (review && !quiet && !text.readOnly) toast("Saved as a draft on the Ideas page."); // (unless it's being sent)
     review = null;
+    waiting = false;
     q = null;
     opening++;
     scrim.hidden = true;
@@ -417,9 +434,12 @@
     // which it then leaves alone.
     const mine = opening, still = () => isOpen() && mine === opening;
     const fail = (why) => { if (still()) err.textContent = why; else toast(why, { err: true }); };
+    if (stopping) return;
     if (review) {
       if (sendBtn.disabled) return;
+      if (waiting) { err.textContent = "What you said isn't here yet. Send it once it is."; return; }
       const ask = q && q.id, sending = review;
+      err.textContent = "";
       let res;
       setBusy(true);
       try {
@@ -471,6 +491,7 @@
   form.addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
   auto?.addEventListener("change", () => ls.set("docket.autosend", auto.checked ? "1" : "0"));
   recBtn?.addEventListener("click", () => {
+    if (stopping) return;
     if (rec) return stopRec(false);
     if (paused) return startRec(paused);
     if (review) return;
