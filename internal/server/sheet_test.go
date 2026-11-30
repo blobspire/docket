@@ -92,10 +92,21 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		putBlob(t, e, "dk-part0001", f.name, f.mime, []byte("file "+f.name), int64(i))
 	}
 	st.AddEvidence(store.Evidence{SHA256: strings.Repeat("e", 64), ItemID: "dk-part0001", Name: "e.log"})
+	boxes := map[string]int{}
 	for _, id := range []string{"dk-part0001", "dk-part0002", "dk-part0003", "dk-part0004", "dk-part0005", "dk-part0006", "dk-part0007", "dk-part0009", "dk-part0010"} {
 		parts := sheetParts(t, getOK(t, e, "/item/"+id))
 		if id == "dk-part0009" && !strings.Contains(parts["dk-options"], `data-act="handoff"`) {
 			t.Errorf("no hand-off: the test doesn't cover it: %q", parts["dk-options"])
+		}
+		// A box's name says what it sends, so words never move between a
+		// reply and a question.
+		for name, html := range parts {
+			if box := strings.TrimPrefix(name, "dk-"); strings.Contains(html, "data-reply ") || strings.Contains(html, `data-reply=""`) {
+				if !strings.Contains(html, `name="action" value="`+box+`"`) {
+					t.Errorf("%s: the box named %q sends something else: %s", id, name, html)
+				}
+				boxes[box]++
+			}
 		}
 		if id != "dk-part0001" {
 			continue
@@ -117,6 +128,9 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		if files != 5 {
 			t.Errorf("%d of 5 files are pieces", files)
 		}
+	}
+	if boxes["answer"] == 0 || boxes["ask"] == 0 {
+		t.Errorf("the test doesn't cover both boxes: %v", boxes)
 	}
 	st.DB.Exec(`UPDATE items SET status='snoozed', snoozed_until=? WHERE id='dk-part0003'`, time.Now().Add(time.Hour).Unix())
 	if err := e.s.Decide("dk-part0007", Action{Kind: "stash"}); err != nil {
@@ -156,9 +170,21 @@ func TestOnlyTheLatestDraftIsSaved(t *testing.T) {
 	if it, _, _ := e.s.st.GetItem(th.ItemID); strings.Contains(it.Body, "Saved draft") {
 		t.Fatalf("refused, but noted as saved: %q", it.Body)
 	}
+	for action, form := range map[string]url.Values{
+		"revise": {"version": {"1"}, "text": {"Shorter."}},
+		"edit":   {"version": {"1"}, "html": {"<p>Mine.</p>"}, "to": {"nancy@example.org"}},
+	} {
+		if rec := postForm(e, "/email/"+th.ID+"/"+action, form); rec.Code != 409 || !strings.Contains(rec.Body.String(), "now version 2") {
+			t.Fatalf("%s of an older draft: %d %s", action, rec.Code, rec.Body.String())
+		}
+	}
+	if j, ok := e.s.st.Job(th.ID); ok && j.Kind == "revise" {
+		t.Fatalf("refused, but it's being revised: %+v", j)
+	}
 	// The page's own check compares the buttons with the draft it shows.
+	e.s.st.DB.Exec(`UPDATE email_drafts SET holding='<p>Got it, more soon.</p>'`)
 	parts := sheetParts(t, getOK(t, e, "/item/"+th.ItemID))
-	if strings.Count(parts["dk-options"], `data-version="2"`) < 2 || !strings.Contains(parts["em-draft"], `data-version="2"`) {
+	if strings.Count(parts["dk-options"], `data-version="2"`) != 3 || !strings.Contains(parts["em-draft-h"], `data-with="em-draft"`) || !strings.Contains(parts["em-draft"], `data-version="2"`) {
 		t.Fatalf("the draft and its buttons should say version 2:\n%s\n%.300s", parts["dk-options"], parts["em-draft"])
 	}
 

@@ -206,7 +206,8 @@
 {{/* The item sheet: the whole item, with the answer dock pinned under it.
      The docket opens it over the list; /item/{id} shows it as a page.
      Each piece has a name (data-part, unique on the sheet): while it's open,
-     the page swaps the pieces that changed (updateSheet in app.js). */}}
+     the page swaps the pieces that changed (updateSheet in app.js). One
+     that says which piece it goes with (data-with) waits when that does. */}}
 {{define "sheet"}}{{$it := .One}}
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="{{$it.Title}}" data-id="{{$it.ID}}"{{with $it.Session.BridgeID}} data-session="{{rcURL .}}"{{end}}{{if $it.NoStash}} data-nostash{{end}}{{if eq $it.Kind "email"}} data-email{{end}}>
   <header class="sh-h">
@@ -247,7 +248,7 @@
     {{if .Pending}}<div class="banner kept" data-part="em-out" data-email-pending="{{.Pending.ID}}" data-ms="{{.PendingMs}}">{{template "i" "send"}}<div><b>Sending{{if .PendingMs}} in <span data-left>{{secs .PendingMs}}</span> s{{end}}.</b> To {{range $i, $r := .To}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{if .Cc}}, cc {{range $i, $r := .Cc}}{{if $i}}, {{end}}{{$r.Email}}{{end}}{{end}}. <button type="button" class="lnk" data-email-undo="{{.Pending.ID}}">Undo</button></div></div>
     {{else if .Sent}}<div class="banner" data-part="em-out">{{template "i" "check"}}<div><b>Sent {{ago .SentAt}}.</b> This version already went out.</div></div>{{end}}
     {{with .Failed}}<div class="banner stuck" data-part="em-failed">{{template "i" "alert"}}<div><b>It didn't send.</b> {{.}}</div></div>{{end}}
-    <div class="subh" data-part="em-draft-h">{{template "i" "pen"}}Draft reply{{with .Draft}} · version {{.Version}}{{if eq .Source "edit"}}, your edit{{else if eq .Source "revision"}}{{if .YouAsked}}, with the changes you asked for{{else if .Instruction}}, updated for the requested work{{else}}, keeps your edit{{end}}{{end}}{{end}}</div>
+    <div class="subh" data-part="em-draft-h" data-with="em-draft">{{template "i" "pen"}}Draft reply{{with .Draft}} · version {{.Version}}{{if eq .Source "edit"}}, your edit{{else if eq .Source "revision"}}{{if .YouAsked}}, with the changes you asked for{{else if .Instruction}}, updated for the requested work{{else}}, keeps your edit{{end}}{{end}}{{end}}</div>
     {{if and .Stale (not .Sent)}}<div class="banner stuck" data-part="em-stale">{{template "i" "alert"}}<div><b>{{.Thread.From.Display}} wrote again after this draft.</b> {{if .Writing}}A new version is being written.{{else}}Read their new message in the thread, then Redraft or Edit the reply.{{end}} <button type="button" class="lnk" data-email-do="redraft">Redraft</button></div></div>{{end}}
     {{if .Writing}}<p class="muted" data-part="em-writing" data-email-writing>{{if .Draft}}Writing a new version…{{else}}Writing a draft. It appears here in a minute or two.{{end}}</p>{{end}}
     {{if and (not .Draft) (not .Job)}}<p class="muted" data-part="em-none">No draft yet. <button type="button" class="lnk" data-email-do="redraft">Write one</button></p>{{end}}
