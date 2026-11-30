@@ -3,9 +3,13 @@ package server
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,4 +261,57 @@ func TestAChangedOptionIsntChosen(t *testing.T) {
 	if it, _, _ := st.GetItem("dk-opt00001"); !strings.Contains(it.Answer, "Keep  all") {
 		t.Fatalf("chose %q", it.Answer)
 	}
+}
+
+// What an open page compares with is never newer than what it shows, or it
+// would never look again for what it missed.
+func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	st.PatchSession("s-stamp001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+	st.UpsertItem(store.Item{ID: "dk-stamp001", Kind: "ask", Title: "change 0 end", Source: "cli", SessionID: "s-stamp001", Machine: "box", Project: "w"})
+	pendingQuestion(t, e, "dk-stamp001", "s-stamp001")
+	var mu sync.Mutex
+	made := map[string]int{st.Version(): 0} // each version, and the change it came with
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for n := 1; ; n++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			mu.Lock() // (a version is noted before anyone can compare with it)
+			st.DB.Exec(`UPDATE items SET title=?, updated_at=updated_at+1 WHERE id='dk-stamp001'`, fmt.Sprintf("change %d end", n))
+			made[st.Version()] = n
+			mu.Unlock()
+		}
+	}()
+	shown := regexp.MustCompile(`<h2 class="sh-t"[^>]*>change (\d+) end</h2>`)
+	stamp := regexp.MustCompile(`data-asking data-v="([^"]+)"`)
+	known := 0
+	for range 150 {
+		page := getOK(t, e, "/item/dk-stamp001")
+		s, v := shown.FindStringSubmatch(page), stamp.FindStringSubmatch(page)
+		if s == nil || v == nil {
+			t.Fatal("no title or no stamp on the page")
+		}
+		n, _ := strconv.Atoi(s[1])
+		mu.Lock()
+		of, ok := made[v[1]]
+		mu.Unlock()
+		if ok {
+			known++
+		}
+		if of > n {
+			t.Errorf("it shows change %d, with the stamp of change %d", n, of)
+			break
+		}
+	}
+	if known == 0 {
+		t.Error("no page had a stamp this test knows")
+	}
+	close(stop)
+	<-done
 }
