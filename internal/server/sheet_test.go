@@ -459,10 +459,17 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 	go func() {
 		defer close(done)
 		for n := 1; ; n++ {
+			// Reading a version takes a few queries, and one read across a
+			// change isn't a version this test knows. So there's a pause now
+			// and then, long enough for a slow machine to read one.
+			pause := time.Millisecond
+			if n%5 == 0 {
+				pause = 100 * time.Millisecond
+			}
 			select {
 			case <-stop:
 				return
-			case <-time.After(time.Millisecond):
+			case <-time.After(pause):
 			}
 			mu.Lock() // (a version is noted before anyone can compare with it)
 			st.DB.Exec(`UPDATE items SET title=?, updated_at=updated_at+1 WHERE id='dk-stamp001'`, fmt.Sprintf("change %d end", n))
@@ -473,7 +480,7 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 	shown := regexp.MustCompile(`<h2 class="sh-t"[^>]*>change (\d+) end</h2>`)
 	stamp := regexp.MustCompile(`data-asking data-v="([^"]+)"`)
 	known := 0
-	for range 150 {
+	for i := 0; i < 500 || known == 0 && i < 1500; i++ {
 		page := getOK(t, e, "/item/dk-stamp001")
 		s, v := shown.FindStringSubmatch(page), stamp.FindStringSubmatch(page)
 		if s == nil || v == nil {

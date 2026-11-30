@@ -1717,6 +1717,7 @@ func TestPageFollowsAReplyOut(t *testing.T) {
 	for _, view := range []string{"overlay", "page"} {
 		t.Run(view, func(t *testing.T) {
 			e, f, smtp, th := replyEnv(t)
+			e.s.cfg.Email.SendHold.Duration = 2 * time.Second // before the pages are served: they read it
 			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
 			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 				t.Fatal(err)
@@ -1736,7 +1737,6 @@ func TestPageFollowsAReplyOut(t *testing.T) {
 			e.s.st.Bump()
 			b.until("it's written", `!document.querySelector(".sheet [data-email-writing]") && document.querySelector('.sheet [data-email-do="send"]') && !document.querySelector('.sheet [data-email-do="send"]').disabled`)
 
-			e.s.cfg.Email.SendHold.Duration = 2 * time.Second
 			b.click(`.sheet [data-email-do="send"]`)
 			b.until("it's on its way", `document.querySelector(".sheet [data-email-pending]")`)
 			if b.js(`!!document.querySelector(".sheet [data-email-pending][data-v]")`) != "true" {
