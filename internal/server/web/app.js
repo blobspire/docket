@@ -94,31 +94,36 @@
   // draft) and haven't sent are kept for this tab, by item and box. So they
   // outlast the sheet being updated, closed or reloaded, and never turn up
   // in another kind of box. open: it was on screen, not put away.
-  // An answer's words are for the question as it was when you typed them
-  // (q). If the agent has changed it since, they aren't put back, where they
-  // could go along with your answer to something else: the empty box only
-  // says what they were.
+  //
+  // They're for what the item asked when you last typed in the box (q, its
+  // data-q then), however they come to be in it later. An answer says so
+  // when it's sent, and the server refuses it if the item asks something
+  // else by now. Sent again, the words are for that: once you've been told,
+  // it's what's on screen, and you've had a moment to look (a double press
+  // isn't a second look).
   const wordsKey = (id, box) => `docket.words.${id}.${box}`;
+  const keptWords = (id, box) => { try { return JSON.parse(ss.get(wordsKey(id, box)) || "null"); } catch (_) { return null; } };
   const keepWords = (id, box, text, open = false, q = "") => ss.set(wordsKey(id, box), text.trim() ? JSON.stringify({ text, open, q }) : "");
-  const askedIn = (f) => (/^dk-(answer|followup)$/.test(f.dataset.part) && f.closest(".sheet").dataset.q) || "";
+  const typedFor = new WeakMap(), told = new WeakMap(); // by textarea
   const keepForm = (f) => {
     const sh = f && f.closest(".sheet"), x = f && $("textarea", f);
-    if (sh && x && f.dataset.part) keepWords(sh.dataset.id, f.dataset.part, x.value, !f.hidden, askedIn(f));
+    if (sh && x && f.dataset.part) keepWords(sh.dataset.id, f.dataset.part, x.value, !f.hidden, typedFor.get(x) || "");
   };
+  const askedIn = (x) => {
+    const q = x.closest(".sheet").dataset.q, t = told.get(x);
+    return t && t.q === q && performance.now() - t.at > 2000 ? q : typedFor.get(x) || "unknown";
+  };
+  // What was sent isn't kept; what you've typed since is.
+  const forgetWords = (id, box, text) => { if (keptWords(id, box)?.text.trim() === text) keepWords(id, box, ""); };
   const filled = new WeakSet();
   const fillForms = (sh) => $$(".dock form[data-part]", sh).forEach((f) => {
     const x = $("textarea", f);
     if (!x || filled.has(f)) return;
     filled.add(f);
-    let kept = null;
-    try { kept = JSON.parse(ss.get(wordsKey(sh.dataset.id, f.dataset.part)) || "null"); } catch (_) {}
-    if (kept && kept.q !== askedIn(f)) {
-      x.placeholder = `Before this changed, you typed: ${kept.text.length > 80 ? kept.text.slice(0, 79) + "…" : kept.text}`;
-      x.title = kept.text;
-      return;
-    }
+    const kept = keptWords(sh.dataset.id, f.dataset.part);
     if (!kept || x.value || (!kept.open && !f.hidden)) return; // put away, they stay out of sight
     x.value = kept.text;
+    typedFor.set(x, kept.q);
     if (kept.open) f.hidden = false;
     if (!f.hidden) grow(x);
   });
@@ -308,9 +313,11 @@
   const held = [...answers, "done", "noise", "stash"];
   const heldUndoMs = 5000;
 
-  // box: whose words go with it, to forget once they're sent.
-  async function act(id, action, extra = {}, box = "") {
+  // words: the box whose words go with it, if any.
+  async function act(id, action, extra = {}, words = null) {
     if (!id || pending.has(id)) return false;
+    if (words) extra = { ...extra, text: words.value.trim(), asked: askedIn(words) };
+    const box = words && words.form.dataset.part;
     pending.add(id);
     const inSheet = openId === id;
     const sh = inSheet ? sheetEl() : null;
@@ -327,7 +334,8 @@
       const res = await fetch(`/item/${encodeURIComponent(id)}/act`, { method: "POST", body, headers: { "X-Requested-With": "fetch" }, signal: timeout(20000) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) err = data.error || `Couldn't ${verb[action] || action}`;
-      else decision = data.decision || "";
+      if (data.asks && words && told.get(words)?.q !== data.asks) told.set(words, { q: data.asks, at: performance.now() });
+      if (res.ok) decision = data.decision || "";
     } catch (_) {
       err = `Couldn't ${verb[action] || action}: the server didn't answer`;
     }
@@ -349,7 +357,7 @@
     // What u (and the toast's Undo) undoes next; an undo leaves nothing more.
     // Undo exactly what this logged; an action that logged nothing (a move to
     // where it already was) has nothing to undo.
-    if (box) keepWords(id, box, "");
+    if (box) forgetWords(id, box, extra.text);
     const undo = action === "undo" || action === "reopen" || !decision ? null : id;
     ss.set("docket.last", undo ? `${undo} ${decision}` : "");
     // After a done or an answer, the toast offers to keep it on the Stash.
@@ -548,16 +556,16 @@
       const id = el.closest("[data-id]")?.dataset.id;
       if (el.hasAttribute("data-noise")) return noteItem(id);
       const extra = {};
-      let box = "";
+      let words = null;
       if (el.dataset.option !== undefined) { extra.option = el.dataset.option; extra.label = $("span", el).textContent; }
       if (el.dataset.act === "snooze") extra.until = e.shiftKey ? "hour" : "tomorrow";
       // Words typed in the open reply box go along with an option, an
       // approval or a hand-off, never silently dropped.
       if (host && answers.includes(el.dataset.act)) {
-        const f = $('[data-part="dk-answer"]', host), words = f && !f.hidden ? $("textarea", f).value.trim() : "";
-        if (words) { extra.text = words; box = "dk-answer"; }
+        const f = $('[data-part="dk-answer"]', host), x = f && !f.hidden && $("textarea", f);
+        if (x && x.value.trim()) words = x;
       }
-      return act(id, el.dataset.act, extra, box);
+      return act(id, el.dataset.act, extra, words);
     }
     // A progress line or a timeline entry opens its item over the page.
     if ((el = t.closest("[data-open]")) && !(e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0)) {
@@ -589,13 +597,16 @@
     }
     if (f.matches("[data-reply]")) {
       e.preventDefault();
-      const text = $("textarea", f).value.trim();
-      if (!text) { $("[data-reply-err]")?.removeAttribute("hidden"); return $("textarea", f).focus(); }
-      act(f.closest("[data-id]").dataset.id, f.elements.action?.value || "answer", { text }, f.dataset.part);
+      const x = $("textarea", f);
+      if (!x.value.trim()) { $("[data-reply-err]")?.removeAttribute("hidden"); return x.focus(); }
+      act(f.closest("[data-id]").dataset.id, f.elements.action?.value || "answer", {}, x);
     }
   });
   document.addEventListener("input", (e) => {
-    if (e.target.matches(".dock form[data-part] textarea")) keepForm(e.target.form);
+    if (e.target.matches(".dock form[data-part] textarea")) {
+      typedFor.set(e.target, e.target.closest(".sheet").dataset.q);
+      keepForm(e.target.form);
+    }
     if (e.target.matches("[data-reply] textarea")) { $("[data-reply-err]")?.setAttribute("hidden", ""); grow(e.target); placeToast(); }
   });
   // Waiting folds stay as you left them.
@@ -1009,7 +1020,7 @@
         const text = $("textarea", f).value.trim();
         if (!text) { toast("Say what should change", { err: true }); return; }
         await emailPost(thread, "revise", { text, version: (d && d.dataset.version) || "" });
-        keepWords(f.closest(".sheet").dataset.id, f.dataset.part, "");
+        forgetWords(f.closest(".sheet").dataset.id, f.dataset.part, text);
         toast("Asked for the changes. The new version appears here.");
       } else {
         await emailPost(thread, "edit", { version: d.dataset.version, seen: d.dataset.seen, html: $(".dr-ed", f).innerHTML, to: f.to.value, cc: f.cc.value });
@@ -1135,6 +1146,12 @@
   // was last fetched, which a piece that's waiting doesn't show yet.
   const stamps = new WeakMap();
   const stampsIn = (sh) => ({ v: $("[data-v]", sh)?.dataset.v, check: $("[data-live]", sh)?.dataset.live });
+  // What it asks, as the server sent it. Until all of that is on screen, the
+  // sheet's data-q is still what it asked before.
+  const asksIn = (sh) => ["title", "recommends", "body", "dk-options"].map((name) => {
+    const p = $(`[data-part="${name}"]`, sh);
+    return p ? sent.get(p) || p.outerHTML : "";
+  }).join("\n");
   // One update at a time. A call while one runs gets the next one, which
   // it shares with any others.
   let running = null, queued = null;
@@ -1163,6 +1180,7 @@
     failures.delete(sh);
     notBefore.delete(sh);
     stamps.set(sh, stampsIn(next));
+    const asks = asksIn(next);
     const box = scroller(sh), inner = $(".sh-in", sh), focus = sh.contains(document.activeElement) ? document.activeElement : null;
     // What you're reading (the first piece below the sheet's header) stays
     // where it is on the screen, unless you're at the top.
@@ -1178,7 +1196,8 @@
       rank: (p) => ["form", ".err", ".dk-a", ".dk-c"].findIndex((x) => p.matches(x)),
       skip: (p) => wait && p.matches(".dk-a, .dk-c") && (late = true),
     });
-    for (const k of ["aria-label", "data-session", "data-nostash", "data-q"]) {
+    if (asksIn(sh) === asks) sh.dataset.q = next.dataset.q;
+    for (const k of ["aria-label", "data-session", "data-nostash"]) {
       if (next.hasAttribute(k)) sh.setAttribute(k, next.getAttribute(k));
       else sh.removeAttribute(k);
     }

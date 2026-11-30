@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -541,6 +542,7 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 		one.Check.Stamp = checked
 	}
 	one.LastAction = s.st.LastDecision(it.ID)
+	one.Asks = whatItAsks(it, ev)
 	var atts []attachment
 	images := 0
 	for _, e := range ev {
@@ -813,6 +815,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		a.Option, _ = strconv.Atoi(o)
 		a.Label = r.FormValue("label")
 	}
+	a.Asked = r.FormValue("asked")
 	switch r.FormValue("until") {
 	case "tomorrow":
 		t := s.cfg.Now().AddDate(0, 0, 1)
@@ -835,8 +838,12 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Requested-With") == "fetch" {
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
+			out := map[string]string{"error": err.Error()}
+			if c := (changedError{}); errors.As(err, &c) {
+				out["asks"] = c.asks
+			}
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			json.NewEncoder(w).Encode(out)
 			return
 		}
 		// The decision this logged, so the toast's Undo takes back this one
