@@ -68,7 +68,7 @@ func (b *browser) popUp() {
 // The pop-up closes when your question has been sent. What you go on typing
 // isn't shortcuts, however long sending took. After a pause, they work.
 func TestPageTypingOnIsntShortcuts(t *testing.T) {
-	for _, ms := range []int{100, 900} {
+	for _, ms := range []int{100, 900, 1600} { // (for the last, you wait for it, then type)
 		t.Run(fmt.Sprintf("after-%d-ms", ms), func(t *testing.T) {
 			inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 				open()
@@ -80,13 +80,16 @@ func TestPageTypingOnIsntShortcuts(t *testing.T) {
 				if got := b.js(popText + `.readOnly`); got != "true" {
 					t.Errorf("what's typed while it's sent looks like part of it")
 				}
-				for range 60 { // until a few keys after it closes
-					b.keys("d", 20*time.Millisecond)
+				for range 120 { // until a key or so after it closes
+					if ms < 1000 {
+						b.keys("d", 20*time.Millisecond)
+					}
 					if b.js(popTitle+`.includes("closed")`) == "true" {
 						break
 					}
+					time.Sleep(10 * time.Millisecond)
 				}
-				b.keys("xts 1 wh2", 60*time.Millisecond)
+				b.keys("xts 1 wh2, and then some more dxt12", 60*time.Millisecond) // for longer than a pause
 				b.settle()
 				if it, _, _ := b.e.s.st.GetItem(id); it.Status != "open" || b.decisions(id) != "" {
 					t.Fatalf("typing on acted on the item: %s, %s", it.Status, b.decisions(id))
@@ -195,24 +198,29 @@ func TestPageASlowSendLeavesYourPlace(t *testing.T) {
 	}
 }
 
-// What you said about one item is never put in the pop-up of another, even
-// when its words come late.
-func TestPageALateTranscriptIsntAnothers(t *testing.T) {
+// dictating is an item's own page, with a microphone that needs no sound
+// hardware (a laptop with its lid closed has none, nor may CI's machines),
+// and something that turns what it hears into words. A page can be made to
+// wait for any of these until it's let go: the microphone (micHeld), its
+// recorder (recHeld), and the words (wordsHeld).
+func dictating(t *testing.T) (*env, *browser) {
+	t.Helper()
 	whisper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"text":"DELETE THE OLD RUNS"}`)
 	}))
-	defer whisper.Close()
+	t.Cleanup(whisper.Close)
 	e := newEnv(t, "person = \"Cole\"\n[transcribe]\nurl = \""+whisper.URL+"/inference\"\n")
 	b := newBrowser(t, e)
 	st := e.s.st
 	st.PatchSession("s-brow0001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
 	st.UpsertItem(store.Item{ID: "dk-brow0001", Kind: "ask", Title: "Old runs?", Source: "cli", SessionID: "s-brow0001", Machine: "box", Project: "demo"})
+	b.helper("dk-brow0001")
 	b.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
-		// A microphone that needs no sound hardware (a laptop with its lid
-		// closed has none, nor may CI's machines).
-		navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() {} }], getAudioTracks: () => [{ readyState: "live" }] });
+		window.waits = 0;
+		const until = async (f) => { if (f()) return; window.waits++; while (!f()) await new Promise((ok) => setTimeout(ok, 20)); window.waits--; };
+		navigator.mediaDevices.getUserMedia = async () => { await until(() => !window.micHeld); return { getTracks: () => [{ stop() {} }], getAudioTracks: () => [{ readyState: "live" }] }; };
 		window.AudioContext = class {
-			sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => { throw new Error("none"); } };
+			sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => { await until(() => !window.recHeld); throw new Error("none"); } };
 			async resume() {}
 			async close() {}
 			createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
@@ -226,17 +234,15 @@ func TestPageALateTranscriptIsntAnothers(t *testing.T) {
 				return node;
 			}
 		};
-		const real = window.fetch; window.held = 0; window.freed = 0;
+		const real = window.fetch; window.came = 0;
 		window.fetch = async (u, o) => {
 			const res = await real(u, o);
 			if (/^\/dictation\/dict-[a-z0-9]+$/.test(String(u)) && !(o && o.method === "POST") && (await res.clone().json()).status === "draft") {
-				window.held++;
-				while (!window.free) await new Promise((r) => setTimeout(r, 20));
-				window.freed++;
+				await until(() => !window.wordsHeld);
+				window.came++;
 			}
 			return res;
 		};`})
-	b.show("page", "dk-brow0001")
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -249,24 +255,363 @@ func TestPageALateTranscriptIsntAnothers(t *testing.T) {
 			}
 		}
 	}()
-	defer func() { close(stop); <-done }()
+	t.Cleanup(func() { close(stop); <-done })
+	b.show("page", "dk-brow0001")
+	return e, b
+}
+
+// helper puts an agent on an item, for its questions to go to by default.
+func (b *browser) helper(id string) {
+	b.e.s.st.DB.Exec(`INSERT INTO helpers(id, item_id, status, created_at, updated_at) VALUES ('help-aaaaaaaa', ?, 'queued', 1, 1)`, id)
+}
+
+const (
+	recording = `document.querySelector("#ds-rec").classList.contains("on")`
+	offered   = `[...document.querySelectorAll("#ds-to option")].map((o) => o.value).join()`
+	another   = `window.docketDictate.ask({ id: "dk-brow0002", title: "Another item", targets: [{ via: "new", label: "A new agent", detail: "" }] })`
+)
+
+// record opens the pop-up and records for a moment. check: the words come
+// back to be checked, instead of being sent.
+func (b *browser) record(check bool) {
+	b.t.Helper()
 	b.popUp()
-	b.js(`document.querySelector("#ds-auto").checked && document.querySelector("#ds-auto").click()`)
+	b.js(fmt.Sprintf(`{ const auto = document.querySelector("#ds-auto"); if (auto.checked === %v) auto.click(); }`, check))
 	b.click("#ds-rec")
-	b.until("it records", `document.querySelector("#ds-rec").classList.contains("on")`)
-	time.Sleep(1500 * time.Millisecond)
+	b.until("it records", recording)
+	time.Sleep(700 * time.Millisecond)
+}
+
+// What you said about one item is never put in the pop-up of another, even
+// when its words come late.
+func TestPageALateTranscriptIsntAnothers(t *testing.T) {
+	_, b := dictating(t)
+	b.js(`window.wordsHeld = true`)
+	b.record(true)
 	b.click("#ds-rec")
-	b.until("its words are on their way", `window.held`)
+	b.until("its words are on their way", `window.waits`)
 	b.js(`document.querySelector("[data-ds-close]").click()`)
-	b.js(`window.docketDictate.ask({ id: "dk-brow0002", title: "Another item", targets: [{ via: "new", label: "A new agent", detail: "" }] })`)
+	b.js(another)
 	b.js(popText + `.focus()`)
 	b.typeText("Mine")
-	b.js(`window.free = true`)
-	b.until("they came", `window.freed`)
+	b.js(`window.wordsHeld = false`)
+	b.until("they came", `window.came`)
 	b.settle()
 	if got := b.js(`document.querySelector("#ds-it").textContent + ": " + ` + popText + `.value + " / " + document.querySelector("#ds-msg").textContent`); !strings.HasPrefix(got, "Another item: Mine / ") || strings.Contains(got, "Check it") {
 		t.Fatalf("the other item's pop-up has %s", got)
 	}
+}
+
+// Nor does a microphone (or its recorder) that opens late record for
+// another one.
+func TestPageALateMicrophoneIsntAnothers(t *testing.T) {
+	for _, held := range []string{"micHeld", "recHeld"} {
+		t.Run(held, func(t *testing.T) {
+			_, b := dictating(t)
+			b.popUp()
+			b.js(`window.` + held + ` = true`)
+			b.click("#ds-rec")
+			b.until("it's opening", `window.waits`)
+			b.js(`document.querySelector("[data-ds-close]").click()`)
+			b.js(another)
+			b.js(`window.` + held + ` = false`)
+			b.until("it's open", `!window.waits`)
+			b.settle()
+			if b.js(recording) == "true" {
+				t.Fatal("it's recording for the other item")
+			}
+		})
+	}
+}
+
+// What you dictate is about its item, for the agent you picked, even while
+// you talked. Checked first, it's sent once, and whatever you've opened
+// since is left alone.
+func TestPageDictatesToTheAgentYouPicked(t *testing.T) {
+	t.Run("sent", func(t *testing.T) {
+		e, b := dictating(t)
+		b.record(false)
+		if got := b.js(offered); got != "help-aaaaaaaa,new" {
+			t.Fatalf("offered %s", got)
+		}
+		b.js(`document.querySelector("#ds-to").value = "new"`)
+		b.click("#ds-rec")
+		b.until("it's on its way", `document.body.innerText.includes("then it goes to the agent")`)
+		var item, to string
+		for end := time.Now().Add(10 * time.Second); to != "new" && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			e.s.st.DB.QueryRow(`SELECT ask_item, ask_to FROM dictations WHERE status IN ('sent','transcribing')`).Scan(&item, &to)
+		}
+		if item != "dk-brow0001" || to != "new" {
+			t.Fatalf("it's about %q, for %q", item, to)
+		}
+	})
+	t.Run("checked", func(t *testing.T) {
+		e, b := dictating(t)
+		b.record(true)
+		b.click("#ds-rec")
+		b.until("its words are back", popText+`.value === "DELETE THE OLD RUNS"`)
+		b.js(`document.querySelector("#ds-to").value = "new"`)
+		b.slowly("/do/send", 700)
+		b.js(`document.querySelector("#ds-send").click(); document.querySelector("#ds-send").click()`)
+		b.until("it's on its way", `window.came`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.js(another)
+		b.until("it's sent", `document.body.innerText.includes("Asked. The answer")`)
+		b.settle()
+		if n := b.js(`String(window.came)`); n != "1" {
+			t.Errorf("sent %s times", n)
+		}
+		if got := b.js(popTitle + ` + ": " + document.querySelector("#ds-it").textContent`); got != "Ask an agent: Another item" {
+			t.Errorf("the other item's pop-up: %s", got)
+		}
+		var to string
+		e.s.st.DB.QueryRow(`SELECT ask_to FROM dictations WHERE ask_item='dk-brow0001'`).Scan(&to)
+		if to != "new" {
+			t.Errorf("it's for %q", to)
+		}
+	})
+}
+
+// A typed question goes to the agent you picked, once, and it's in the
+// conversation at once.
+func TestPageSendsYourQuestionOnce(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		b.realTime() // the page looks for changes only every 5 s
+		b.helper(id)
+		open()
+		b.slowly("/act", 300)
+		b.popUp()
+		b.typeText("Just once")
+		b.js(`document.querySelector("#ds-to").value = "new"`)
+		b.js(`document.querySelector("#ds-send").click(); document.querySelector("#ds-send").click()`)
+		b.cmdEnter()
+		b.until("it's sent", popTitle+`.includes("closed")`)
+		if !b.soon(`document.querySelector('.sheet [data-part="talk"]').innerText.includes("Just once")`) {
+			t.Error("it isn't in the conversation")
+		}
+		time.Sleep(500 * time.Millisecond)
+		talk, _ := b.e.s.st.TalkOn(id)
+		asked := 0
+		for _, m := range talk {
+			if m.Text == "Just once" {
+				if asked++; m.Via == "help-aaaaaaaa" || !store.IsHelper(m.Via) {
+					t.Errorf("it went to %s", m.Via)
+				}
+			}
+		}
+		if n := b.js(`String(window.came)`); asked != 1 || n != "1" {
+			t.Errorf("sent %s times, and asked %d times", n, asked)
+		}
+	})
+}
+
+// Closed and opened again while it's sent, the pop-up still closes once
+// that's done, and what was sent isn't a draft any more.
+func TestPageASentQuestionIsntADraft(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.slowly("/act", 900)
+		b.popUp()
+		b.typeText("Is it ok?")
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.popUp()
+		if got := b.js(popText + `.value`); got != "Is it ok?" {
+			t.Fatalf("your draft: %q", got)
+		}
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("it's on its way", `window.came`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.popUp()
+		b.until("it's sent", `document.body.innerText.includes("Asked. The answer")`)
+		b.until("the pop-up, which still says that, closes", popTitle+`.includes("closed")`)
+		b.popUp()
+		if got := b.js(popText + `.value`); got != "" {
+			t.Fatalf("sent, and it's still a draft: %q", got)
+		}
+	})
+}
+
+// A send that fails late says so without touching another item's pop-up,
+// or the send that's going on there.
+func TestPageALateFailureLeavesTheNextPopUpAlone(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.js(`(() => { const f = window.fetch; window.done = 0; window.fetch = async (u, o) => {
+			if (!String(u).endsWith("/act")) return f(u, o);
+			const first = String(u).includes("` + id + `");
+			await new Promise((ok) => setTimeout(ok, first ? 900 : 3000));
+			if (first) window.done++;
+			return new Response('{"error":"not that one"}', { status: 409 });
+		}; })()`)
+		b.popUp()
+		b.typeText("First")
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.js(another)
+		b.js(popText + `.focus()`)
+		b.typeText("Second")
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("the first fails", `window.done && document.querySelector("#toast").innerText.includes("not that one")`)
+		time.Sleep(200 * time.Millisecond)
+		if got := b.js(`document.querySelector("#ds-err").textContent + "|" + document.querySelector("#ds-send").disabled + "|" + ` + popText + `.readOnly`); got != "|true|true" {
+			t.Fatalf("in the other item's pop-up, the error, and whether it's still sending: %s", got)
+		}
+	})
+}
+
+// Nothing under the pop-up is pressed, or changes: not by shortcuts, and
+// not the buttons or the list.
+func TestPageNothingChangesUnderThePopUp(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		open()
+		b.popUp()
+		for _, where := range []string{`document.querySelector("[data-ds-close]").focus()`, `document.activeElement.blur()`} {
+			b.js(where)
+			b.keys("d1xtshwa", 20*time.Millisecond)
+			time.Sleep(1200 * time.Millisecond) // (typing on isn't why)
+			b.keys("d", 0)
+		}
+		b.change(id, `options='["Delete them","Keep them"]', title='New title'`)
+		st.UpsertItem(store.Item{ID: "dk-brow0002", Kind: "ask", Title: "Another", Source: "cli", SessionID: "s-brow0001", Machine: "box", Project: "demo"})
+		st.Bump()
+		b.until("the rest of the item does", `document.querySelector(".sheet .sh-t").textContent === "New title"`)
+		b.settle()
+		const rows = `document.querySelectorAll('.row[data-id="dk-brow0002"]').length + ""`
+		if got := b.js(optionsText + ` + " " + ` + rows); got != "Keep them,Delete them 0" || b.decisions(id) != "" {
+			t.Fatalf("under the pop-up: %s, and it was acted on: %q", got, b.decisions(id))
+		}
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.until("the buttons catch up", optionsText+` === "Delete them,Keep them"`)
+		if strings.HasSuffix(t.Name(), "/overlay") {
+			b.until("and the list", rows+` === "1"`)
+		}
+	})
+}
+
+// The Ask button, and who it offers, follow the item.
+func TestPageOffersWhoCanTakeIt(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		const btn = `document.querySelector(".sheet .sh-h [data-ask-agent]")`
+		open()
+		b.until("it's there", btn)
+		b.change(id, `source='email', kind='email'`) // email isn't set up here, so nobody may take it
+		b.until("it goes", `!`+btn)
+		b.keys("a", 0)
+		if b.js(`window.docketDictate.isOpen()`) != "false" {
+			t.Error("a still opens the pop-up")
+		}
+		b.change(id, `source='cli', kind='ask'`)
+		b.until("it's back", btn)
+		b.helper(id)
+		b.e.s.st.AddTalk(store.Talk{ID: "ask-offers00001", ItemID: id, Who: "you", Via: "help-aaaaaaaa", Text: "Why?", Status: store.AskAnswered})
+		b.until("there's another to ask", `document.querySelector(".sheet").dataset.targets.includes("help-aaaaaaaa")`)
+		b.popUp()
+		if got := b.js(offered); got != "help-aaaaaaaa,new" {
+			t.Errorf("offered %s", got)
+		}
+	})
+}
+
+// An answer is new until you've looked at it: not in a tab you aren't
+// looking at, nor when you scroll straight past. Opened over the list, its
+// item starts there.
+func TestPageWhenAnAnswerIsSeen(t *testing.T) {
+	const talkTop = `document.querySelector('.sheet [data-part="talk"]').getBoundingClientRect().top`
+	t.Run("hidden-tab", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			b.e.s.st.DB.Exec(`UPDATE talk SET status='answered'`)
+			open()
+			b.js(`window.away = true; Object.defineProperty(document, "hidden", { configurable: true, get: () => window.away })`)
+			b.e.s.st.Bump()
+			b.js(`window.away = false`)
+			b.answer(id, "ans-hidden00001", "A short answer.")
+			b.until("it's there", `document.querySelector(".sheet .tk-ag.new")`)
+			b.js(`window.away = true`)
+			b.js(`document.querySelector(".sheet .tk-ag.new").scrollIntoView({ block: "center" })`)
+			time.Sleep(2500 * time.Millisecond)
+			if n := b.unseen(id); n != 1 {
+				t.Fatalf("in a hidden tab, %d answers are new", n)
+			}
+			b.js(`window.away = false`)
+			for end := time.Now().Add(8 * time.Second); b.unseen(id) > 0 && time.Now().Before(end); {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if n := b.unseen(id); n != 0 {
+				t.Fatalf("once you look, %d answers are new", n)
+			}
+		})
+	})
+	t.Run("scrolled-past", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			b.e.s.st.DB.Exec(`UPDATE talk SET status='answered'`)
+			b.change(id, `body=?`, strings.Repeat("A paragraph of the item to read.\n\n", 60))
+			open()
+			b.answer(id, "ans-past0000001", "A short answer.")
+			b.until("it's there, further down", `document.querySelector(".sheet .tk-ag.new") && `+talkTop+` > innerHeight`)
+			b.js(`document.querySelector(".sheet .tk-ag.new").scrollIntoView({ block: "center" })`)
+			time.Sleep(400 * time.Millisecond)
+			b.js(`document.querySelector(".sheet .sh-t").scrollIntoView({ block: "center" })`)
+			time.Sleep(2 * time.Second)
+			if n := b.unseen(id); n != 1 {
+				t.Fatalf("scrolled straight past, and %d answers are new", n)
+			}
+		})
+	})
+	t.Run("opened-for-it", func(t *testing.T) {
+		inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+			if strings.HasSuffix(t.Name(), "/page") {
+				t.Skip("only over the list")
+			}
+			b.e.s.st.DB.Exec(`UPDATE talk SET status='answered'`)
+			b.change(id, `body=?`, strings.Repeat("A paragraph of the item to read.\n\n", 60))
+			b.answer(id, "ans-opens000001", "The answer.")
+			open()
+			var top float64
+			if fmt.Sscan(b.js(talkTop), &top); top <= 0 || top > 450 {
+				t.Fatalf("the conversation starts at %.0f", top)
+			}
+		})
+	})
+}
+
+// What you're reading stays where it is even when that's what changed.
+func TestPageKeepsYourPlaceInWhatChanged(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		long := strings.Repeat("A paragraph of the item to read.\n\n", 60)
+		b.change(id, `body=?`, long)
+		open()
+		const box = `(document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"))`
+		b.js(box + `.scrollTop = 900`)
+		b.change(id, `body=?`, long+"And one more at the end.")
+		b.until("it changes", `document.querySelector('.sheet [data-part="body"]').innerText.includes("one more")`)
+		var at float64
+		if fmt.Sscan(b.js(box+`.scrollTop`), &at); at < 890 || at > 910 {
+			t.Fatalf("it was at 900, and it's at %.0f", at)
+		}
+	})
+}
+
+// Try again leaves you where you are: nothing is left waiting, and the item
+// stays in the list.
+func TestPageTryAgainStaysPut(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.DB.Exec(`UPDATE talk SET status='answered'`)
+		b.helper(id)
+		st.DB.Exec(`UPDATE helpers SET status='failed'`)
+		st.AddTalk(store.Talk{ID: "ask-failed00001", ItemID: id, Who: "you", Via: "help-aaaaaaaa", Text: "Why?", Status: store.AskFailed, Error: "it stopped", SentAt: 1})
+		open()
+		b.js(`(() => { window.left = 0; const row = document.querySelector('.rw[data-id="` + id + `"]'); if (row) new MutationObserver(() => { if (/leaving|gone-/.test(row.className)) window.left++; }).observe(row, { attributes: true }); })()`)
+		b.js(`document.querySelector(".sheet [data-ask-retry]").click()`)
+		b.until("it's asked again", `!document.querySelector(".sheet [data-ask-retry]")`)
+		b.settle()
+		if got := b.js(`document.querySelector(".sheet").classList.contains("busy") + " " + window.left`); got != "false 0" {
+			t.Fatalf("the sheet's busy, and its row left: %s", got)
+		}
+		b.click(`.sheet [data-option="0"]`)
+		b.until("you can go on and answer", saysItsSent)
+	})
 }
 
 // An answer whose start has only been on screen under the pop-up is still
