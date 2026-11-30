@@ -105,6 +105,13 @@ func TestAnOutageDoesntMoveAQuestion(t *testing.T) {
 	e.s.helpTick(e.ctx)
 	now := onlyHelper(t, e, "dk-r1000001")
 	t.Logf("16 min into the outage: %s; live=%v", theQ(t, e, "dk-r1000001", "Q2 restart the job"), liveSessions(live))
+	for range 12 { // six hours
+		ageAll(e, 1800)
+		e.s.helpTick(e.ctx)
+	}
+	if q := qByText(t, e, "dk-r1000001", "Q2 restart the job"); q.Status != store.AskSent {
+		t.Fatalf("out of reach, it's %s (%q)", q.Status, q.Error)
+	}
 	os.Remove(filepath.Join(ctl, "down"))
 	e.sendFrom(t, "lab", receipt(d.Nonce, "sid-r1000001"))
 	if now.Run != h.Run {
@@ -502,13 +509,13 @@ func TestAnEmailQuestionEnds(t *testing.T) {
 		t.Fatal("setup")
 	}
 	// Its answer couldn't be stored, or the loop hit a panic: either leaves it like this.
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 2; i++ {
 		ageAll(e, 86400)
 		e.s.helpTick(e.ctx)
 		e.s.emailAskTick(e.ctx)
 	}
 	if q, _ := st.GetTalk("ask-emailemail1"); q.Status == store.AskSent {
-		t.Fatalf("30 days on it's still %q, with no Try again (only a restart puts it back)", q.Status)
+		t.Fatalf("2 days on it's still %q, with no Try again (only a restart puts it back)", q.Status)
 	}
 }
 
@@ -615,6 +622,12 @@ esac
 	t.Logf("lab's session is up with Q2: %v", strings.Contains(readF(ctl, "resumed"), "Q2 restart the job") && len(liveSessions(live)) == 1)
 	e.s.helpTick(e.ctx)
 	now := onlyHelper(t, e, item)
+	if q := qByText(t, e, item, "Q2 restart the job"); q.Status != store.AskSent {
+		t.Fatalf("its agent has it, but it's %s (%q)", q.Status, q.Error)
+	}
+	if d, _ := st.GetDelivery(qByText(t, e, item, "Q2 restart the job").DeliveryID); d.Status != "sent" {
+		t.Fatalf("the resume worked, but its message is %q", d.Status)
+	}
 	if now.Run != h.Run {
 		t.Fatalf("20 s after one dropped connection, docket ran %q and gave Q2 to %s; live=%v", strings.TrimSpace(readF(ctl, "stops")), now.Run, liveSessions(live))
 	}
@@ -1027,5 +1040,184 @@ func TestWhatElseAHelperCantDo(t *testing.T) {
 	e.sendFrom(t, "lab", record.Record{Event: "SessionStart", SessionID: "s-imposter2", Env: map[string]string{"DOCKET_HELP": h2.ID, "DOCKET_RUN": h2.Run}})
 	if now := onlyHelper(t, e, "dk-helper78"); now.SessionID != "" {
 		t.Errorf("a session on another machine became its run: %+v", now)
+	}
+}
+
+// A try at sending a question is recorded before it's made. If docket moves
+// on while one is under way, the question may have arrived.
+func TestATryUnderWayMayHaveArrived(t *testing.T) {
+	_, ctl := fakeBins(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\ncat > /dev/null\ntouch "+ctl+"/trying\nfor i in $(seq 100); do test -f "+ctl+"/go && exit 0; sleep 0.1; done\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("lab", "/lab/site", "site")
+	st.UpsertItem(store.Item{ID: "dk-underway", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
+	mustAsk(t, e, "dk-underway", "Q1", "")
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-underway")
+	e.reportIn(t, h, "sid-underway")
+	e.says(t, "lab", "sid-underway", "dk-underway", "A1", nil)
+	mustAsk(t, e, "dk-underway", "Q2", h.ID)
+	e.s.followTick(e.ctx)
+	done := make(chan struct{})
+	go func() { e.s.deliverAll(e.ctx); close(done) }()
+	for i := 0; i < 100 && readF(ctl, "trying") == "" && !exists(filepath.Join(ctl, "trying")); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := st.LeaveRun(onlyHelper(t, e, "dk-underway")); err != nil {
+		t.Fatal(err)
+	}
+	q := qByText(t, e, "dk-underway", "Q2")
+	touch(ctl, "go", "")
+	<-done
+	if q.Status != store.AskFailed {
+		t.Fatalf("it's being sent right now, and it's %s: another agent could get it too", q.Status)
+	}
+	if d := qByText(t, e, "dk-underway", "Q2"); d.Status != store.AskFailed {
+		t.Fatalf("once it was sent it's %s", d.Status)
+	}
+}
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// Try again as a follow-up, to an agent that's working on something else:
+// the message that carried it before is withdrawn, so it comes once.
+func TestTryAgainWithdrawsTheOldMessage(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	h := siteHelper(t, e, "dk-oldmsg01", "sid-oldmsg01")
+	mustAsk(t, e, "dk-oldmsg01", "Q2", h.ID)
+	e.s.followTick(e.ctx)
+	old := qByText(t, e, "dk-oldmsg01", "Q2")
+	st.DB.Exec(`UPDATE deliveries SET status='sent', attempts=1, sent_at=1, tried_at=1 WHERE id=?`, old.DeliveryID)
+	st.FailQuestion(old.ID, "the agent hasn't read it")
+	mustAsk(t, e, "dk-oldmsg01", "Q3", h.ID)
+	e.s.followTick(e.ctx)
+	st.DB.Exec(`UPDATE talk SET had=' sid-oldmsg01 ' WHERE text='Q3'`) // it's on this one
+	tryAgain(t, e, "dk-oldmsg01", "Q2")
+	e.s.followTick(e.ctx)
+	q := qByText(t, e, "dk-oldmsg01", "Q2")
+	if d, _ := st.GetDelivery(old.DeliveryID); d.Status != "dropped" || q.DeliveryID == old.DeliveryID || q.Status != store.AskSent || onlyHelper(t, e, "dk-oldmsg01").Run != h.Run {
+		t.Fatalf("the old message is %q; now %+v", d.Status, q)
+	}
+}
+
+// A session docket is already stopping can't become its helper's again.
+func TestARunBeingStoppedStaysThatWay(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	st.UpsertItem(store.Item{ID: "dk-stopping", Kind: "issue", Source: "cli", Title: "x", Project: "site"})
+	mustAsk(t, e, "dk-stopping", "Q1", "")
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-stopping")
+	e.s.failHelper(h, "it never reported in")
+	st.StopRun(h.Run, false)
+	e.reportIn(t, h, "sid-stopping")
+	if now, q := onlyHelper(t, e, "dk-stopping"), lastTalk(t, e, "dk-stopping"); now.SessionID != "" || q.Status != store.AskFailed {
+		t.Fatalf("it's being stopped, and has its question back: %+v %+v", now, q)
+	}
+}
+
+// Quiet goes by docket's clock: a machine whose clock is behind doesn't
+// make its agent look long idle, the moment it answers.
+func TestAClockThatsBehindStopsNothing(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	st.SetDir("box", t.TempDir(), "site")
+	siteHelper(t, e, "dk-clockoff", "sid-clockoff")
+	st.PatchSession("sid-clockoff", store.SessionPatch{State: store.Str("idle"), LastEventAt: store.Int(time.Now().Add(-time.Hour).Unix())})
+	e.s.helpTick(e.ctx)
+	if r := st.RunsToStop(); len(r) != 0 || onlyHelper(t, e, "dk-clockoff").Status != store.HelpRunning {
+		t.Fatalf("it answered just now, and is to be stopped: %+v", r)
+	}
+}
+
+// An agent that has waited for the human for days, with nothing left to
+// answer, is stopped. One with a question is left.
+func TestAnAgentDoesntWaitForever(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	var stops []string
+	e.s.stopFn = func(_ Machine, name, ifIdle string) (bool, error) {
+		stops = append(stops, name+" "+ifIdle)
+		return false, nil
+	}
+	st.SetDir("box", t.TempDir(), "site")
+	h := siteHelper(t, e, "dk-waiting1", "sid-waiting1")
+	st.PatchSession("sid-waiting1", store.SessionPatch{State: store.Str("waiting")})
+	ageAll(e, 71*3600)
+	e.s.helpTick(e.ctx)
+	if len(stops) != 0 {
+		t.Fatalf("stopped after 71 hours: %v", stops)
+	}
+	ageAll(e, 2*3600)
+	e.s.helpTick(e.ctx)
+	if len(stops) != 1 || stops[0] != h.Run+" " {
+		t.Fatalf("after 73 hours: %q", stops)
+	}
+}
+
+// A run that never reported in is stopped after a day, but only once its
+// machine has been in reach for half an hour: it may have been at work.
+func TestAnUnseenRunIsStoppedOnceItCouldHaveBeenHeard(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	var stops []string
+	e.s.stopFn = func(_ Machine, name, ifIdle string) (bool, error) {
+		stops = append(stops, name+" "+ifIdle)
+		return false, nil
+	}
+	st.SetDir("lab", "/lab/site", "site")
+	st.UpsertItem(store.Item{ID: "dk-unseen01", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "lab"})
+	mustAsk(t, e, "dk-unseen01", "Q1", "")
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-unseen01")
+	e.s.failHelper(h, "it never reported in")
+	st.MachineError("lab", "down")
+	ageAll(e, 25*3600)
+	e.s.helpTick(e.ctx)
+	st.MachineSeen("lab")
+	e.s.helpTick(e.ctx)
+	e.s.helpTick(e.ctx)
+	if len(stops) != 0 {
+		t.Fatalf("stopped as soon as lab was back: %q", stops)
+	}
+	st.Set("help:unseen:"+h.Run, fmt.Sprint(time.Now().Add(-31*time.Minute).Unix()))
+	e.s.helpTick(e.ctx)
+	if len(stops) != 1 || stops[0] != h.Run+" " {
+		t.Fatalf("half an hour after lab came back: %q", stops)
+	}
+}
+
+// Nothing more goes to a session its helper has moved on from, so nothing
+// can resume it.
+func TestNothingGoesToASessionDocketMovedOnFrom(t *testing.T) {
+	live, _ := fakeBins(t)
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	st.SetDir("box", t.TempDir(), "site")
+	h := siteHelper(t, e, "dk-movedon1", "sid-movedon1")
+	st.PatchSession("sid-movedon1", store.SessionPatch{Cwd: store.Str(t.TempDir())})
+	if err := st.LeaveRun(onlyHelper(t, e, "dk-movedon1")); err != nil {
+		t.Fatal(err)
+	}
+	e.s.helpTick(e.ctx) // stops it
+	if l := liveSessions(live); len(l) != 0 {
+		t.Fatalf("setup: %v", l)
+	}
+	st.AddDelivery(store.Delivery{ID: "note-late", ItemID: "dk-movedon1", Machine: "box", SessionID: "sid-movedon1", Nonce: "late", Text: "x", Kind: "note"})
+	e.s.deliverAll(e.ctx)
+	if d, _ := st.GetDelivery("note-late"); d.Status != "dropped" || len(liveSessions(live)) != 0 {
+		t.Fatalf("its message is %q; live %v (it was %s)", d.Status, liveSessions(live), h.Run)
 	}
 }
