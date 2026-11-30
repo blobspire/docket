@@ -1584,9 +1584,11 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			// refused, and the new one shows, with your words kept.
 			b.click(".sheet [data-email-revise-open]")
 			b.typeText("shorter please")
+			b.fail.Store(true) // as before the page next looks, up to 5 s later
 			write()
 			b.click(`.sheet [data-part="dk-revise"] .send`)
 			b.until("it's refused", `document.body.innerText.includes("look it over, then ask")`)
+			b.fail.Store(false)
 			b.until("the new version shows", shown+` === "2"`)
 			if got := b.js(changes + `.value`); got != "shorter please" {
 				t.Fatalf("your words: %q", got)
@@ -1613,8 +1615,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			b.until("Send is back on", `!document.querySelector('.sheet [data-email-do="send"]').disabled`)
 
 			// The draft changes and its buttons haven't: Send does nothing.
-			b.js(`document.querySelector('.sheet [data-email-do="send"]').dataset.version = "1"`)
-			b.click(`.sheet [data-email-do="send"]`)
+			b.js(`(() => { const send = document.querySelector('.sheet [data-email-do="send"]'); send.dataset.version = "1"; send.click(); })()`)
 			b.until("Send is refused", `document.body.innerText.includes("The draft just changed")`)
 			if _, ok := e.s.st.PendingSend(th.ID); ok || len(smtp.Messages()) > 0 {
 				t.Fatal("it was sent")
