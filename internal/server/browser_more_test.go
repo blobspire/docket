@@ -213,7 +213,7 @@ func dictating(t *testing.T) (*env, *browser) {
 	b.call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `
 		window.waits = 0;
 		const until = async (f) => { if (f()) return; window.waits++; while (!f()) await new Promise((ok) => setTimeout(ok, 20)); window.waits--; };
-		navigator.mediaDevices.getUserMedia = async () => { await until(() => !window.micHeld); return { getTracks: () => [{ stop() { window.micOff = true; } }], getAudioTracks: () => [{ readyState: "live" }] }; };
+		navigator.mediaDevices.getUserMedia = async () => { await until(() => !window.micHeld); return { getTracks: () => [{ stop() { window.micOff = true; } }], getAudioTracks: () => [{ get readyState() { return window.locked ? "ended" : "live"; } }] }; };
 		window.AudioContext = class {
 			sampleRate = 16000; destination = {}; audioWorklet = { addModule: async () => { await until(() => !window.recHeld); throw new Error("none"); } };
 			async resume() {}
@@ -1141,6 +1141,24 @@ func TestPageStoppingSlowly(t *testing.T) {
 			}
 		})
 	}
+	t.Run("paused, then sent twice, then the microphone", func(t *testing.T) { // the screen locked
+		e, b := dictating(t)
+		b.record(false)
+		b.js(`window.locked = true`)
+		b.until("it's paused", `document.querySelector("#ds-msg").textContent.startsWith("Paused")`)
+		b.slowStorage(100)
+		b.js(`window.ends = 0; { const f = window.fetch; window.fetch = (u, o) => { if (String(u).endsWith("/finish")) window.ends++; return f(u, o); }; }`)
+		b.js(`window.locked = window.recorded = false; new MutationObserver(() => { window.recorded ||= ` + recording + `; }).observe(document.querySelector("#ds-rec"), { attributes: true })`)
+		b.js(`{ const x = document.querySelector("#ds-send"); x.click(); x.click(); setTimeout(() => document.querySelector("#ds-rec").click(), 30); }`)
+		b.until("it's sent", popTitle+`.includes("closed")`)
+		b.settle()
+		if ds, _ := e.s.st.RecentDictations(0); b.js(`window.recorded`) == "true" || len(ds) != 1 {
+			t.Errorf("another recording started: %d dictations", len(ds))
+		}
+		if got := asked(t, e); len(got) != 1 || got[0] != "DELETE THE OLD RUNS" || b.js(`String(window.ends)`) != "1" {
+			t.Errorf("asked %q, finished %s times", got, b.js(`String(window.ends)`))
+		}
+	})
 	t.Run("closed, and another opened", func(t *testing.T) {
 		e, b := dictating(t)
 		b.slowStorage(100)

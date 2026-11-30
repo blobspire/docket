@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -64,5 +65,62 @@ func TestUpgradeRecordsBuildsUnderWay(t *testing.T) {
 	var n int
 	if s.DB.QueryRow(`SELECT COUNT(*) FROM email_builds`).Scan(&n); n != 0 {
 		t.Errorf("recorded %d again", n)
+	}
+}
+
+// Only a run started while its idea is on docket's own proposal is recorded,
+// and only what was started on the proposal given is called off, once.
+func TestWhatsCalledOffIsWhatsRecorded(t *testing.T) {
+	s := open(t)
+	const idea = "idea-record01"
+	file := func(id, source, by string) {
+		t.Helper()
+		if _, _, err := s.UpsertItem(Item{ID: id, Kind: "ask", Source: source, SessionID: by, Title: id, Project: "site"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file("dk-proposal", "email", "")
+	file("dk-itsplan1", "cli", "sid-agent001")
+	if err := s.AddIdea(Idea{ID: idea, Reason: EmailIdeaMark + "t", Project: "site", Title: "x", Status: IdeaQueued}); err != nil {
+		t.Fatal(err)
+	}
+	start := func(run, item, machine string) {
+		t.Helper()
+		if _, err := s.ClaimIdea(idea, func(x *Idea) error {
+			x.Status, x.SessionName, x.ItemID, x.Machine = IdeaStarting, run, item, machine
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("build-1", "dk-proposal", "box")
+	start("research-2", "", "box")
+	start("plans-3", "dk-itsplan1", "box")
+	start("build-4", "dk-proposal", "lab")
+	s.DB.Exec(`INSERT INTO email_builds(run, idea_id, item_id, machine, created_at) VALUES ('another-5', ?, 'dk-another1', 'box', 1), ('others-6', 'idea-another1', 'dk-proposal', 'box', 1)`, idea)
+	if _, err := s.ClaimIdea(idea, func(x *Idea) error { x.SessionName = "refused-7"; return errors.New("no longer queued") }); err == nil {
+		t.Fatal("claimed")
+	}
+	var recorded string
+	s.DB.QueryRow(`SELECT group_concat(run, ' ') FROM (SELECT run FROM email_builds ORDER BY rowid)`).Scan(&recorded)
+	if recorded != "build-1 build-4 another-5 others-6" {
+		t.Errorf("recorded %s", recorded)
+	}
+	off := func(edit func(*Idea) error) (out string) {
+		t.Helper()
+		runs, _ := s.CallOff(idea, "dk-proposal", "why", edit)
+		for _, r := range runs {
+			out += r.Name + "@" + r.Machine + " "
+		}
+		return out
+	}
+	if got := off(func(*Idea) error { return errors.New("not now") }); got != "" || len(s.RunsToStop()) != 0 {
+		t.Errorf("refused, and it called off %s", got)
+	}
+	if got := off(func(x *Idea) error { x.Status = IdeaSaved; return nil }); got != "build-4@lab build-1@box " {
+		t.Errorf("called off %s", got)
+	}
+	if got := off(func(x *Idea) error { return nil }); got != "" || len(s.RunsToStop()) != 2 {
+		t.Errorf("called off again: %s, with %d to stop", got, len(s.RunsToStop()))
 	}
 }

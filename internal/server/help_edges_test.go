@@ -576,6 +576,25 @@ func TestResearchIsntCalledOff(t *testing.T) {
 			}
 		})
 	}
+	// Nor a build that brought its own plan, once that's what the idea is on.
+	for _, c := range [][2]string{{"dismiss", "save"}, {"stash", "dismiss"}} {
+		t.Run("a build's own plan/"+c[0]+"-"+c[1], func(t *testing.T) {
+			e, live, _, idea, _, ev := emailBuild(t, "box")
+			ev("SessionStart", record.Record{})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			if i := theIdea(t, e, idea); i.ItemID != "dk-itsplan1" || i.Status != store.IdeaProposed {
+				t.Fatalf("setup: %+v", i)
+			}
+			decide(t, e, "dk-itsplan1", Action{Kind: c[0]})
+			act(t, e, idea, c[1])
+			decide(t, e, "dk-itsplan1", Action{Kind: "reopen"})
+			decide(t, e, "dk-itsplan1", Action{Kind: "choose", Option: 0})
+			delivered(t, e, "dk-itsplan1", ProposeBuild)
+			if i := theIdea(t, e, idea); i.Status != store.IdeaBuilding || i.SessionID != "sid-emailbuild" || len(liveSessions(live)) != 1 {
+				t.Fatalf("%+v, live %v", i, liveSessions(live))
+			}
+		})
+	}
 	t.Run("researched again, and not after all", func(t *testing.T) {
 		e, live, idea, _ := researched(t)
 		decide(t, e, "dk-itsplan1", Action{Kind: "choose", Option: 1})
@@ -1075,14 +1094,16 @@ func TestWhatAHelperFilesIsApart(t *testing.T) {
 	// record doesn't say which session it's from.
 	st.UpsertItem(store.Item{ID: "dk-apart105", Kind: "issue", Source: "cli", Title: "Nobody's", Project: "site"})
 	for _, r := range []record.Record{
-		{Event: "cli.file", Item: &record.Item{ID: "dk-apart105", Kind: "issue", Title: "Mine", Project: "site"}},
+		{Event: "cli.file", Item: &record.Item{ID: "dk-apart105", Kind: "issue", Title: "Mine", Project: "site",
+			Evidence: []record.Evidence{{SHA256: strings.Repeat("a", 64), Name: "a.png", Mime: "image/png"}}}},
 		{Event: "cli.add", Payload: []byte(`{"item_id":"dk-apart105","record":"its/own.md"}`)},
 	} {
 		r.Env = as
 		e.sendFrom(t, "box", r)
 	}
-	if it := mustItem(t, e, "dk-apart105"); it.Title != "Nobody's" || it.Record != "" {
-		t.Errorf("a helper changed it: %q, record %q", it.Title, it.Record)
+	files, _ := st.Evidence("dk-apart105")
+	if it := mustItem(t, e, "dk-apart105"); it.Title != "Nobody's" || it.Record != "" || len(files) != 0 {
+		t.Errorf("a helper changed it: %q, record %q, %d files", it.Title, it.Record, len(files))
 	}
 
 	// Sessions that only say they're helpers are apart from each other too.

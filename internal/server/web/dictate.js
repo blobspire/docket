@@ -491,7 +491,6 @@
   form.addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
   auto?.addEventListener("change", () => ls.set("docket.autosend", auto.checked ? "1" : "0"));
   recBtn?.addEventListener("click", () => {
-    if (stopping) return;
     if (rec) return stopRec(false);
     if (paused) return startRec(paused);
     if (review) return;
