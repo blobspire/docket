@@ -348,7 +348,7 @@
 
 {{define "fb"}}<button type="button" class="fb f-{{index . 0}}"{{if eq (index . 0) "noise"}} data-noise{{else}} data-act="{{index . 0}}"{{end}}{{if index . 4}} disabled{{end}} title="{{index . 5}}">{{template "i" (index . 1)}}<span>{{index . 2}}</span>{{with index . 3}}<kbd>{{.}}</kbd>{{end}}</button>{{end}}
 
-{{define "reply"}}<form class="ans" data-part="dk-answer" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="answer"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-part="dk-answer-err" data-reply-err hidden>Write a reply first.</p>{{end}}
+{{define "reply"}}<form class="ans" data-part="dk-{{or .Box "answer"}}" method="post" action="/item/{{.ID}}/act" data-reply{{if .Hide}} hidden{{end}}><input type="hidden" name="action" value="answer"><input type="hidden" name="back" value="/"><textarea name="text" rows="1" placeholder="{{.Placeholder}}" aria-label="Your reply"></textarea>{{if .Hide}}<button type="button" class="ans-x" data-reply-x aria-label="Cancel the reply">{{template "i" "x"}}</button>{{end}}<button type="submit" class="send" aria-label="Send the reply">{{template "i" "send"}}</button></form><p class="err" data-part="dk-{{or .Box "answer"}}-err" data-reply-err hidden>Write a reply first.</p>{{end}}
 
 {{/* The answer dock: the agent's options on top, then the same five
      actions in the same places on every item. */}}
@@ -367,7 +367,7 @@
     {{if .Stashed}}{{template "fb" (list "unstash" "x" "Remove from Stash" "" "" "Take it off the Stash")}}{{else if not .NoStash}}{{template "fb" (list "stash" "stash" "Stash" "t" "" "Keep it on your Stash")}}{{end}}
   </div>
 {{else if .Waiting}}
-  {{if and .SessionID (eq .Status "delivered")}}{{template "reply" (reply .ID "Add a follow-up for the agent" false)}}{{end}}
+  {{if and .SessionID (eq .Status "delivered")}}{{template "reply" (followUp .ID)}}{{end}}
   <div class="dk-c" data-part="dk-actions">
     {{template "fb" (list "done" "check" "Done" "d" "" "Take it off your docket")}}
     {{template "fb" (list "noise" "thumb" "Not worth it" "w" "1" "You've already answered it")}}
