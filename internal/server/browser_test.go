@@ -1274,10 +1274,17 @@ func TestPageMovesNothingInUse(t *testing.T) {
 		putBlob(t, b.e, id, "notes.txt", "text/plain", []byte("notes"), 1)
 		st.AddEvidence(store.Evidence{SHA256: strings.Repeat("a", 64), ItemID: id, Name: "a.png", Mime: "image/png"})
 		open()
-		b.js(`(() => { const r = document.createRange(); r.setStartBefore(document.querySelector(".sheet .sh-t")); r.setEndAfter(document.querySelector(".sheet .det")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
+		// From text to text, as a mouse selects. (Chrome loses track of an end
+		// that a script puts between two pieces when one before it changes.)
+		b.js(`(() => {
+			const texts = (p) => { const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), out = []; while (w.nextNode()) if (w.currentNode.data.trim()) out.push(w.currentNode); return out; };
+			const from = texts(document.querySelector(".sheet .sh-t"))[0], to = texts(document.querySelector(".sheet .det")).pop();
+			const r = document.createRange(); r.setStart(from, 0); r.setEnd(to, to.length); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+		})()`)
 		before := b.js(`getSelection().toString().length`)
 		st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE name='a.png'`)
-		b.change(id, `title='New title'`)
+		b.change(id, `title='New title', urgency='now'`)
+		b.until("what isn't in use changes", `document.querySelector('.sheet [data-part="kick"]').innerText.includes("Act now")`)
 		for range 3 {
 			b.settle()
 		}
