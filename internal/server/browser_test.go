@@ -467,8 +467,11 @@ func TestPageShowsNewOptionsWhileYouType(t *testing.T) {
 		if got := b.js(replyBox + `.value`); got != "only this week" {
 			t.Fatalf("your words: %q", got)
 		}
-		b.click(`.sheet [data-option="1"]`)
-		b.until("it's sent", `document.body.innerText.includes("Sent “Keep them”")`)
+		b.again("it's sent, once you've had time to look", `document.body.innerText.includes("Sent “Keep them”")`, func() {
+			if b.js(`!!document.querySelector('.sheet:not(.busy) [data-option="1"]')`) == "true" {
+				b.click(`.sheet [data-option="1"]`)
+			}
+		})
 		if it, _, _ := b.e.s.st.GetItem(id); !strings.Contains(it.Answer, "Keep them") || !strings.Contains(it.Answer, "only this week") {
 			t.Fatalf("sent %q", it.Answer)
 		}
@@ -1000,6 +1003,8 @@ func TestPageWordsTypedBesideTheOldQuestion(t *testing.T) {
 func TestPageFollowUpsGoToTheirQuestion(t *testing.T) {
 	const box = `.sheet [data-part="dk-followup"] textarea`
 	inViews(t, "delivered", func(t *testing.T, b *browser, id string, open func()) {
+		messages := func() int { ds, _ := b.e.s.st.ItemDeliveries(id); return len(ds) }
+		before := messages()
 		open()
 		b.click(box)
 		b.typeText("also check run 8")
@@ -1008,13 +1013,13 @@ func TestPageFollowUpsGoToTheirQuestion(t *testing.T) {
 		b.js(`document.querySelector('` + box + `').focus()`)
 		b.enter()
 		b.until("it's refused", saysChanged)
-		if ds, _ := b.e.s.st.ItemDeliveries(id); len(ds) != 1 {
-			t.Fatalf("%d messages to the agent, and one is the question", len(ds))
+		if n := messages() - before; n != 0 {
+			t.Fatalf("refused, and the agent gets %d messages", n)
 		}
 		b.settle()
 		b.again("it's sent", `!(sessionStorage.getItem("docket.words.`+id+`.dk-followup"))`, b.enter)
-		if ds, _ := b.e.s.st.ItemDeliveries(id); len(ds) != 2 {
-			t.Fatalf("sent, and there are %d messages to the agent", len(ds))
+		if n := messages() - before; n != 1 {
+			t.Fatalf("sent, and the agent gets %d messages", n)
 		}
 	})
 }
