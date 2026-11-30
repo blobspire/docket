@@ -818,10 +818,11 @@ func TestPageWordsFollowAnOpenItem(t *testing.T) {
 		t.Run(fmt.Sprintf("loaded-again-%v", again), func(t *testing.T) {
 			inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 				open()
+				b.click(".sheet [data-reply-open]")
+				b.typeText("The scratch") // and the rest once it has changed
 				b.change(id, newQuestion)
 				b.until("it changes", showsNew)
-				b.click(".sheet [data-reply-open]")
-				b.typeText("The scratch one")
+				b.typeText(" one")
 				if again {
 					open()
 				}
