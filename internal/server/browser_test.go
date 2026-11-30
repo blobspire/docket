@@ -591,8 +591,9 @@ func TestPageKeepsYourPlace(t *testing.T) {
 		open()
 		// Chrome keeps your place by itself, but not every browser does.
 		b.js(`(() => { const s = document.createElement("style"); s.textContent = "* { overflow-anchor: none !important }"; document.head.append(s); })()`)
-		const reading = `document.querySelector('.sheet [data-part^="file-e"]').getBoundingClientRect().top`
-		b.js(`(() => { const box = document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"); box.scrollTop += ` + reading + ` - document.querySelector(".sheet .sh-h").getBoundingClientRect().bottom - 60; })()`)
+		// A file is added just above this one, under the page's header.
+		const reading = `document.querySelector('.sheet [data-part^="file-b"]').getBoundingClientRect().top`
+		b.js(`(() => { const box = document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"); box.scrollTop += ` + reading + ` - document.querySelector(".sheet .sh-h").getBoundingClientRect().bottom - 9; })()`)
 		b.settle()
 		before := b.js(reading)
 		b.e.s.st.AddEvidence(store.Evidence{SHA256: strings.Repeat("a", 64), ItemID: id, Name: "a.bin", Mime: "application/octet-stream"})
