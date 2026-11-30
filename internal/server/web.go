@@ -100,6 +100,11 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"reply": func(id, placeholder string, hide bool) replyForm {
 		return replyForm{ID: id, Placeholder: placeholder, Hide: hide}
 	},
+	// followUp is the box for more words once the agent has the answer. It
+	// has its own name, so words typed for the answer don't turn up in it.
+	"followUp": func(id string) replyForm {
+		return replyForm{ID: id, Placeholder: "Add a follow-up for the agent", Box: "followup"}
+	},
 	// askForm is the dock's question box for an item the human dealt with.
 	"askForm": func(id string) replyForm {
 		return replyForm{ID: id, Placeholder: "Ask the agent about this", Action: "ask"}
@@ -423,6 +428,7 @@ type replyForm struct {
 	ID, Placeholder string
 	Hide            bool   // folded until Reply (or r) opens it: the options come first
 	Action          string // what it posts: answer (the default), or ask
+	Box             string // its name, when that isn't what it posts
 }
 
 type leadRow struct {
@@ -442,7 +448,9 @@ type machineRow struct {
 
 func (s *Server) render(w http.ResponseWriter, name string, p page) {
 	p.Person = s.cfg.Person
-	p.Version = s.st.Version()
+	if p.Version == "" { // else it was read before what the page shows
+		p.Version = s.st.Version()
+	}
 	p.Mic = s.cfg.Transcribe.URL != ""
 	p.IdeaCount = s.ideaAttention()
 	if ps, err := s.st.Projects(false); err == nil {
@@ -496,6 +504,9 @@ func (s *Server) pageQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
+	// What the open page compares with is read before anything it shows: a
+	// change in between is then seen at its next look, not missed.
+	version, checked := s.st.Version(), s.checkStamp()
 	// An item's own id shows that item (a merged one included); only an id
 	// that isn't an item (an agent's re-filing alias) forwards.
 	it, ok, err := s.st.GetItem(r.PathValue("id"))
@@ -522,7 +533,9 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 		one.Email = s.emailItem(it)
 		one.Projects = nil // an email reply stays in Email
 	}
-	one.Check = s.emailCheckFor(it)
+	if one.Check = s.emailCheckFor(it); one.Check != nil {
+		one.Check.Stamp = checked
+	}
 	one.LastAction = s.st.LastDecision(it.ID)
 	var atts []attachment
 	images := 0
@@ -568,7 +581,7 @@ func (s *Server) pageItem(w http.ResponseWriter, r *http.Request) {
 			images++
 		}
 	}
-	s.render(w, "item.html", page{Title: it.Title, Nav: "docket", One: &one, Attachments: atts, Session: &sess, Delivery: ds, Error: r.URL.Query().Get("err")})
+	s.render(w, "item.html", page{Version: version, Title: it.Title, Nav: "docket", One: &one, Attachments: atts, Session: &sess, Delivery: ds, Error: r.URL.Query().Get("err")})
 }
 
 // textDoc reports evidence that reads as text: markdown, plain text, logs, CSV.

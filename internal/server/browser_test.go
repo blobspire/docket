@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -18,12 +17,13 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/store"
-	"golang.org/x/net/websocket"
 )
 
 // These tests run docket's real pages in a headless Chrome, driven over its
-// DevTools protocol: nothing else runs app.js. They're skipped where there's
-// no Chrome, except in CI on Linux, which has one.
+// DevTools protocol: nothing else runs app.js. It's a pipe, not a port, so
+// nothing else can drive it, and Chrome exits when the test does, however
+// that ends. They're skipped where there's no Chrome, except in CI on Linux,
+// which has one.
 
 func findChrome() string {
 	home, _ := os.UserHomeDir()
@@ -49,17 +49,20 @@ func findChrome() string {
 type browser struct {
 	t    *testing.T
 	e    *env
-	ws   *websocket.Conn
+	in   *os.File // to Chrome
+	out  *bufio.Reader
+	outF *os.File
+	page string // its session
 	url  string
 	n    int
 	errs []string // what the page threw
 
 	gets atomic.Int32 // times an item's page was fetched
 	fail atomic.Bool  // answer those with an error
+	gone atomic.Bool  // or that there's no such item
+	deny atomic.Bool  // fail every action
 	slow atomic.Int64 // and only after this long
 }
-
-var devtoolsURL = regexp.MustCompile(`DevTools listening on ws://([^/]+)/`)
 
 func newBrowser(t *testing.T, e *env) *browser {
 	t.Helper()
@@ -76,10 +79,18 @@ func newBrowser(t *testing.T, e *env) *browser {
 		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/item/") {
 			b.gets.Add(1)
 			time.Sleep(time.Duration(b.slow.Load()))
-			if b.fail.Load() {
+			switch {
+			case b.fail.Load():
 				http.Error(w, "not now", http.StatusBadGateway)
 				return
+			case b.gone.Load():
+				http.NotFound(w, r)
+				return
 			}
+		}
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/act") && b.deny.Load() {
+			http.Error(w, "not now", http.StatusBadGateway)
+			return
 		}
 		h.ServeHTTP(w, r)
 	}))
@@ -88,58 +99,42 @@ func newBrowser(t *testing.T, e *env) *browser {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--headless", "--remote-debugging-port=0", "--remote-allow-origins=*", "--user-data-dir=" + dir, "--no-first-run", "--no-default-browser-check",
-		"--disable-extensions", "--disable-background-networking", "--window-size=1200,800", "about:blank"}
+	args := []string{"--headless", "--remote-debugging-pipe", "--user-data-dir=" + dir, "--no-first-run", "--no-default-browser-check",
+		"--use-mock-keychain", "--password-store=basic", "--disable-extensions", "--disable-background-networking", "--window-size=1200,800", "about:blank"}
 	if os.Getenv("CI") != "" {
 		args = append([]string{"--no-sandbox"}, args...) // CI's Linux doesn't allow Chrome's own
 	}
+	fromUs, in, err1 := os.Pipe()
+	outF, toUs, err2 := os.Pipe()
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(chrome, args...)
-	errOut, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	cmd.ExtraFiles = []*os.File{fromUs, toUs} // its 3 and 4: where --remote-debugging-pipe reads and writes
+	err = cmd.Start()
+	fromUs.Close()
+	toUs.Close()
+	b.in, b.outF, b.out = in, outF, bufio.NewReaderSize(outF, 1<<20)
 	t.Cleanup(func() {
-		if b.ws != nil {
-			b.ws.Close()
+		in.Close()
+		outF.Close()
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+			cmd.Wait()
 		}
-		cmd.Process.Kill()
-		cmd.Wait()
 		srv.CloseClientConnections()
 		srv.Close()
 		os.RemoveAll(dir)
 	})
-	host := make(chan string, 1)
-	go func() {
-		sc := bufio.NewScanner(errOut)
-		for sc.Scan() {
-			if m := devtoolsURL.FindStringSubmatch(sc.Text()); m != nil {
-				host <- m[1]
-			}
-		}
-	}()
-	var at string
-	select {
-	case at = <-host:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Chrome didn't start")
-	}
-	req, _ := http.NewRequest("PUT", "http://"+at+"/json/new?about:blank", nil)
-	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
-	var tab struct{ WebSocketDebuggerURL string }
-	if err := json.NewDecoder(res.Body).Decode(&tab); err != nil {
-		t.Fatal(err)
+	var tab struct{ TargetID, SessionID string }
+	json.Unmarshal(b.call("Target.createTarget", map[string]any{"url": "about:blank"}), &tab)
+	json.Unmarshal(b.call("Target.attachToTarget", map[string]any{"targetId": tab.TargetID, "flatten": true}), &tab)
+	if b.page = tab.SessionID; b.page == "" {
+		t.Fatal("no page in Chrome")
 	}
-	if b.ws, err = websocket.Dial(tab.WebSocketDebuggerURL, "", "http://127.0.0.1"); err != nil {
-		t.Fatal(err)
-	}
-	b.ws.MaxPayloadBytes = 32 << 20
 	b.call("Page.enable", nil)
 	b.call("Runtime.enable", nil)
 	// The page looks for changes every 100 ms instead of 5 s, and its 3 s
@@ -157,10 +152,15 @@ func (b *browser) call(method string, params any) json.RawMessage {
 	if params == nil {
 		params = struct{}{}
 	}
-	if err := websocket.JSON.Send(b.ws, map[string]any{"id": id, "method": method, "params": params}); err != nil {
+	msg := map[string]any{"id": id, "method": method, "params": params}
+	if b.page != "" {
+		msg["sessionId"] = b.page
+	}
+	data, _ := json.Marshal(msg)
+	if _, err := b.in.Write(append(data, 0)); err != nil {
 		b.t.Fatal(err)
 	}
-	b.ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+	b.outF.SetReadDeadline(time.Now().Add(60 * time.Second))
 	for {
 		var m struct {
 			ID     int
@@ -174,7 +174,11 @@ func (b *browser) call(method string, params any) json.RawMessage {
 				}
 			}
 		}
-		if err := websocket.JSON.Receive(b.ws, &m); err != nil {
+		data, err := b.out.ReadBytes(0)
+		if err != nil {
+			b.t.Fatalf("%s: %v", method, err)
+		}
+		if err := json.Unmarshal(data[:len(data)-1], &m); err != nil {
 			b.t.Fatalf("%s: %v", method, err)
 		}
 		if m.Method == "Runtime.exceptionThrown" {
@@ -443,7 +447,7 @@ func TestPageKeepsWordsAsAnItemCloses(t *testing.T) {
 		b.change(id, `status='done', resolution='Kept them', resolved_at=?`, time.Now().Unix())
 		b.until("it says it closed", stateText+`.includes("Closed")`)
 		b.until("the buttons are a closed item's", `!document.querySelector(".sheet [data-option]") && document.querySelector('.sheet [data-act="reopen"]')`)
-		if got := b.js(dockOrder); got != "dk-answer,dk-actions" {
+		if got := b.js(dockOrder); got != "dk-answer,dk-ask,dk-actions" {
 			t.Errorf("the dock is in this order: %s", got)
 		}
 		if b.js(`document.activeElement === `+replyBox) != "true" {
@@ -523,38 +527,130 @@ func TestPageKeepsWordsYouPutAway(t *testing.T) {
 	})
 }
 
-// A question you're typing about a closed item, which opens again: once
-// it's refused, it's in the reply box. A choice never takes it along.
-func TestPageMovesAQuestionToTheReply(t *testing.T) {
-	inViews(t, "done", func(t *testing.T, b *browser, id string, open func()) {
-		const askBox = `document.querySelector('.sheet [data-part="dk-ask"] textarea')`
+// A question you're typing about a closed item, which opens again: it stays
+// where it is, beside the reply, whatever becomes of sending it. A choice
+// never takes it along, and each box keeps its own words.
+func TestPageKeepsAQuestionBesideTheReply(t *testing.T) {
+	const askBox = `document.querySelector('.sheet [data-part="dk-ask"] textarea')`
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
+		b.click(".sheet [data-reply-open]")
+		b.typeText("my long answer")
+		b.click(".sheet [data-reply-x]")
+		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
+		b.until("it closes", askBox+` && !`+replyBox)
 		b.click(`.sheet [data-part="dk-ask"] textarea`)
 		b.typeText("why though")
+		b.deny.Store(true)
+		b.enter() // it doesn't get there
+		b.until("it says so", `document.body.innerText.includes("Couldn't")`)
+		b.deny.Store(false)
 		b.change(id, `status='open', resolution='', resolved_at=NULL`)
-		b.until("its options are back", `document.querySelector(".sheet [data-option]")`)
-		if got := b.js(dockOrder); got != "dk-ask,dk-options,dk-actions" || b.js(askBox+`.value`) != "why though" {
-			t.Fatalf("dock %s, question %q", got, b.js(askBox+`.value`))
+		b.until("the reply is back, beside it", replyBox+` && document.querySelector(".sheet [data-reply-open]")`)
+		if got := b.js(dockOrder); got != "dk-ask,dk-answer,dk-options,dk-actions" {
+			t.Fatalf("the dock is in this order: %s", got)
 		}
-		b.enter()
-		b.until("the question moves to the reply box", `!`+askBox+` && `+replyBox+`?.value === "why though" && !`+replyBox+`.form.hidden`)
-		if it, _, _ := b.e.s.st.GetItem(id); it.Status != "open" {
-			t.Fatalf("it was sent: %s %q", it.Status, it.Answer)
+		b.enter() // and now it's refused
+		b.until("it says to reply instead", `document.body.innerText.includes("reply to it instead")`)
+		b.settle()
+		b.click(".sheet [data-reply-open]")
+		if got := b.js(askBox + `.value + " | " + ` + replyBox + `.value + " | " + (document.activeElement === ` + replyBox + `)`); got != "why though | my long answer | true" {
+			t.Errorf("question | reply | in the reply: %s", got)
+		}
+		b.click(".sheet [data-reply-x]")
+		b.click(`.sheet [data-option="0"]`)
+		b.until("the choice is sent", `document.body.innerText.includes("Sent “Keep them”")`)
+		if it, _, _ := b.e.s.st.GetItem(id); strings.Contains(it.Answer, "why") || strings.Contains(it.Answer, "my long answer") {
+			t.Fatalf("what you hadn't sent went with the choice: %q", it.Answer)
 		}
 	})
 }
 
-func TestPageNeverSendsAQuestionWithAChoice(t *testing.T) {
+// Once it's sent, a question is forgotten.
+func TestPageForgetsASentQuestion(t *testing.T) {
 	inViews(t, "done", func(t *testing.T, b *browser, id string, open func()) {
+		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
 		open()
 		b.click(`.sheet [data-part="dk-ask"] textarea`)
 		b.typeText("why though")
-		b.change(id, `status='open', resolution='', resolved_at=NULL`)
-		b.until("its options are back", `document.querySelector(".sheet [data-option]")`)
-		b.click(`.sheet [data-option="0"]`)
-		b.until("the choice is sent", `document.body.innerText.includes("Sent “Keep them”")`)
-		if it, _, _ := b.e.s.st.GetItem(id); strings.Contains(it.Answer, "why") {
-			t.Fatalf("your question went with the choice: %q", it.Answer)
+		if b.js(`sessionStorage.getItem("docket.words.`+id+`.dk-ask")?.includes("why though")`) != "true" {
+			t.Fatal("it isn't kept as you type")
+		}
+		b.enter()
+		b.until("it's asked", `document.body.innerText.includes("You asked")`)
+		if got := b.js(`(sessionStorage.getItem("docket.words.` + id + `.dk-ask") || "") + (document.querySelector('.sheet [data-part="dk-ask"] textarea')?.value || "")`); got != "" {
+			t.Errorf("sent, but still there: %s", got)
+		}
+	})
+}
+
+// An answer you were typing, when the item is answered elsewhere: it isn't
+// a follow-up to that.
+func TestPageDoesntTurnAnAnswerIntoAFollowUp(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.click(".sheet [data-reply-open]")
+		b.typeText("Use run 7")
+		b.change(id, `status='delivered', answer='Use run 7', answered_at=?`, time.Now().Unix())
+		open()
+		b.until("there's a box for a follow-up", `document.querySelector('.sheet [data-part="dk-followup"] textarea')`)
+		if got := b.js(`[...document.querySelectorAll(".sheet textarea")].map((x) => x.value).join("")`); got != "" {
+			t.Errorf("%q is in it", got)
+		}
+	})
+}
+
+// Nothing you're using moves, however much of the sheet that is. Once you
+// let go, everything is in order.
+func TestPageMovesNothingInUse(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		putBlob(t, b.e, id, "notes.txt", "text/plain", []byte("notes"), 1)
+		st.AddEvidence(store.Evidence{SHA256: strings.Repeat("a", 64), ItemID: id, Name: "a.png", Mime: "image/png"})
+		open()
+		b.js(`(() => { const r = document.createRange(); r.setStartBefore(document.querySelector(".sheet .sh-t")); r.setEndAfter(document.querySelector(".sheet .det")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
+		before := b.js(`getSelection().toString().length`)
+		st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE name='a.png'`)
+		b.change(id, `title='New title'`)
+		for range 3 {
+			b.settle()
+		}
+		if got := b.js(`getSelection().toString().length`); got != before {
+			t.Errorf("your selection went from %s to %s characters", before, got)
+		}
+		b.js(`getSelection().removeAllRanges()`)
+		b.until("the picture is there, first", `(() => { const a = document.querySelector(".sheet figure.fig"), d = document.querySelector(".sheet article.doc"); return a && d && (a.compareDocumentPosition(d) & 4); })()`)
+	})
+}
+
+// Focus stays on a button whose piece moves.
+func TestPageKeepsFocusOnAMovedButton(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.js(`(() => { const bar = document.querySelector(".sheet .dock"); bar.prepend(bar.querySelector(".dk-c")); document.querySelector('.sheet [data-act="done"]').focus(); })()`)
+		b.change(id, `title='New title'`)
+		b.until("it's put in order", dockOrder+` === "dk-answer,dk-options,dk-actions"`)
+		if got := b.js(`document.activeElement.dataset.act || document.activeElement.className`); got != "done" {
+			t.Errorf("focus is on %q", got)
+		}
+	})
+}
+
+// An item that's gone isn't asked for over and over.
+func TestPageLetsGoOfAGoneItem(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.gone.Store(true)
+		before := b.gets.Load()
+		b.change(id, `title='New title'`)
+		for end := time.Now().Add(10 * time.Second); b.gets.Load() == before && time.Now().Before(end); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		for range 3 {
+			b.settle()
+		}
+		if n := b.gets.Load() - before; n < 1 || n > 2 {
+			t.Errorf("%d fetches", n)
 		}
 	})
 }
@@ -744,6 +840,55 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			b.until("the title updates", `document.querySelector(".sheet .sh-t").textContent.includes("(changed)")`)
 			if got := b.js(shown + ` + " " + document.querySelector('.sheet [data-part="em-draft-h"]').textContent`); !strings.HasPrefix(got, "3 ") || !strings.Contains(got, "version 3") {
 				t.Errorf("editing version 3 under: %s", got)
+			}
+			if len(b.errs) > 0 {
+				t.Errorf("the page threw: %s", strings.Join(b.errs, "\n"))
+			}
+		})
+	}
+}
+
+// The changes you asked for are forgotten once they're sent. A reply's
+// countdown ends, and the sheet says what became of it.
+func TestPageFollowsAReplyOut(t *testing.T) {
+	for _, view := range []string{"overlay", "page"} {
+		t.Run(view, func(t *testing.T) {
+			e, f, smtp, th := replyEnv(t)
+			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
+				t.Fatal(err)
+			}
+			e.runDrafts()
+			b := newBrowser(t, e)
+			b.show(view, th.ItemID)
+			b.click(".sheet [data-email-revise-open]")
+			b.typeText("shorter please")
+			b.click(`.sheet [data-part="dk-revise"] .send`)
+			b.until("it's being written", `document.querySelector(".sheet [data-email-writing]")`)
+			if got := b.js(`sessionStorage.getItem("docket.words.` + th.ItemID + `.dk-revise") || ""`); got != "" {
+				t.Errorf("sent, but still kept: %s", got)
+			}
+			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			e.runDrafts()
+			e.s.st.Bump()
+			b.until("it's written", `!document.querySelector(".sheet [data-email-writing]") && document.querySelector('.sheet [data-email-do="send"]') && !document.querySelector('.sheet [data-email-do="send"]').disabled`)
+
+			e.s.cfg.Email.SendHold.Duration = 2 * time.Second
+			b.click(`.sheet [data-email-do="send"]`)
+			b.until("it's on its way", `document.querySelector(".sheet [data-email-pending]")`)
+			if b.js(`!!document.querySelector(".sheet [data-email-pending][data-v]")`) != "true" {
+				t.Error("the sheet isn't watching for it to go out")
+			}
+			time.Sleep(2500 * time.Millisecond)
+			e.s.sendDue(e.ctx)
+			if len(smtp.Messages()) != 1 {
+				t.Fatalf("sent %d", len(smtp.Messages()))
+			}
+			e.s.st.Bump()
+			if view == "page" { // (in the list, the item is done and the next one opens)
+				b.until("it says so", `!document.querySelector(".sheet [data-email-pending]") && document.querySelector(".sheet").innerText.includes("Sent")`)
+			} else {
+				b.until("it's no longer on its way", `!document.querySelector(".sheet [data-email-pending]")`)
 			}
 			if len(b.errs) > 0 {
 				t.Errorf("the page threw: %s", strings.Join(b.errs, "\n"))

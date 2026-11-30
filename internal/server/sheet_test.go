@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
@@ -102,7 +103,8 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		// reply and a question.
 		for name, html := range parts {
 			if box := strings.TrimPrefix(name, "dk-"); strings.Contains(html, "data-reply ") || strings.Contains(html, `data-reply=""`) {
-				if !strings.Contains(html, `name="action" value="`+box+`"`) {
+				sends := map[string]string{"followup": "answer"}[box] // more words for the agent, by the same way
+				if !strings.Contains(html, `name="action" value="`+cmp.Or(sends, box)+`"`) {
 					t.Errorf("%s: the box named %q sends something else: %s", id, name, html)
 				}
 				boxes[box]++
