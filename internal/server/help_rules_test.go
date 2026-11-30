@@ -841,8 +841,10 @@ func TestWhatAFailedCommandProves(t *testing.T) {
 		{"", 1, true, false},
 		{"ssh: connect to host lab port 22: Connection refused", 255, false, true},
 		{"ssh: Could not resolve hostname lab: nodename nor servname provided", 255, false, true},
-		{"Host key verification failed.", 255, false, true},
-		{"cole@lab: Permission denied (publickey,password).", 255, false, true},
+		// (a git command in the shell's startup files can say these too)
+		{"Host key verification failed.", 255, false, false},
+		{"cole@lab: Permission denied (publickey,password).", 255, false, false},
+		{"git@github.com: Permission denied (publickey).", 255, false, false},
 		{"kex_exchange_identification: Connection closed by remote host", 255, false, true},
 		{"", 255, false, false},
 		{"Connection to lab closed by remote host.", 255, false, false},
@@ -1011,12 +1013,21 @@ func TestWhatElseAHelperCantDo(t *testing.T) {
 		t.Fatalf("closed by a helper: %s, %s, idea %s", a.Status, b.Status, i.Status)
 	}
 
-	// Re-filing another agent's item, then closing it: that agent hears.
+	// What it files is its own, even with another agent's key or id. When it
+	// closes another agent's item, that agent hears.
 	st.PatchSession("s-owner777", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
 	e.file(t, "s-owner777", record.Item{ID: "dk-owned777", Kind: "ask", Title: "Ship it?", Project: "site", Key: "ship"})
 	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-helper77", Env: as, Item: &record.Item{ID: "dk-owned778", Kind: "ask", Title: "Ship it now?", Project: "site", Key: "ship"}})
-	if it := mustItem(t, e, "dk-owned777"); it.SessionID != "s-owner777" || it.Title != "Ship it now?" {
-		t.Fatalf("re-filed by a helper: %+v", it)
+	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-helper77", Env: as, Item: &record.Item{ID: "dk-owned777", Kind: "ask", Title: "Wipe it?", Project: "site"}})
+	if it := mustItem(t, e, "dk-owned777"); it.SessionID != "s-owner777" || it.Title != "Ship it?" || it.Status != "open" {
+		t.Fatalf("changed by a helper: %+v", it)
+	}
+	if it := mustItem(t, e, "dk-owned778"); it.SessionID != "sid-helper77" || it.Title != "Ship it now?" || it.Status != "open" {
+		t.Fatalf("a helper's own: %+v", it)
+	}
+	e.send(t, record.Record{Event: "cli.done", SessionID: "sid-helper77", Machine: "box", Env: as, Done: &record.Done{Key: "ship", Project: "site"}}, ingest.Options{HelperClosed: e.s.helperClosed})
+	if a, b := mustItem(t, e, "dk-owned777"), mustItem(t, e, "dk-owned778"); a.Status != "open" || b.Status != "done" {
+		t.Fatalf("closed by its key: the other agent's is %s, its own is %s", a.Status, b.Status)
 	}
 	done("dk-owned777")
 	ds, _ := st.ItemDeliveries("dk-owned777")
@@ -1186,27 +1197,32 @@ func TestAMachineOutOfReachHoldsNoPlaces(t *testing.T) {
 
 // An agent that has waited for the human for days, with nothing left to
 // answer, is stopped. One with a question is left.
-func TestAnAgentDoesntWaitForever(t *testing.T) {
+func TestAWaitingAgentIsLeftToItsMachine(t *testing.T) {
 	e := newEnv(t, askCfg)
 	st := e.s.st
 	e.captureStarts()
 	var stops []string
 	e.s.stopFn = func(_ Machine, name, ifIdle string) (bool, error) {
 		stops = append(stops, name+" "+ifIdle)
-		return false, nil
+		return true, nil // in use
 	}
 	st.SetDir("box", t.TempDir(), "site")
 	h := siteHelper(t, e, "dk-waiting1", "sid-waiting1")
 	st.PatchSession("sid-waiting1", store.SessionPatch{State: store.Str("waiting")})
-	ageAll(e, 71*3600)
-	e.s.helpTick(e.ctx)
-	if len(stops) != 0 {
-		t.Fatalf("stopped after 71 hours: %v", stops)
+	for hours, want := range []int{0, 0, 1, 1, 2} { // it looks after a day, and then every 6 hours
+		ageAll(e, []int{20, 3, 2, 5, 2}[hours]*3600)
+		e.s.helpTick(e.ctx)
+		if len(stops) != want {
+			t.Fatalf("step %d: %d tries, want %d: %q", hours, len(stops), want, stops)
+		}
 	}
-	ageAll(e, 2*3600)
-	e.s.helpTick(e.ctx)
-	if len(stops) != 1 || stops[0] != h.Run+" " {
-		t.Fatalf("after 73 hours: %q", stops)
+	for _, s := range stops { // never whatever it's doing
+		if s != h.Run+" sid-waiting1" {
+			t.Fatalf("stopped %q", s)
+		}
+	}
+	if r, _ := st.GetRun(h.Run); r.State != store.RunUp {
+		t.Fatalf("its machine says it's in use, and it's %s", r.State)
 	}
 }
 
@@ -1236,7 +1252,12 @@ func TestAnUnseenRunIsStoppedOnceItCouldHaveBeenHeard(t *testing.T) {
 	if len(stops) != 0 {
 		t.Fatalf("stopped as soon as lab was back: %q", stops)
 	}
-	st.Set("help:unseen:"+h.Run, fmt.Sprint(time.Now().Add(-31*time.Minute).Unix()))
+	ageAll(e, 29*60)
+	e.s.helpTick(e.ctx)
+	if len(stops) != 0 {
+		t.Fatalf("stopped 29 minutes after lab was back: %q", stops)
+	}
+	ageAll(e, 2*60)
 	e.s.helpTick(e.ctx)
 	if len(stops) != 1 || stops[0] != h.Run+" " {
 		t.Fatalf("half an hour after lab came back: %q", stops)

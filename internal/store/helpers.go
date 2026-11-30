@@ -14,6 +14,9 @@ import (
 // Every step below that moves a run or its questions is one transaction:
 // docket can stop anywhere and carry on from a state that makes sense.
 
+// ClosedBy, with an item's id, is the helper that closed it for another agent.
+const ClosedBy = "closed-by:"
+
 // A helper's status.
 const (
 	HelpQueued   = "queued"   // waiting for a place to run
@@ -152,9 +155,16 @@ const (
 // Run is one session docket started for a helper.
 type Run struct {
 	Name, HelperID, Machine, SessionID, State string
-	OnlyIdle                                  bool  // stop it only if it's idle (its machine checks)
-	CreatedAt, TriedAt                        int64 // TriedAt: when docket last tried to stop it
+	OnlyIdle                                  bool // stop it only if it's idle (its machine checks)
+	CreatedAt                                 int64
+	RaisedAt                                  int64 // when docket last tried to start or resume its session, unless that's over
+	StopAt, TriedAt                           int64 // when docket decided to stop it, and last tried to
 }
+
+// A try at starting or resuming a session is over after this long (seconds),
+// even if docket never heard how it went. Until then, a session that isn't
+// there may still come up.
+const raising = 5 * 60
 
 // How a try at stopping a run went.
 const (
@@ -164,7 +174,7 @@ const (
 )
 
 func (s *Store) runs(where string, args ...any) []Run {
-	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, only_idle, created_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
+	rows, err := s.DB.Query(`SELECT name, helper_id, machine, session_id, state, only_idle, created_at, raised_at, stop_at, tried_at FROM helper_runs `+where+` ORDER BY created_at, rowid`, args...)
 	if err != nil {
 		return nil
 	}
@@ -172,7 +182,7 @@ func (s *Store) runs(where string, args ...any) []Run {
 	var out []Run
 	for rows.Next() {
 		var r Run
-		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.OnlyIdle, &r.CreatedAt, &r.TriedAt) == nil {
+		if rows.Scan(&r.Name, &r.HelperID, &r.Machine, &r.SessionID, &r.State, &r.OnlyIdle, &r.CreatedAt, &r.RaisedAt, &r.StopAt, &r.TriedAt) == nil {
 			out = append(out, r)
 		}
 	}
@@ -185,12 +195,12 @@ func (s *Store) RunsToStop() []Run { return s.runs(`WHERE state='stop'`) }
 // HelperRuns are all of a helper's runs, oldest first.
 func (s *Store) HelperRuns(helperID string) []Run { return s.runs(`WHERE helper_id=?`, helperID) }
 
-// RunsOfSession are the runs a session has been.
+// RunsOfSession are the helpers' runs a session has been.
 func (s *Store) RunsOfSession(sessionID string) []Run {
 	if sessionID == "" {
 		return nil
 	}
-	return s.runs(`WHERE session_id=?`, sessionID)
+	return s.runs(`WHERE session_id=? AND helper_id LIKE 'help-%'`, sessionID)
 }
 
 // GetRun returns a run, or ok=false.
@@ -205,15 +215,48 @@ func (s *Store) GetRun(name string) (Run, bool) {
 // StopRun asks for a run that's up to be stopped: only if it's idle when its
 // machine looks, or whatever it's doing.
 func (s *Store) StopRun(name string, onlyIdle bool) {
-	s.changed(`UPDATE helper_runs SET state='stop', only_idle=?, tried_at=0 WHERE name=? AND state='up'`, boolInt(onlyIdle), name)
+	s.changed(`UPDATE helper_runs SET state='stop', only_idle=?, stop_at=?, tried_at=0 WHERE name=? AND state='up'`, boolInt(onlyIdle), now(), name)
+}
+
+// RaiseRun records that docket is about to start or resume a run's session,
+// so a stop isn't believed until that's over, and the run is up (again). It
+// reports false for one its helper has moved on from, or that's to be
+// stopped whatever it's doing. (What isn't a run is none of its business.
+// Nor is a laptop's: it starts and stops what it's given, in order.)
+func (s *Store) RaiseRun(name string) bool {
+	ok := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE name=?`, name).Scan(&n); err != nil || n == 0 {
+			ok = err == nil
+			return err
+		}
+		res, err := tx.Exec(`UPDATE helper_runs SET state='up', raised_at=? WHERE name=? AND (state<>'stop' OR only_idle=1)
+			AND name=(SELECT run FROM helpers WHERE id=helper_id)`, now(), name)
+		if err != nil {
+			return err
+		}
+		n64, err := res.RowsAffected()
+		ok = n64 == 1
+		return err
+	})
+	return ok && err == nil
+}
+
+// RaiseOver records that a try at starting or resuming a run's session is
+// over for certain: it worked, or nothing came of it.
+func (s *Store) RaiseOver(name string) {
+	s.DB.Exec(`UPDATE helper_runs SET raised_at=0 WHERE name=?`, name)
 }
 
 // StopTried records how a try at stopping a run went. One that was wanted
-// again meanwhile stays up, and so does one that turned out to be busy.
+// again meanwhile stays up, and so does one that turned out to be busy. One
+// that may still be coming up isn't stopped yet, even if there's nothing
+// there now: docket tries again.
 func (s *Store) StopTried(name, how string) {
 	switch how {
 	case StopDone:
-		s.changed(`UPDATE helper_runs SET state='stopped', tried_at=? WHERE name=? AND state='stop'`, now(), name)
+		s.changed(`UPDATE helper_runs SET state=CASE WHEN raised_at > ? THEN 'stop' ELSE 'stopped' END, tried_at=? WHERE name=? AND state='stop'`, now()-raising, now(), name)
 	case StopBusy:
 		s.changed(`UPDATE helper_runs SET state='up', tried_at=? WHERE name=? AND state='stop' AND only_idle=1`, now(), name)
 	default:
@@ -368,7 +411,9 @@ func leaveRun(tx *sql.Tx, h Helper) error {
 		q    string
 		args []any
 	}{
-		{`UPDATE helper_runs SET state='stop', only_idle=0, tried_at=0 WHERE name=? AND state IN ('up','stop')`, []any{h.Run}},
+		{`UPDATE helper_runs SET stop_at=CASE WHEN state='stop' THEN stop_at ELSE ? END, state='stop', only_idle=0, tried_at=0 WHERE name=? AND state IN ('up','stop')`, []any{now(), h.Run}},
+		// What failed earlier isn't this run's any more either.
+		{`UPDATE talk SET delivery_id='' WHERE via=? AND who='you' AND status='failed'`, []any{h.ID}},
 		{`UPDATE deliveries SET status='dropped', error='another session has it instead' WHERE status='pending' AND tried_at=0 AND attempts=0
 			AND id IN (SELECT delivery_id FROM talk WHERE via=? AND who='you' AND status='sent' AND had='' AND delivery_id<>'')`, []any{h.ID}},
 		{`UPDATE talk SET status='waiting', run='', delivery_id='', sent_at=0 WHERE via=? AND who='you' AND status='sent' AND had=''
@@ -414,7 +459,7 @@ func (s *Store) FailHelper(h Helper, why string) bool {
 			return nil
 		}
 		did = true
-		_, err = tx.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE via=? AND who='you' AND status IN ('waiting','sent')`, why, h.ID)
+		_, err = failQuestions(tx, why, `via=?`, h.ID)
 		return err
 	})
 	if err != nil || !did {

@@ -163,6 +163,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		help := r.Env["DOCKET_HELP"]
 		if by := firstNonEmpty(idea, help); by != "" {
 			patch.Idea = store.Str(by)
+			if run := r.Env["DOCKET_RUN"]; run != "" {
+				patch.Run = store.Str(run)
+			}
 		}
 		if err := s.PatchSession(sid, patch); err != nil {
 			return err
@@ -228,7 +231,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			it, ok, _ = s.ResolveItem(d.ItemID)
 		case d.Key != "":
 			k := keyNorm(d.Key)
-			if p := store.Slug(d.Project); p != "" {
+			if helper := helperFrom(s, sid, r); helper != "" {
+				it, ok = s.ActiveByKey(helperKey(helper, d.Key))
+			}
+			if p := store.Slug(d.Project); !ok && p != "" {
 				it, ok = s.ActiveByKey("key:" + p + ":" + k)
 			}
 			if !ok {
@@ -285,7 +291,14 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
 			return err
 		}
-		if byHelper != "" && it.SessionID != sid && o.HelperClosed != nil {
+		by := byHelper
+		if it.SessionID == sid {
+			by = "" // its own
+		}
+		if by != "" || s.Get(store.ClosedBy+it.ID) != "" {
+			s.Set(store.ClosedBy+it.ID, by)
+		}
+		if by != "" && o.HelperClosed != nil {
 			o.HelperClosed(it, d.Note)
 		}
 		return nil
@@ -470,15 +483,20 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if it.Project == "" {
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
-	if in.Key != "" && !progress {
+	// What a helper files is its own: its keys are apart from other agents',
+	// so it can't change, take over, move or close anything of theirs by
+	// filing it again.
+	if helper := helperFrom(s, it.SessionID, r); helper != "" {
+		if was, ok, err := s.GetItem(it.ID); err != nil || ok && (was.SessionID != it.SessionID || was.SessionID == "") {
+			return err
+		}
+		if in.Key != "" && !progress {
+			it.DedupeKey = helperKey(helper, in.Key)
+		}
+	} else if in.Key != "" && !progress {
 		k := keyNorm(in.Key)
 		it.DedupeKey = "key:" + it.Project + ":" + k
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
-			// A helper adding to another agent's item doesn't make it its own:
-			// that agent still gets the answer, and hears if it's closed.
-			if hit.SessionID != it.SessionID && helperFrom(s, it.SessionID, r) != "" {
-				it.SessionID = ""
-			}
 			// An older docket scoped keys by folder: when that scope happens to
 			// be this project's name, the old item is this one; give it the project.
 			if hit.Project == "" || hit.Project == store.Unsorted {
@@ -524,7 +542,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
 	if in.Idea != "" && !progress {
-		if err := linkProposal(s, in.Idea, id, it.SessionID, base.Machine); err != nil {
+		if err := linkProposal(s, r, in.Idea, id, it.SessionID, base.Machine); err != nil {
 			return err
 		}
 	}
@@ -538,6 +556,9 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	}
 	return nil
 }
+
+// helperKey is the key of something a helper filed.
+func helperKey(helper, key string) string { return "help:" + helper + ":" + keyNorm(key) }
 
 // projectFor picks a project for an item that didn't name one (older
 // clients, the shim's fallback records): the lead's project, then the

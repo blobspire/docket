@@ -95,7 +95,8 @@ func ageAll(e *env, sec int) {
 		`UPDATE deliveries SET tried_at=tried_at-? WHERE tried_at>0`,
 		`UPDATE deliveries SET created_at=created_at-?`, `UPDATE deliveries SET sent_at=sent_at-? WHERE sent_at>0`,
 		`UPDATE deliveries SET confirmed_at=confirmed_at-? WHERE confirmed_at>0`,
-		`UPDATE helpers SET started_at=started_at-? WHERE started_at>0`, `UPDATE helpers SET reset_at=reset_at-?`, `UPDATE helper_runs SET created_at=created_at-?`, `UPDATE helper_runs SET tried_at=tried_at-? WHERE tried_at>0`, `UPDATE helpers SET updated_at=updated_at-?`,
+		`UPDATE helpers SET started_at=started_at-? WHERE started_at>0`, `UPDATE helpers SET reset_at=reset_at-?`, `UPDATE helper_runs SET created_at=created_at-?`, `UPDATE helper_runs SET tried_at=tried_at-? WHERE tried_at>0`,
+		`UPDATE helper_runs SET raised_at=raised_at-?`, `UPDATE helper_runs SET stop_at=stop_at-? WHERE stop_at>0`, `UPDATE kv SET v=CAST(v AS INTEGER)-? WHERE k LIKE 'reach:%' AND v<>''`, `UPDATE helpers SET updated_at=updated_at-?`,
 		`UPDATE sessions SET last_event_at=last_event_at-? WHERE last_event_at>0`, `UPDATE sessions SET ended_at=ended_at-? WHERE ended_at>0`,
 		`UPDATE starts SET created_at=created_at-?`, `UPDATE starts SET sent_at=sent_at-? WHERE sent_at>0`,
 	} {
@@ -520,8 +521,8 @@ func TestABlipLeavesOneSession(t *testing.T) {
 	}
 	run := h.Run
 
-	// Not back in time: the question fails, and no other session gets it.
-	// When lab is back, its agent gets it after all, and answers.
+	// Not back in time: the question fails, and nobody gets it, its own
+	// agent included, until the human tries again.
 	e.got(t, "dk-p1000010", "sid-p1000010")
 	e.says(t, "lab", "sid-p1000010", "dk-p1000010", "A2", nil)
 	os.WriteFile(filepath.Join(ctl, "down"), nil, 0o644)
@@ -537,8 +538,18 @@ func TestABlipLeavesOneSession(t *testing.T) {
 		t.Fatalf("a long outage: Q3 %s (%q), helper's run %q, live %v", q.Status, q.Error, h.Run, l)
 	}
 	os.Remove(filepath.Join(ctl, "down"))
+	tries := func() (n int) {
+		st.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE talk_id=? AND status IN ('pending','sent')`, q.ID).Scan(&n)
+		return n
+	}
 	e.s.deliverAll(e.ctx)
-	e.got(t, "dk-p1000010", "sid-p1000010")
+	if q = qByText(t, e, "dk-p1000010", "Q3"); q.Status != store.AskFailed || tries() != 0 {
+		t.Fatalf("it failed, and it's still on its way (%d): %+v", tries(), q)
+	}
+	// If it had got there by then, a receipt still brings it back.
+	var nonce string
+	st.DB.QueryRow(`SELECT nonce FROM deliveries WHERE id=?`, q.DeliveryID).Scan(&nonce)
+	st.ConfirmDeliveryBy(nonce, "sid-p1000010")
 	if q = qByText(t, e, "dk-p1000010", "Q3"); q.Status != store.AskSent || q.Error != "" {
 		t.Fatalf("it got there after all: %+v", q)
 	}

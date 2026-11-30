@@ -142,6 +142,9 @@ func TestBuildItWaitsOutTheUndoWindowAndCanBeStopped(t *testing.T) {
 	if i, _, _ = e.s.st.GetIdea(ideaID); i.Status != store.IdeaProposed || i.SessionID != "" || i.StoppedAt == 0 {
 		t.Fatalf("undo after the build started should stop it: %+v", i)
 	}
+	if run, ok := e.s.st.GetRun(ideaID + "-1"); !ok || run.State != store.RunStop {
+		t.Fatalf("docket doesn't keep at it: %+v", run)
+	}
 	// And Build it again starts a fresh build.
 	e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 0})
 	e.s.startEmailBuilds()

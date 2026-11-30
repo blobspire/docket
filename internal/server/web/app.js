@@ -276,9 +276,11 @@
     if (!targets.length) return toast("No agent can take a question about this");
     window.docketDictate.ask({ id: sh.dataset.id, title: $(".sh-t", sh)?.textContent || "", targets });
   };
-  window.docketAsked = async (id) => {
+  // It's scrolled to only if you were still in the pop-up (there): by now you
+  // may be reading something else.
+  window.docketAsked = async (id, there) => {
     await updateSheet();
-    const sh = shown(), last = sh && sh.dataset.id === id && $$(".tk", sh).pop();
+    const sh = shown(), last = there && sh && sh.dataset.id === id && $$(".tk", sh).pop();
     if (last) last.scrollIntoView({ block: "nearest" });
   };
   // The newest answer counts as seen once its start has been on screen, and
@@ -291,9 +293,18 @@
     const t = sh && $("[data-unseen]", sh), newest = t && ($$(".tk-ag.new", t).pop() || $$(".tk", t).pop());
     if (!newest || !("IntersectionObserver" in window)) return;
     const id = sh.dataset.id, upto = t.dataset.unseen, key = newest.dataset.id || upto;
+    const covered = () => document.hidden || !nscrim.hidden || !lbEl.hidden || !!(window.docketDictate && window.docketDictate.isOpen());
+    let enough = false, start = false; // enough of it, and its start, are on screen
+    const look = () => {
+      clearTimeout(talkTimer);
+      if (!t.isConnected) return;
+      if (start && !covered()) seenStarts.add(key);
+      if (enough && seenStarts.has(key) && !covered()) talkTimer = setTimeout(seen, 1000);
+      else if (covered() && (start || enough)) talkTimer = setTimeout(look, 1000); // until it isn't
+    };
     const seen = async () => {
-      if (!t.isConnected || document.hidden) return;
-      if (!nscrim.hidden || !lbEl.hidden || (window.docketDictate && window.docketDictate.isOpen())) { talkTimer = setTimeout(seen, 1000); return; }
+      if (!t.isConnected) return;
+      if (covered()) return look();
       try {
         const res = await fetch(`/item/${encodeURIComponent(id)}/seen`, { method: "POST", body: new URLSearchParams({ upto }), headers: { "X-Requested-With": "fetch" }, signal: timeout(8000) });
         if (res.ok) {
@@ -306,14 +317,12 @@
       if (t.isConnected) talkTimer = setTimeout(seen, 5000); // docket didn't hear: tell it again
     };
     const head = $(".tk-h", newest);
-    let enough = false;
     talkObs = new IntersectionObserver((es) => {
       for (const x of es) {
-        if (x.target === head) { if (x.isIntersecting) seenStarts.add(key); }
+        if (x.target === head) start = x.isIntersecting;
         else enough = x.isIntersecting && (x.intersectionRatio >= 0.5 || x.intersectionRect.height >= 120);
       }
-      clearTimeout(talkTimer);
-      if (enough && seenStarts.has(key)) talkTimer = setTimeout(seen, 1000);
+      look();
     }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1], rootMargin: `-${Math.max(0, Math.round($(".sh-h", sh).getBoundingClientRect().bottom))}px 0px 0px 0px` });
     talkObs.observe(head);
     talkObs.observe(newest);
@@ -654,7 +663,9 @@
       e.preventDefault();
       const text = $("textarea", f).value.trim();
       if (!text) { $("[data-reply-err]")?.removeAttribute("hidden"); return $("textarea", f).focus(); }
-      act(f.closest("[data-id]").dataset.id, "answer", { text }, f.dataset.part);
+      const id = f.closest("[data-id]").dataset.id;
+      if (pending.has(id)) return toast("Still sending something else: try again in a moment", { err: true });
+      act(id, "answer", { text }, f.dataset.part).then((ok) => { if (ok) justTyped(); });
     }
   });
   document.addEventListener("input", (e) => {
@@ -733,11 +744,25 @@
   // ---- keyboard ------------------------------------------------------------------------------
   const toggleHelp = () => { const h = $(".help"); h.hidden = !h.hidden; };
   let g = false;
+  // A box can close under you as you type on (what you typed has just been
+  // sent, say). Keys typed on aren't shortcuts: those need a second without
+  // typing first, on the next page too. Escape ends it at once.
+  let typedAt = Date.now() - (+ss.get("docket.typed") || 0) < 5000 ? Date.now() : 0;
+  ss.set("docket.typed", "");
+  const justTyped = () => { typedAt = Date.now(); ss.set("docket.typed", String(typedAt)); };
+  window.docketTyped = justTyped;
   document.addEventListener("keydown", (e) => {
     pointer = false;
-    if (window.docketDictate && window.docketDictate.isOpen()) return; // the capture sheet has the keys
     const k = e.key, a = document.activeElement;
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable;
+    const dictating = !!(window.docketDictate && window.docketDictate.isOpen());
+    if (k === "Escape") typedAt = 0;
+    else if (typing || dictating) typedAt = Date.now();
+    else if (Date.now() - typedAt < 1000 && k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      typedAt = Date.now();
+      return e.preventDefault();
+    }
+    if (dictating) return; // the capture sheet has the keys
     if (e.metaKey || e.ctrlKey || e.altKey) {
       // Cmd/Ctrl+Enter sends what you're writing.
       if (k === "Enter" && a.tagName === "TEXTAREA") { e.preventDefault(); a.form?.requestSubmit(); }

@@ -123,6 +123,8 @@ CREATE TABLE IF NOT EXISTS helper_runs (
   state TEXT NOT NULL,
   only_idle INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
+  raised_at INTEGER NOT NULL DEFAULT 0,
+  stop_at INTEGER NOT NULL DEFAULT 0,
   tried_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS helper_runs_helper ON helper_runs(helper_id);
@@ -178,11 +180,15 @@ func upgradeTalk(db *sql.DB) error {
 			FROM deliveries d WHERE ` + old); err != nil {
 			return err
 		}
-		// Old ones are over: that's not news. (A late answer still lands.)
-		if _, err := tx.Exec(`UPDATE talk SET status='failed', error='it was never answered', seen_at=? WHERE status='sent' AND MAX(sent_at, got_at) < ?`, now(), now()-24*3600); err != nil {
+		if _, err := tx.Exec(`UPDATE deliveries AS d SET talk_id=d.id WHERE ` + old); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE deliveries AS d SET talk_id=d.id WHERE ` + old)
+		// Old ones are over, and that's not news: an agent has had it for a
+		// day, or it hasn't reached one in a week. (A late answer still lands.)
+		if _, err := failQuestions(tx, "it was never answered", `(had<>'' AND MAX(sent_at, got_at) < ?) OR asked_at < ?`, now()-24*3600, now()-7*24*3600); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE talk SET seen_at=? WHERE status='failed'`, now())
 		return err
 	})
 }
@@ -335,11 +341,39 @@ func (s *Store) PutBackQuestion(id string) bool {
 	return s.changed(`UPDATE talk SET status='waiting', sent_at=0 WHERE id=? AND who='you' AND status='sent'`, id)
 }
 
+// failQuestions gives up on the unanswered questions that match, and takes
+// back whatever still carries them: docket doesn't hand out a question it
+// has said failed, unless the human asks it to. If one got there anyway, a
+// receipt says so (gotQuestion).
+func failQuestions(tx *sql.Tx, why, where string, args ...any) (int64, error) {
+	where = `who='you' AND status IN ('waiting','sent') AND (` + where + `)`
+	if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE status IN ('pending','sent') AND talk_id<>'' AND talk_id IN (SELECT id FROM talk WHERE `+where+`)`,
+		append([]any{why}, args...)...); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE `+where, append([]any{why}, args...)...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *Store) failQuestions(why, where string, args ...any) bool {
+	n := int64(0)
+	err := s.inTx(func(tx *sql.Tx) (err error) {
+		n, err = failQuestions(tx, why, where, args...)
+		return err
+	})
+	if err != nil || n == 0 {
+		return false
+	}
+	s.bumpTalk()
+	return true
+}
+
 // FailQuestion gives up on an unanswered question. It reports whether this
 // call did.
-func (s *Store) FailQuestion(id, why string) bool {
-	return s.changed(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE id=? AND who='you' AND status IN ('waiting','sent')`, why, id)
-}
+func (s *Store) FailQuestion(id, why string) bool { return s.failQuestions(why, `id=?`, id) }
 
 // RetryQuestion sends a failed question again, because the human asked to:
 // nothing else hands out one that an agent may have. Only one of two presses
@@ -441,18 +475,40 @@ func (s *Store) Answer(a Talk, questions []Talk) error {
 	return err
 }
 
-// WithdrawFrom takes back everything on its way to a session that gets
-// nothing more. Its unanswered questions fail.
-func (s *Store) WithdrawFrom(sessionID, why string) error {
+// CallOff records that the human called off what an idea's session was
+// doing. That run is stopped, and kept after that so nothing reaches it
+// again (CalledOff), whatever its session's id is by then. Everything on its
+// way to it is taken back, and its unanswered questions fail.
+func (s *Store) CallOff(i Idea, machine, why string) error {
+	run := i.SessionName
+	if run == "" {
+		run = i.ID
+	}
 	err := s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE talk SET status='failed', error=?, seen_at=0 WHERE who='you' AND status IN ('waiting','sent') AND session_id=?`, why, sessionID); err != nil {
+		t := now()
+		if _, err := tx.Exec(`INSERT INTO helper_runs(name, helper_id, machine, session_id, state, created_at, raised_at, stop_at) VALUES (?,?,?,?,'stop',?,?,?) ON CONFLICT(name) DO NOTHING`,
+			run, i.ID, machine, i.SessionID, t, t, t); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE session_id=? AND status IN ('pending','sent')`, why, sessionID)
+		if _, err := tx.Exec(`UPDATE starts SET status='expired', error=? WHERE op='start' AND name=? AND status='pending'`, why, run); err != nil {
+			return err
+		}
+		const its = `session_id<>'' AND (session_id=? OR session_id IN (SELECT id FROM sessions WHERE run=?))`
+		if _, err := failQuestions(tx, why, its, i.SessionID, run); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE status IN ('pending','sent') AND `+its, why, i.SessionID, run)
 		return err
 	})
 	s.bumpTalk()
 	return err
+}
+
+// CalledOff reports a session whose work the human called off.
+func (s *Store) CalledOff(x Session) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE helper_id=? AND (session_id=? OR name=?)`, x.Idea, x.ID, x.Run).Scan(&n)
+	return n > 0 && !IsHelper(x.Idea)
 }
 
 // SweepQuestions is the backstop that leaves no question hanging: it gives
@@ -461,10 +517,8 @@ func (s *Store) WithdrawFrom(sessionID, why string) error {
 // it was last asked. A late answer still lands.
 func (s *Store) SweepQuestions(had, unsent int64) {
 	t := now()
-	s.changed(`UPDATE talk SET status='failed', error='no answer after a day (it can still come)', seen_at=0
-		WHERE who='you' AND status='sent' AND (had<>'' OR via='email') AND MAX(sent_at, got_at) < ?`, t-had)
-	s.changed(`UPDATE talk SET status='failed', error='it didn''t reach an agent in a week', seen_at=0
-		WHERE who='you' AND status IN ('waiting','sent') AND had='' AND asked_at < ?`, t-unsent)
+	s.failQuestions("no answer after a day (it can still come)", `status='sent' AND (had<>'' OR via='email') AND MAX(sent_at, got_at) < ?`, t-had)
+	s.failQuestions("it didn't reach an agent in a week", `had='' AND asked_at < ?`, t-unsent)
 }
 
 // TalkState is what an item's row says about its conversation.

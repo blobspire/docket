@@ -498,7 +498,7 @@ func (s *Server) writeThread(b *strings.Builder, t store.EmailThread, a mail.Acc
 
 // emailIdeaMark is the Reason of an idea docket filed from an email: its
 // build session is told the plan came from an email and was approved.
-const emailIdeaMark = "email:"
+const emailIdeaMark = store.EmailIdeaMark
 
 // afterDraft files the work a draft says the email needs as an ordinary
 // idea proposal in its project (Build it / Save for later), linked to the
@@ -543,9 +543,7 @@ func (s *Server) afterDraft(t store.EmailThread, d store.Draft) {
 
 // isEmailIdea reports an idea docket filed from an email (never a dictated
 // one: those always have a dictation).
-func isEmailIdea(i store.Idea) bool {
-	return i.DictationID == "" && strings.HasPrefix(i.Reason, emailIdeaMark)
-}
+func isEmailIdea(i store.Idea) bool { return i.FromEmail() }
 
 // emailProposal reports the one thing about email work that's special: the
 // proposal item docket itself filed for an email idea, which no session

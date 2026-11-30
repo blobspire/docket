@@ -419,7 +419,13 @@ func TestFollowUpsKeepTheSameAgent(t *testing.T) {
 	st.PatchSession("sid-follow01", store.SessionPatch{Machine: store.Str("mac")})
 	e.got(t, "dk-follow01", "sid-follow01")
 	e.says(t, "mac", "sid-follow01", "dk-follow01", "Tested.", nil)
+	st.PatchSession("sid-follow01", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
 	mustAsk(t, e, "dk-follow01", "Ship it", h.ID)
+	e.s.helpTick(e.ctx)
+	if again := onlyHelper(t, e, "dk-follow01"); again.Run != h.Run { // it could be missing from just one sync
+		t.Fatalf("moved on at once: %+v", again)
+	}
+	ageAll(e, 3*60)
 	e.s.helpTick(e.ctx)
 	if len(*got) != 2 {
 		t.Fatalf("starts: %d", len(*got))
@@ -544,6 +550,7 @@ func TestAHelperThatGoesQuiet(t *testing.T) {
 		return onlyHelper(t, e, item)
 	}
 	ago := func(d time.Duration) *int64 { return store.Int(time.Now().Add(-d).Unix()) }
+	st.Set(reachKey+"box", "1") // it's been in reach all along
 
 	start("dk-quiet001", "sid-quiet001")
 	st.PatchSession("sid-quiet001", store.SessionPatch{State: store.Str("ended"), EndedAt: ago(5 * time.Minute)})

@@ -3,6 +3,7 @@ package ingest
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
@@ -20,12 +21,16 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	if p.ID == "" {
 		return nil
 	}
-	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok || helperFrom(s, sid, r) != "" {
-		return err // (an agent answering questions doesn't work on ideas, or settle them)
+	i, ok, err := s.GetIdea(p.ID)
+	if err != nil || !ok || !mayWorkOn(s, p.ID, sid, r) {
+		return err
+	}
+	if i.FromEmail() && p.Op == "take" {
+		s.MarkEmailWork(sid)
 	}
 	why := clip(strings.TrimSpace(p.Why), 4000)
 	var item string
-	_, err := s.EditIdea(p.ID, func(i *store.Idea) error {
+	_, err = s.EditIdea(p.ID, func(i *store.Idea) error {
 		switch p.Op {
 		case "done":
 			i.Status = store.IdeaBuilt
@@ -65,14 +70,25 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	return nil
 }
 
+// mayWorkOn reports whether a session can work on an idea, propose a plan
+// for it or settle it. One answering questions can't, and nor can one whose
+// work on it the human called off.
+func mayWorkOn(s *store.Store, ideaID, sid string, r record.Record) bool {
+	return helperFrom(s, sid, r) == "" && !s.CalledOff(store.Session{ID: sid, Idea: ideaID, Run: r.Env["DOCKET_RUN"]})
+}
+
 // linkProposal ties a `docket propose` item to its idea: the idea now waits
 // on the human. A newer proposal replaces the old one.
-func linkProposal(s *store.Store, ideaID, itemID, sid, machine string) error {
-	if _, ok, err := s.GetIdea(ideaID); err != nil || !ok {
+func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine string) error {
+	idea, ok, err := s.GetIdea(ideaID)
+	if err != nil || !ok || !mayWorkOn(s, ideaID, sid, r) {
 		return err
 	}
+	if idea.FromEmail() {
+		s.MarkEmailWork(sid)
+	}
 	old := ""
-	_, err := s.EditIdea(ideaID, func(i *store.Idea) error {
+	_, err = s.EditIdea(ideaID, func(i *store.Idea) error {
 		old = i.ItemID
 		i.ItemID = itemID
 		if i.Status != store.IdeaBuilt {
@@ -128,7 +144,8 @@ func sessionStarted(s *store.Store, r record.Record) error {
 }
 
 // sessionStopped applies a push machine's report on a session docket asked
-// it to stop.
+// it to stop: a helper's, or a build the human called off. (An idea's other
+// sessions aren't tracked.)
 func sessionStopped(s *store.Store, r record.Record) error {
 	var p struct {
 		StartID string `json:"start_id"`
@@ -141,12 +158,15 @@ func sessionStopped(s *store.Store, r record.Record) error {
 		return nil
 	}
 	st, changed, err := s.StartResult(p.StartID, p.OK || p.Busy, clip(p.Error, 500))
-	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine || !store.IsHelper(st.IdeaID) {
+	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine {
 		return err
 	}
 	switch {
 	case p.OK:
 		s.StopTried(st.Name, store.StopDone)
+		if run, ok := s.GetRun(st.Name); ok && run.State == store.RunStopped && run.SessionID != "" {
+			return s.PatchSession(run.SessionID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
+		}
 	case p.Busy:
 		s.StopTried(st.Name, store.StopBusy)
 	default:

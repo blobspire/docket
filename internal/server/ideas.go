@@ -671,7 +671,13 @@ func (s *Server) ideaDecided(before store.Item, a Action) {
 	case "stash":
 		next = store.IdeaSaved
 	case "undo", "reopen":
-		if after.Status == "open" {
+		switch {
+		case after.Status == "open":
+			next = store.IdeaProposed
+		case a.Kind == "undo" && after.Status == "answered" && emailProposal(before, i) && approvedBuild(after) &&
+			(i.Status == store.IdeaDismissed || i.Status == store.IdeaSaved):
+			// Closing it called its build off, and now the go-ahead is
+			// back: it's built again (startEmailBuilds).
 			next = store.IdeaProposed
 		}
 	}
@@ -699,18 +705,21 @@ func (s *Server) emailIdeaDecided(i store.Idea, next string) {
 	if next == store.IdeaBuilding {
 		return // startEmailBuilds starts it after the Undo window
 	}
-	switch i.Status {
-	case store.IdeaQueued, store.IdeaWaiting, store.IdeaStarting, store.IdeaResearching, store.IdeaBuilding:
+	if i.SessionName != "" || i.SessionID != "" {
+		// From here on nothing reaches it, so nothing resumes it (movedOn).
+		// It's stopped now, and again until its machine says it's gone
+		// (stopRuns): it may be out of reach, or only just starting.
 		sess, _, _ := s.st.GetSession(i.SessionID)
+		if err := s.st.CallOff(i, firstNonEmptyStr(sess.Machine, i.Machine), "that work was called off"); err != nil {
+			s.log.Printf("idea %s: call it off: %v", i.ID, err)
+		}
+		defer s.kickHelpers()
 		defer s.stopIdeaSession(context.Background(), i, sess)
 	}
 	s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		x.Status, x.SessionID = next, "" // nothing resumes it from here on (movedOn)
+		x.Status, x.SessionID = next, ""
 		return nil
 	})
-	if i.SessionID != "" {
-		s.st.WithdrawFrom(i.SessionID, "that work was called off")
-	}
 }
 
 // ---- the Ideas page's buttons ---------------------------------------------------

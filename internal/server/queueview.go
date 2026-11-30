@@ -215,6 +215,9 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 		}
 		return "Delivered, no reply yet", false
 	}
+	if v.Delivery.Status == "dropped" {
+		return "It won't reach the agent: " + firstNonEmptyStr(clip(strings.TrimSpace(v.Delivery.Error), 90), "its session is gone"), true
+	}
 	if e := strings.TrimSpace(v.Delivery.Error); e != "" && v.Delivery.Status == "pending" {
 		return "Not delivered yet: " + clip(e, 90), true
 	}

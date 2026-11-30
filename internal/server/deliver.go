@@ -369,11 +369,8 @@ func (s *Server) reopen(it store.Item) error {
 	// The agent closed it; the human says it still needs something.
 	if it.Status == "done" && it.Source == ingest.SrcCLI && it.SessionID != "" {
 		who := "you"
-		talk, _ := s.st.TalkOn(it.ID)
-		for _, m := range talk {
-			if m.Who == "agent" && store.IsHelper(m.Via) && m.Text == it.Resolution {
-				who = "another agent"
-			}
+		if s.st.Get(store.ClosedBy+it.ID) != "" {
+			who = "another agent"
 		}
 		return s.notifyQuietly(it, fmt.Sprintf("%s reopened %q, which %s closed: it still needs something. It's open again.", s.cfg.Person, it.Title, who), "note")
 	}
@@ -600,15 +597,17 @@ func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d sto
 // idea (or helper) it keeps: one docket started keeps what it's for, and the
 // name docket stops it by.
 func (s *Server) resumeName(sess store.Session) (name, idea string) {
+	run := sess.Idea
+	if strings.HasPrefix(sess.Run, sess.Idea+"-") { // (its id changes: /clear gives it a new one)
+		run = sess.Run
+	}
 	if store.IsHelper(sess.Idea) {
-		run := sess.Idea
 		if h, ok, _ := s.st.GetHelper(sess.Idea); ok && h.SessionID == sess.ID && h.Run != "" {
 			run = h.Run
 		}
 		return run, sess.Idea
 	}
 	if sess.Idea != "" {
-		run := sess.Idea
 		if i, ok, _ := s.st.GetIdea(sess.Idea); ok && i.SessionID == sess.ID && i.SessionName != "" {
 			run = i.SessionName
 		}
@@ -630,22 +629,27 @@ func refused(m Machine, err error) bool {
 // otherwise be resumed for it), or "": a helper that has another session
 // now, or work an email led to that the human called off.
 func (s *Server) movedOn(sess store.Session) string {
-	if store.IsHelper(sess.Idea) {
-		if h, ok, err := s.st.GetHelper(sess.Idea); err != nil || ok && h.SessionID == sess.ID {
-			return ""
-		}
-		for _, run := range s.st.RunsOfSession(sess.ID) {
-			if run.HelperID == sess.Idea {
-				return "docket has moved on from that session"
-			}
-		}
-		return ""
-	}
 	if sess.Idea == "" {
 		return ""
 	}
-	if i, ok, err := s.st.GetIdea(sess.Idea); err == nil && ok && isEmailIdea(i) && i.SessionID != sess.ID {
-		return "that work was called off"
+	if !store.IsHelper(sess.Idea) {
+		if s.st.CalledOff(sess) {
+			return "that work was called off"
+		}
+		return ""
+	}
+	h, ok, err := s.st.GetHelper(sess.Idea)
+	if err != nil || ok && (h.SessionID == sess.ID || h.Run != "" && h.Run == sess.Run) {
+		return ""
+	}
+	was := s.st.RunsOfSession(sess.ID)
+	if run, ok := s.st.GetRun(sess.Run); ok {
+		was = append(was, run)
+	}
+	for _, run := range was {
+		if run.HelperID == sess.Idea {
+			return "docket has moved on from that session"
+		}
 	}
 	return ""
 }
@@ -664,10 +668,18 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	if idea != "" { // one docket started keeps the model and permissions it started with
 		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
+	if store.IsHelper(idea) && !s.st.RaiseRun(name) {
+		s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
+		return
+	}
 	if !s.st.DeliveryTrying(d.ID) {
 		return
 	}
-	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), args...); err != nil && !(store.IsHelper(idea) && d.Attempts > 0 && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
+	_, err := s.remote(ctx, m, strings.NewReader(d.Text), args...)
+	if store.IsHelper(idea) && (err == nil || neverStarted(m, err)) {
+		s.st.RaiseOver(name)
+	}
+	if err != nil && !(store.IsHelper(idea) && d.Attempts > 0 && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
 		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
 		return
 	}

@@ -349,11 +349,23 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 		return false, nil
 	}
 	i, ok, err := s.GetIdea(ideaID)
-	if err != nil || !ok || i.SessionID == sessionID || i.SessionID != "" {
+	if err != nil || !ok {
 		return false, err
+	}
+	if i.FromEmail() {
+		s.MarkEmailWork(sessionID)
+	}
+	if i.SessionID != "" {
+		return false, nil
 	}
 	if run != "" && i.SessionName != "" && run != i.SessionName {
 		return false, nil // an earlier run of this idea; the current one is another session
+	}
+	if i.SessionName != "" && i.Machine != "" && machine != i.Machine {
+		return false, nil // not where docket started it
+	}
+	if s.CalledOff(Session{ID: sessionID, Idea: ideaID, Run: run}) {
+		return false, nil // it can't take up what was called off
 	}
 	_, err = s.EditIdea(ideaID, func(i *Idea) error {
 		if i.SessionID != "" {
@@ -374,6 +386,40 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 		return nil
 	})
 	return err == nil, err
+}
+
+// EmailIdeaMark starts the Reason of an idea docket filed from an email.
+const EmailIdeaMark = "email:"
+
+// FromEmail reports an idea docket filed from an email (never a dictated
+// one: those always have a dictation).
+func (i Idea) FromEmail() bool {
+	return i.DictationID == "" && strings.HasPrefix(i.Reason, EmailIdeaMark)
+}
+
+// MarkEmailWork records, for good, that a session has worked on something an
+// email led to: what it writes can hold what the email said.
+func (s *Store) MarkEmailWork(sessionID string) {
+	if sessionID != "" && s.Get("emailwork:"+sessionID) == "" {
+		s.Set("emailwork:"+sessionID, "1")
+	}
+}
+
+// DidEmailWork reports a session MarkEmailWork has marked, or one docket
+// started for an idea filed from an email.
+func (s *Store) DidEmailWork(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if s.Get("emailwork:"+sessionID) != "" {
+		return true
+	}
+	x, ok, err := s.GetSession(sessionID)
+	if err != nil || !ok || x.Idea == "" || IsHelper(x.Idea) {
+		return err != nil // when docket can't tell, it counts
+	}
+	i, ok, err := s.GetIdea(x.Idea)
+	return err != nil || ok && i.FromEmail()
 }
 
 func (s *Store) bumpIdeas() {

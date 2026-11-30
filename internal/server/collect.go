@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/mailbox"
@@ -65,7 +66,7 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 		if errors.As(err, &ee) {
 			exit = ee.ExitCode()
 		}
-		return out.Bytes(), &remoteError{clipErr(msg), exit > 0 && exit != 255, exit == 255 && noConnRE.MatchString(last)}
+		return out.Bytes(), &remoteError{clipEnd(msg), exit > 0 && exit != 255, exit == 255 && noConnRE.MatchString(last)}
 	}
 	return out.Bytes(), nil
 }
@@ -82,8 +83,9 @@ type remoteError struct {
 func (e *remoteError) Error() string { return e.msg }
 
 // noConnRE matches ssh not connecting, as the last thing it says: what comes
-// before could be from a shell that did start there.
-var noConnRE = regexp.MustCompile(`^(ssh: (connect to host|Could not resolve hostname) |Host key verification failed\.$|\S+@\S+: Permission denied \(|kex_exchange_identification: |Connection timed out during banner exchange)`)
+// before could be from a shell that did start there. (So could a refused key,
+// from a git command in its startup files: that doesn't count.)
+var noConnRE = regexp.MustCompile(`^(ssh: (connect to host|Could not resolve hostname) |kex_exchange_identification: |Connection timed out during banner exchange)`)
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -91,6 +93,20 @@ func clipErr(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 300 {
 		s = s[:300] + "…"
+	}
+	return s
+}
+
+// clipEnd is clipErr, but keeps the end. A command says what went wrong last,
+// after anything its shell printed.
+func clipEnd(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 300 {
+		s = s[len(s)-300:]
+		for s != "" && !utf8.RuneStart(s[0]) {
+			s = s[1:]
+		}
+		s = "…" + s
 	}
 	return s
 }

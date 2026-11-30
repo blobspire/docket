@@ -105,6 +105,7 @@ func (s *Server) KickPull(name string) {
 
 // Run starts every loop and the web server, until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	s.forgetReach()
 	var wg sync.WaitGroup
 	loop := func(name string, every time.Duration, kickc chan struct{}, fn func(context.Context)) {
 		wg.Add(1)

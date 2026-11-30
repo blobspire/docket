@@ -215,9 +215,12 @@ func (s *Server) askDictation(d store.Dictation) {
 		// doesn't ask it twice.
 		id := "ask-" + strings.Repeat("0", 8) + strings.TrimPrefix(d.ID, "dict-")
 		err = s.Ask(it, id, d.Text, d.AskTo, voice)
-		if err != nil && d.AskTo != "" && s.Ask(it, id, d.Text, "", voice) == nil {
-			err = nil // the agent picked while talking can't take it any more; the default can
-		}
+	}
+	// What you said was for the agent you picked. If that one can't take it
+	// any more, it's only sent to another when you say so.
+	gone := errors.Is(err, errAgentGone)
+	if gone {
+		err = errors.New("the agent you picked can't take it any more (Try again sends it to whoever the item would go to now)")
 	}
 	s.st.EditDictation(d.ID, func(x *store.Dictation) error {
 		if x.Status != store.DictRouting {
@@ -226,6 +229,9 @@ func (s *Server) askDictation(d store.Dictation) {
 		x.Status, x.Error = store.DictRouted, ""
 		if err != nil {
 			x.Status, x.Error = store.DictFailed, "couldn't ask: "+err.Error()
+			if gone {
+				x.AskTo = ""
+			}
 		}
 		return nil
 	})

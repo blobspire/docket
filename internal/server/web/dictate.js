@@ -333,6 +333,7 @@
       await upload(d, true);
       for (let i = 0; i < 600 && review === d; i++) {
         const j = await (await fetch(`/dictation/${d.id}`, { signal: timeout(8000) })).json().catch(() => ({}));
+        if (review !== d) break; // closed meanwhile: what's here now isn't its
         if (j.status === "draft" || j.status === "sent" || j.status === "routed" || j.status === "routing") {
           text.value = j.text || text.value;
           setMsg(j.status === "draft" ? "Check it, fix anything misheard, then Send." : "Sent.");
@@ -371,7 +372,7 @@
       text.value = drafts.get(q.id) || "";
     }
     err.textContent = "";
-    sendBtn.disabled = false; // one that's still going is another opening's
+    sendBtn.disabled = text.readOnly = false; // one that's still going is another opening's
     scrim.hidden = false;
     document.body.classList.add("ds-open");
     if (auto) auto.checked = ls.get("docket.autosend") !== "0";
@@ -399,6 +400,7 @@
     document.body.classList.remove("ds-open");
     text.value = "";
     setMsg("");
+    if (quiet) window.docketTyped?.(); // it closed by itself: you may be typing on
     window.docketAskClosed?.();
   }
 
@@ -413,24 +415,25 @@
       if (sendBtn.disabled) return;
       const ask = q && q.id, sending = review;
       let res;
-      sendBtn.disabled = true;
+      sendBtn.disabled = text.readOnly = true;
       try {
         res = await post(`/dictation/${sending.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
       } catch (_) {
         return fail("docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.");
       } finally {
-        if (still()) sendBtn.disabled = false;
+        if (still()) sendBtn.disabled = text.readOnly = false;
       }
       if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
       if (ask && drafts.get(ask) === t) drafts.delete(ask);
-      if (still()) { review = null; close(true); }
+      const there = still();
+      if (there) { review = null; close(true); }
       toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
-      if (ask) window.docketAsked?.(ask);
+      if (ask) window.docketAsked?.(ask, there);
       return refresh();
     }
     if (!t) { err.textContent = canRecord ? "Say or type something first." : q ? "Type your question first." : "Type the idea first."; return; }
     if (sendBtn.disabled) return;
-    sendBtn.disabled = true;
+    sendBtn.disabled = text.readOnly = true;
     try {
       if (q) {
         const id = q.id, name = sendID(id);
@@ -439,9 +442,10 @@
         if (sendIDs.get(id) === name) sendIDs.delete(id);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and it still says this.
-        if (still() || (isOpen() && q && q.id === id && text.value.trim() === t)) close(true);
+        const there = still() || (isOpen() && q && q.id === id && text.value.trim() === t);
+        if (there) close(true);
         toast("Asked. The answer comes back to the item.");
-        window.docketAsked?.(id);
+        window.docketAsked?.(id, there);
         return refresh();
       }
       const res = await post("/dictation", form2({ id: newID(), source: "text", text: t, project: proj.value }));
@@ -452,7 +456,7 @@
     } catch (_) {
       fail("docket isn't reachable right now; try again in a moment.");
     } finally {
-      if (still()) sendBtn.disabled = false;
+      if (still()) sendBtn.disabled = text.readOnly = false;
     }
   }
 

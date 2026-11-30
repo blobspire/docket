@@ -154,22 +154,25 @@ func Stop(name string) error {
 	if !runOK.MatchString(name) {
 		return fmt.Errorf("docket only stops the sessions it started for ideas and questions, not %q", name)
 	}
-	if exec.Command(Tmux(), "has-session", "-t", "="+name).Run() != nil {
-		return nil // already gone
-	}
 	out, err := exec.Command(Tmux(), "kill-session", "-t", "="+name).CombinedOutput()
-	if err != nil {
+	if err != nil && !goneRE.Match(out) {
 		return fmt.Errorf("tmux: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
+
+// goneRE matches tmux saying a session, or all of them, isn't there. Any
+// other error doesn't say that (a newer tmux can't talk to an older server,
+// for one).
+var goneRE = regexp.MustCompile(`can't find session|no server running on |error connecting to .*\((No such file or directory|Connection refused)\)`)
 
 // Busy is what stopping a session only if it's idle says when it isn't.
 const Busy = "busy"
 
 // StopIdle is Stop, but it leaves a session that's in use and reports that:
 // one that's working, waiting for someone or being watched, or whose
-// conversation changed in the last 10 minutes. id is its Claude Code session.
+// conversation changed in the last 10 minutes. id is its Claude Code session,
+// as docket knows it: it can be running another by now.
 func StopIdle(name, id string) (busy bool, err error) {
 	if !runOK.MatchString(name) || !idOK.MatchString(id) {
 		return false, fmt.Errorf("bad session name or id: %q %q", name, id)
@@ -178,13 +181,20 @@ func StopIdle(name, id string) (busy bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	for _, l := range live {
-		if l.ID == id && l.Status != "" && l.Status != "idle" {
-			return true, nil
-		}
-	}
 	dir := filepath.Dir(registryDir())
 	logs, _ := filepath.Glob(filepath.Join(dir, "projects", "*", id+".jsonl"))
+	for _, l := range live {
+		if l.ID != id && l.Name != name && !strings.HasPrefix(l.Tmux, name+":") {
+			continue
+		}
+		if l.Status != "" && l.Status != "idle" {
+			return true, nil
+		}
+		if l.ID != id && idOK.MatchString(l.ID) {
+			more, _ := filepath.Glob(filepath.Join(dir, "projects", "*", l.ID+".jsonl"))
+			logs = append(logs, more...)
+		}
+	}
 	for _, p := range logs {
 		if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) < 10*time.Minute {
 			return true, nil
