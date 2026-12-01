@@ -131,7 +131,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   live_only INTEGER NOT NULL DEFAULT 0,
   quiet INTEGER NOT NULL DEFAULT 0,
   question TEXT NOT NULL DEFAULT '',
-  answered_at INTEGER NOT NULL DEFAULT 0
+  answered_at INTEGER NOT NULL DEFAULT 0,
+  talk_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS deliveries_status ON deliveries(status);
 CREATE TABLE IF NOT EXISTS decisions (
@@ -302,7 +303,9 @@ func (s *Store) Path() string { return s.path }
 
 // Open opens (creating if needed) the database at path.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+	// (The path is in a URI: what a URI would read otherwise is escaped.)
+	uri := "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	db, err := sql.Open("sqlite", uri+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -311,13 +314,21 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
-	if _, err := db.Exec(emailSchema + draftSchema); err != nil {
+	if _, err := db.Exec(emailSchema + draftSchema + talkSchema + buildsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: email schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	if err := upgradeTalk(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: talk: %w", err)
+	}
+	if err := upgradeBuilds(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: builds: %w", err)
 	}
 	// Every stored message takes MAX(seq)+1, and every draft reads MAX(seq):
 	// without an index each is a scan of all mail. (Made here, not in the
@@ -395,7 +406,13 @@ var added = []struct{ table, column, ddl string }{
 	{"items", "record", "TEXT NOT NULL DEFAULT ''"},
 	{"items", "next", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "question", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_item", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_to", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "tried_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "refused", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "talk_id", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "run", "TEXT NOT NULL DEFAULT ''"},
 	{"ideas", "want", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -666,15 +683,16 @@ type Session struct {
 	HasPlugin         bool
 	Kind              string // interactive | bg | … (from the session registry)
 	WaitingSince      int64
-	Idea              string // the idea docket started it for (DOCKET_IDEA)
+	Idea              string // the idea docket started it for (DOCKET_IDEA), or the helper (DOCKET_HELP)
+	Run               string // the name docket started it under (DOCKET_RUN): it outlasts the session's id
 }
 
-const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea`
+const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, run`
 
 func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var x Session
 	var plugin int
-	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea)
+	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Run)
 	x.HasPlugin = plugin != 0
 	return x, err
 }
@@ -690,9 +708,9 @@ func (s *Store) GetSession(id string) (Session, bool, error) {
 
 // SessionPatch updates only the fields that are set.
 type SessionPatch struct {
-	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea *string
-	PID, StartedAt, LastEventAt, EndedAt, WaitingSince                                                                      *int64
-	HasPlugin                                                                                                               *bool
+	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Run *string
+	PID, StartedAt, LastEventAt, EndedAt, WaitingSince                                                                           *int64
+	HasPlugin                                                                                                                    *bool
 }
 
 func Str(s string) *string { return &s }
@@ -710,7 +728,7 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 	var sets []string
 	var args []any
 	add := func(col string, v any) { sets = append(sets, col+"=?"); args = append(args, v) }
-	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea} {
+	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "run": p.Run} {
 		if v != nil {
 			add(col, *v)
 		}
@@ -1298,27 +1316,42 @@ type Delivery struct {
 	// when the agent's answer was added to the item (0: not yet).
 	Question   string
 	AnsweredAt int64
+	TalkID     string // the question it carries (Talk.ID)
+	Refused    int    // how many times in a row its machine said it can't
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, talk_id, refused`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.TalkID, &d.Refused)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question)
+	return s.inTx(func(tx *sql.Tx) error { return insertDelivery(tx, d) })
+}
+
+func insertDelivery(tx *sql.Tx, d Delivery) error {
+	_, err := tx.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, talk_id) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.TalkID)
 	return err
 }
 
-// DeliveryDropped gives up on a live-only delivery whose session is gone.
+// DeliveryDropped gives up on a delivery. A question for the agent that
+// filed the item has nobody else to go to, so it fails, unless it got there.
+// (A helper's goes to its next run.)
 func (s *Store) DeliveryDropped(id, why string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := failQuestions(tx, why, `via='own' AND had='' AND id=(SELECT talk_id FROM deliveries WHERE id=?)`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+		return err
+	})
+	s.bumpTalk()
 	return err
 }
 
@@ -1354,7 +1387,7 @@ func (s *Store) deliveries(where string, args ...any) ([]Delivery, error) {
 // read (pending, after attempts tries): two overlapping laptop syncs can't
 // both hand it out. It reports whether this call got it.
 func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
-	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=? AND status='pending' AND attempts=?`, method, now(), id, attempts)
+	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, tried_at=?, attempts=attempts+1, error='' WHERE id=? AND status='pending' AND attempts=?`, method, now(), now(), id, attempts)
 	if err != nil {
 		return false
 	}
@@ -1362,20 +1395,13 @@ func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
 	return n == 1
 }
 
-// UnansweredAsks are the human's questions about an item that no answer
-// has been added for yet, oldest first.
-func (s *Store) UnansweredAsks(itemID string) ([]Delivery, error) {
-	return s.deliveries(`WHERE item_id=? AND kind='ask' AND answered_at=0 AND status<>'dropped' ORDER BY created_at, rowid`, itemID)
-}
-
-// AnswerAsks records that the agent's answer to these questions was added.
-func (s *Store) AnswerAsks(ids []string) error {
-	for _, id := range ids {
-		if _, err := s.DB.Exec(`UPDATE deliveries SET answered_at=? WHERE id=? AND answered_at=0`, now(), id); err != nil {
-			return err
-		}
+// GetDelivery returns a delivery, or ok=false.
+func (s *Store) GetDelivery(id string) (Delivery, bool) {
+	ds, err := s.deliveries(`WHERE id=?`, id)
+	if err != nil || len(ds) == 0 {
+		return Delivery{}, false
 	}
-	return nil
+	return ds[0], true
 }
 
 func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
@@ -1384,25 +1410,49 @@ func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
 
 // DeliverySent records a send attempt by method.
 func (s *Store) DeliverySent(id, method string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=?`, method, now(), id)
+	_, err := s.DB.Exec(`UPDATE deliveries SET status=CASE WHEN status='pending' THEN 'sent' ELSE status END, method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=? AND status<>'dropped'`, method, now(), id)
 	return err
 }
 
+// DeliveryTrying records that a try at sending this is starting: from now
+// on, it may have arrived, whatever comes back. It reports whether to go
+// ahead: not if it was withdrawn or confirmed meanwhile.
+func (s *Store) DeliveryTrying(id string) bool {
+	res, err := s.DB.Exec(`UPDATE deliveries SET tried_at=? WHERE id=? AND status IN ('pending','sent')`, now(), id)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // DeliveryFailed records a failed attempt; the delivery stays pending.
-func (s *Store) DeliveryFailed(id, msg string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=? WHERE id=?`, msg, id)
+// refused: its machine answered, and said it can't (Refused counts those in
+// a row).
+func (s *Store) DeliveryFailed(id, msg string, refused bool) error {
+	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=?, refused=CASE WHEN ? THEN refused+1 ELSE 0 END WHERE id=? AND status<>'dropped'`, msg, refused, id)
 	return err
 }
 
 // ConfirmDelivery marks the delivery with this nonce confirmed and its item delivered.
-func (s *Store) ConfirmDelivery(nonce string) (bool, error) {
-	var id, itemID string
-	err := s.DB.QueryRow(`SELECT id, item_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID)
+func (s *Store) ConfirmDelivery(nonce string) (bool, error) { return s.ConfirmDeliveryBy(nonce, "") }
+
+// ConfirmDeliveryBy is ConfirmDelivery by a session ("" if it didn't say
+// which). A question it carries is that session's from then on.
+func (s *Store) ConfirmDeliveryBy(nonce, sid string) (bool, error) {
+	var id, itemID, talkID, to string
+	err := s.DB.QueryRow(`SELECT id, item_id, talk_id, session_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID, &talkID, &to)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if talkID != "" {
+		if err := s.inTx(func(tx *sql.Tx) error { return gotQuestion(tx, id, talkID, to, sid) }); err != nil {
+			return false, err
+		}
+		s.bumpTalk()
 	}
 	t := now()
 	res, err := s.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE id=? AND status!='confirmed'`, t, id)

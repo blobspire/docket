@@ -104,8 +104,7 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		if id == "dk-part0009" && !strings.Contains(parts["dk-options"], `data-act="handoff"`) {
 			t.Errorf("no hand-off: the test doesn't cover it: %q", parts["dk-options"])
 		}
-		// A box's name says what it sends, so words never move between a
-		// reply and a question.
+		// A box's name says what it sends.
 		for name, html := range parts {
 			if box := strings.TrimPrefix(name, "dk-"); strings.Contains(html, "data-reply ") || strings.Contains(html, `data-reply=""`) {
 				sends := map[string]string{"followup": "answer"}[box] // more words for the agent, by the same way
@@ -118,7 +117,7 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 		if id != "dk-part0001" {
 			continue
 		}
-		for _, k := range []string{"blocks", "body", "asks", "next", "record", "files", "from-h", "from", "last", "det", "move"} {
+		for _, k := range []string{"blocks", "body", "talk", "next", "record", "files", "from-h", "from", "last", "det", "move"} {
 			if parts[k] == "" {
 				t.Errorf("no %q piece: the test doesn't cover it", k)
 			}
@@ -136,8 +135,8 @@ func TestEveryPieceOfAnItemCanUpdate(t *testing.T) {
 			t.Errorf("%d of 5 files are pieces", files)
 		}
 	}
-	if boxes["answer"] == 0 || boxes["ask"] == 0 {
-		t.Errorf("the test doesn't cover both boxes: %v", boxes)
+	if boxes["answer"] == 0 {
+		t.Errorf("the test doesn't cover the reply box: %v", boxes)
 	}
 	st.DB.Exec(`UPDATE items SET status='snoozed', snoozed_until=? WHERE id='dk-part0003'`, time.Now().Add(time.Hour).Unix())
 	if err := e.s.Decide("dk-part0007", Action{Kind: "stash"}); err != nil {
@@ -219,8 +218,8 @@ func TestAnAnswersFilesAreThereFirst(t *testing.T) {
 	if err := e.s.Decide("dk-first001", Action{Kind: "ask", Text: "Which seed?"}); err != nil {
 		t.Fatal(err)
 	}
-	st.DB.Exec(`UPDATE deliveries SET status='confirmed' WHERE item_id='dk-first001'`)
-	if _, err := st.DB.Exec(`CREATE TRIGGER early BEFORE UPDATE OF answered_at ON deliveries
+	e.got(t, "dk-first001", "s-first001")
+	if _, err := st.DB.Exec(`CREATE TRIGGER early BEFORE INSERT ON talk
 		WHEN NOT EXISTS (SELECT 1 FROM evidence WHERE item_id='dk-first001') OR (SELECT record FROM items WHERE id='dk-first001')=''
 		BEGIN SELECT RAISE(FAIL, 'answered before its file and record were saved'); END`); err != nil {
 		t.Fatal(err)
@@ -230,9 +229,9 @@ func TestAnAnswersFilesAreThereFirst(t *testing.T) {
 	e.send(t, record.Record{Event: "cli.add", SessionID: "s-first001", Payload: p}, ingest.Options{})
 	it, _, _ := st.GetItem("dk-first001")
 	ev, _ := st.Evidence("dk-first001")
-	left, _ := st.UnansweredAsks("dk-first001")
-	if !strings.Contains(it.Body, "Seed 1004.") || it.Record != "runs/7.md" || len(ev) != 1 || len(left) != 0 {
-		t.Fatalf("body %q, record %q, %d files, %d unanswered", it.Body, it.Record, len(ev), len(left))
+	talk, _ := st.TalkOn("dk-first001")
+	if len(talk) != 2 || talk[0].Status != store.AskAnswered || talk[1].Text != "Seed 1004." || it.Record != "runs/7.md" || len(ev) != 1 {
+		t.Fatalf("talk %+v, record %q, %d files", talk, it.Record, len(ev))
 	}
 }
 
@@ -454,7 +453,7 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 	st.UpsertItem(store.Item{ID: "dk-stamp001", Kind: "ask", Title: "change 0 end", Source: "cli", SessionID: "s-stamp001", Machine: "box", Project: "w"})
 	pendingQuestion(t, e, "dk-stamp001", "s-stamp001")
 	var mu sync.Mutex
-	made := map[string]int{st.Version(): 0} // each version, and the change it came with
+	made := map[string]int{st.ItemStamp("dk-stamp001"): 0} // each version, and the change it came with
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -473,12 +472,12 @@ func TestAPagesStampIsNeverNewerThanIt(t *testing.T) {
 			}
 			mu.Lock() // (a version is noted before anyone can compare with it)
 			st.DB.Exec(`UPDATE items SET title=?, updated_at=updated_at+1 WHERE id='dk-stamp001'`, fmt.Sprintf("change %d end", n))
-			made[st.Version()] = n
+			made[st.ItemStamp("dk-stamp001")] = n
 			mu.Unlock()
 		}
 	}()
 	shown := regexp.MustCompile(`<h2 class="sh-t"[^>]*>change (\d+) end</h2>`)
-	stamp := regexp.MustCompile(`data-asking data-v="([^"]+)"`)
+	stamp := regexp.MustCompile(` data-stamp="([^"]+)"`)
 	known := 0
 	for i := 0; i < 500 || known == 0 && i < 1500; i++ {
 		page := getOK(t, e, "/item/dk-stamp001")

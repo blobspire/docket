@@ -65,7 +65,7 @@ project, and say where with --record. Neither you nor later agents can read dock
     --blocking                 you are paused until they answer
     --record <path or URL>     where the full version lives in the project (a path with a commit, or a URL)
 
-  docket add <dk-id> [--why "<more>"] [--evidence <files>] [--record "<path or URL>"]   add to an item you filed
+  docket add <dk-id> [--why "<more>"] [--evidence <files>] [--record "<path or URL>"]   add to an item (or answer a question about it)
   docket done <dk-id> | --key <key> [--project <p>] [--why "<what happened>"]  close an item (answered in chat, moot, fixed)
   docket list [--project <p>] [--all]     open items from this machine
   docket projects                         projects, components and places in use
@@ -102,7 +102,7 @@ Used by the server and the plugin:
   docket mailbox put | rules put | context put
   docket sessions --json | quota | usage [--json] [--since 7d]
   docket statusline [-- <your statusline command>]   record quota as Claude Code renders its status line
-  docket session send --pane <%id> [--check] | resume --id <id> --cwd <dir> --name <name> [--idea <id>]
+  docket session send --pane <%id> [--check] | resume --id <id> --cwd <dir> --name <name> [--idea <id>] [-- <claude flags>]
   docket session start --name <n> --cwd <dir> [--lead <l>] [--idea <id>] [--resume <id>] [-- <claude flags>]
   docket session stop --name <idea-id>
   docket hook <Event>
@@ -338,7 +338,7 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		name := fs.String("name", "", "tmux session name")
 		cwd := fs.String("cwd", "", "folder to start in")
 		lead := fs.String("lead", "", "lead name (exported as DOCKET_LEAD)")
-		idea := fs.String("idea", "", "the idea it is started for (exported as DOCKET_IDEA)")
+		idea := fs.String("idea", "", "the idea or helper it is started for (exported as DOCKET_IDEA or DOCKET_HELP)")
 		resume := fs.String("resume", "", "resume this Claude Code session id")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -349,15 +349,23 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		id := fs.String("id", "", "Claude Code session id")
 		cwd := fs.String("cwd", "", "folder the session ran in")
 		name := fs.String("name", "", "name for the resumed session")
-		idea := fs.String("idea", "", "the idea it was started for")
+		idea := fs.String("idea", "", "the idea or helper it was started for")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		home, _ := os.UserHomeDir()
-		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home)
+		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home, fs.Args())
 	case "stop":
-		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
+		name := fs.String("name", "", "tmux session name (only idea-… and help-… sessions)")
+		ifIdle := fs.String("if-idle", "", "only if this Claude Code session, which runs there, is idle (else print \"busy\")")
 		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *ifIdle != "" {
+			busy, err := sessions.StopIdle(*name, *ifIdle)
+			if busy {
+				fmt.Println(sessions.Busy)
+			}
 			return err
 		}
 		return sessions.Stop(*name)
@@ -596,11 +604,23 @@ func syncCmd(args []string, stdout io.Writer) error {
 }
 
 // runStart starts (or stops) a session the server asked for, and records
-// how a start went for the next sync.
+// how it went for the next sync.
 func runStart(st server.StartCmd, sp spool.Spool) {
 	home, _ := os.UserHomeDir()
 	if st.Op == "stop" {
-		sessions.Stop(st.Name)
+		busy, err := false, error(nil)
+		if len(st.Args) == 2 && st.Args[0] == "--if-idle" {
+			busy, err = sessions.StopIdle(st.Name, st.Args[1])
+		} else {
+			err = sessions.Stop(st.Name)
+		}
+		r := record.New("session.stopped", os.Getenv)
+		p := map[string]any{"start_id": st.ID, "ok": err == nil && !busy, "busy": busy}
+		if err != nil {
+			p["error"] = err.Error()
+		}
+		r.Payload, _ = json.Marshal(p)
+		sp.Append(r)
 		return
 	}
 	err := sessions.Start(sessions.StartOpts{Name: st.Name, Cwd: st.Cwd, Idea: st.Idea, Args: st.Args, Prompt: st.Prompt, Home: home})

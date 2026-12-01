@@ -79,6 +79,10 @@ Map a lead to its project with `project = "website"` in its `[[lead]]`. Put dock
 
 To dictate ideas from your phone and have agents research and build them, run a whisper.cpp server next to docket and add `[transcribe]` and `[ideas]` to the config. [ideas.md](ideas.md) has the steps; without a speech-to-text server, ideas can still be typed.
 
+### Ask an agent
+
+**Ask an agent** works on every item with no setup. It's worth adding `reaches` to the machines that can ssh to your server, so a question about a problem there still gets an agent when Claude is signed out on it. [ask.md](ask.md) has the settings.
+
 ## 4. Leads (optional)
 
 A lead is a long-running agent responsible for one area. Add one per area:

@@ -2,14 +2,12 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
 	"strconv"
 	"time"
 
 	"github.com/blobspire/docket/internal/ingest"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
 )
@@ -51,11 +49,14 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 		return
 	}
 	s.st.Set("login:checked_at", strconv.FormatInt(now.Unix(), 10))
-	exp, known := s.loginExpiry(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // Check now waits for this
+	defer cancel()
+	login, err := sessions.CheckLogin(ctx, s.chiefDefaults().Claude)
+	exp := login.Expires
 	switch {
 	case s.loginItemCovers():
 		return // whatever the date says, Claude is signed out, and that item says what to do
-	case !known:
+	case err != nil || !login.In || !login.Known: // signed out: a check that fails reports that
 		return
 	case exp.IsZero() || exp.Sub(now) > loginWarnBefore:
 		s.resolveKey(loginKey, "Claude's login is good again")
@@ -71,32 +72,4 @@ func (s *Server) watchLogin(ctx context.Context, now time.Time) {
 		Title: fmt.Sprintf("Claude login on %s %s", where, what),
 		Body: fmt.Sprintf("After that, docket can't sort email, draft replies or route ideas, and sessions on %s can't start. To renew it, run `claude auth login` on %s. This closes itself within an hour of signing in.",
 			where, where)})
-}
-
-// loginExpiry asks claude when its login expires: zero if it never does.
-// known is false when claude is signed out (a check that fails reports
-// that) or didn't say.
-func (s *Server) loginExpiry(ctx context.Context) (exp time.Time, known bool) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, s.chiefDefaults().Claude, "auth", "status")
-	cmd.WaitDelay = time.Second // Check now waits for this: never for a child that keeps its output open
-	cmd.Env = append(os.Environ(), "DOCKET_INTERNAL=1")
-	out, _ := cmd.Output() // exits 1 when signed out, and still says so
-	var st struct {
-		LoggedIn bool            `json:"loggedIn"`
-		Expires  json.RawMessage `json:"loginExpiresAt"` // absent on an older claude
-	}
-	if json.Unmarshal(out, &st) != nil || !st.LoggedIn || len(st.Expires) == 0 {
-		return time.Time{}, false
-	}
-	if string(st.Expires) == "null" {
-		return time.Time{}, true
-	}
-	var at string
-	if json.Unmarshal(st.Expires, &at) != nil {
-		return time.Time{}, false
-	}
-	exp, err := time.Parse(time.RFC3339, at)
-	return exp, err == nil
 }

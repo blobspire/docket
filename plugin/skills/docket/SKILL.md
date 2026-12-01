@@ -130,10 +130,16 @@ It shows up as a message starting with `[docket dk-xxxxxxxx #nonce]`. Act on it:
 
 ## When they ask about an item
 
-They can come back to a result or progress entry later (on a call, say) and ask about it. The question arrives as a message tagged `[docket dk-… #nonce]` that starts "… asks about your docket item" (or "your progress entry"):
-- Answer it **onto the item**, where they're reading: `docket add <id> --why "<your answer>"`. A reply in chat or your session never reaches them.
+They can ask about any item, open or long closed, or say what they want done about it. It arrives as a message tagged `[docket dk-… #nonce]` that starts "… asks about your docket item" (or "your progress entry"):
+- Answer it **onto the item**, where they're reading: `docket add <id> --why "<your answer>"`. A reply in chat or your session never reaches them. Add it when you have the answer: the first thing you add after the question counts as the answer.
+- **Asking isn't answering.** On an open item, it isn't a yes, or a choice between your options. Wait for their answer as before.
+- If it's a question, only look. If they want something done, do it within what you're already allowed to do, and ask first (on the item) before anything that costs money, needs a sign-in, goes to someone else or can't be undone.
 - Read the item's record first (the message names it): answer from the project's data, not from memory.
-- Keep it short and direct; they may be in a meeting. Don't reopen it, re-file it or close it: it stays where they left it.
+- Keep it short and direct; they may be in a meeting. Leave the item where it is. Close an open one only if doing what they asked settles it; don't reopen or re-file a closed one.
+
+They may ask a different agent about your item instead. If that agent closes it, you get a note saying what it did: check how that affects your work.
+
+If **docket started you to answer**, `DOCKET_HELP` is set and your first message (tagged `[docket help-…]`) has the item and how to answer. Follow it. Your answers go onto that item with `docket add`, follow-ups come as messages, and you file nothing else about it.
 
 ## Long-running jobs
 

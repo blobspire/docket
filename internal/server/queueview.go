@@ -29,7 +29,8 @@ type queueView struct {
 	SideProjects       []sideEntry
 	SidePlaces         []sideEntry
 
-	Now      []itemView // the act-now band
+	Answers  []newAnswer // answers on items the lists below don't show (All view)
+	Now      []itemView  // the act-now band
 	Sections []section
 	Snoozed  []itemView
 	Email    *emailSection // the bottom of the All view, when email is set up
@@ -89,10 +90,12 @@ type itemView struct {
 	LastAction  string           // the human's latest logged action on it
 	Projects    []string         // where it can be moved
 	Person      string
-	Idea        string      // the idea it proposes a plan for (docket propose)
-	Email       *emailItem  // an email reply: its thread
-	Check       *emailCheck // an alert about email: when docket tries again
-	Asks        string      // on the sheet: whatItAsks
+	Idea        string          // the idea it proposes a plan for (docket propose)
+	Email       *emailItem      // an email reply: its thread
+	Check       *emailCheck     // an alert about email: when docket tries again
+	Talk        *talkView       // its conversation with agents (on its sheet)
+	TalkState   store.TalkState // what its row says about that conversation
+	Asks        string          // on the sheet: whatItAsks
 }
 
 // AnswerVerb and AnswerWhat split Answered for templates.
@@ -144,9 +147,6 @@ func (v itemView) Kept() bool { return v.Stashed() || v.Closed() || v.Logged() }
 
 // Logged reports a progress entry: a line on the project's timeline.
 func (v itemView) Logged() bool { return v.Status == store.StatusLogged }
-
-// CanAsk reports an item the human can ask its agent about from the sheet.
-func (v itemView) CanAsk() bool { return askable(v.Item) }
 
 // Stashed reports an item on the Stash.
 func (v itemView) Stashed() bool {
@@ -223,6 +223,9 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 			return "The agent is on it", false
 		}
 		return "Delivered, no reply yet", false
+	}
+	if v.Delivery.Status == "dropped" {
+		return "It won't reach the agent: " + firstNonEmptyStr(clip(strings.TrimSpace(v.Delivery.Error), 90), "its session is gone"), true
 	}
 	if e := strings.TrimSpace(v.Delivery.Error); e != "" && v.Delivery.Status == "pending" {
 		return "Not delivered yet: " + clip(e, 90), true
@@ -420,9 +423,10 @@ func (s *Server) rows(rs []Ranked, list string, showProject bool, projects []str
 		last = s.st.LastDecisions(ids)
 	}
 	ideas := s.st.IdeaItems()
+	talk := s.st.TalkStates()
 	out := make([]itemView, len(rs))
 	for i, r := range rs {
-		v := itemView{Ranked: r, List: list, ShowProject: showProject, Delivery: ds[r.ID], LastAction: last[r.ID], Person: s.cfg.Person, Idea: ideas[r.ID]}
+		v := itemView{Ranked: r, List: list, ShowProject: showProject, Delivery: ds[r.ID], LastAction: last[r.ID], Person: s.cfg.Person, Idea: ideas[r.ID], TalkState: talk[r.ID]}
 		if projects != nil {
 			v.Projects = withProject(projects, projectName(r.Item))
 		}
@@ -605,6 +609,15 @@ func (s *Server) buildQueue(query url.Values) (*queueView, error) {
 	}
 	if q.Mode == "all" || q.Mode == "project" {
 		q.Progress = s.progressFold(q.Project)
+	}
+	if q.Mode == "all" {
+		listed := map[string]bool{}
+		for _, rs := range [][]Ranked{open, waiting, snoozed, emailOpen, emailWait} {
+			for _, r := range rs {
+				listed[r.ID] = true
+			}
+		}
+		q.Answers = s.newAnswers(s.st.TalkStates(), listed)
 	}
 	if q.Mode == "all" && s.cfg.Email.On() {
 		q.Email = s.buildEmail(emailOpen, emailWait, q.Projects)

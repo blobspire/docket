@@ -153,9 +153,6 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 	e.cycle()
 	open, _, _, _ := e.s.Queue()
 	id := open[0].ID
-	if err := e.s.Decide(id, Action{Kind: "ask", Text: "Which checkpoint was that?"}); err == nil {
-		t.Fatal("asked about an item still on the docket (it has Reply)")
-	}
 	if err := e.s.Decide(id, Action{Kind: "done"}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,11 +167,11 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 		t.Fatalf("asking reopened it: %s", it.Status)
 	}
 	sheet := getOK(t, e, "/item/"+id)
-	if !strings.Contains(sheet, "You asked") || !strings.Contains(sheet, "Which checkpoint was that,\nand how many episodes?") || !strings.Contains(sheet, "data-asking") {
+	if !strings.Contains(sheet, "You · ") || !strings.Contains(sheet, "Which checkpoint was that,\nand how many episodes?") || !strings.Contains(sheet, "data-asking") {
 		t.Fatalf("sheet while asking:\n%s", sheet)
 	}
-	if !strings.Contains(sheet, `value="ask"`) || !strings.Contains(sheet, "Ask the agent about this") {
-		t.Fatal("a done result's sheet has no Ask box")
+	if !strings.Contains(sheet, "data-ask-agent") || !strings.Contains(sheet, "&#34;via&#34;:&#34;own&#34;") {
+		t.Fatal("a done result's sheet can't ask its agent")
 	}
 
 	e.s.deliverAll(e.ctx)
@@ -192,35 +189,36 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 		t.Fatal("the sheet doesn't say the agent has the question")
 	}
 
-	// The agent's answer goes under the question, in the item's text.
+	// The agent's answer goes under the question, apart from the item's text.
 	if err := cli.Add([]string{id, "--why", "Checkpoint step 40k, 517 episodes per arm."}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	e.cycle()
 	it, _, _ := e.s.st.GetItem(id)
-	if it.Status != "done" || !strings.HasSuffix(it.Body, "38.3% vs 33.5%\n\n**You asked:** Which checkpoint was that, and how many episodes?\n\nCheckpoint step 40k, 517 episodes per arm.") {
+	if it.Status != "done" || strings.Contains(it.Body, "517 episodes") {
 		t.Fatalf("after the answer: %s %q", it.Status, it.Body)
 	}
 	sheet = getOK(t, e, "/item/"+id)
-	if strings.Contains(sheet, "data-asking") || strings.Contains(sheet, `class="asks"`) || !strings.Contains(sheet, "<strong>You asked:</strong> Which checkpoint") {
+	if strings.Contains(sheet, "data-asking") || !strings.Contains(sheet, "Its agent on box") || !strings.Contains(sheet, "Checkpoint step 40k, 517 episodes per arm.") {
 		t.Fatalf("sheet after the answer:\n%s", sheet)
 	}
 	// A later note from the agent isn't labelled as an answer.
 	cli.Add([]string{id, "--why", "Also: the B200 control is in."}, &out, agent)
 	e.cycle()
-	if it, _, _ := e.s.st.GetItem(id); strings.Count(it.Body, "You asked") != 1 {
-		t.Fatalf("a later note was labelled as an answer: %q", it.Body)
+	talk, _ := e.s.st.TalkOn(id)
+	if it, _, _ := e.s.st.GetItem(id); len(talk) != 2 || !strings.HasSuffix(it.Body, "Also: the B200 control is in.") {
+		t.Fatalf("a later note was taken for an answer: %+v %q", talk, it.Body)
 	}
 }
 
-func TestAskNeedsAnAgentSession(t *testing.T) {
+func TestAskingWithoutAnAgentSessionStartsOne(t *testing.T) {
 	e := newEnv(t, "")
 	e.s.st.UpsertItem(store.Item{ID: "dk-nosess01", Kind: "review", Title: "Watchdog report", Status: "done", Source: "watchdog"})
-	if err := e.s.Decide("dk-nosess01", Action{Kind: "ask", Text: "why?"}); err == nil {
-		t.Fatal("asked an item no agent filed")
+	if err := e.s.Decide("dk-nosess01", Action{Kind: "ask", Text: "why?"}); err != nil {
+		t.Fatal(err)
 	}
-	if b := getOK(t, e, "/item/dk-nosess01"); strings.Contains(b, "Ask the agent about this") {
-		t.Fatal("Ask offered with no session")
+	if hs, _ := e.s.st.HelpersOn("dk-nosess01"); len(hs) != 1 || hs[0].Status != store.HelpQueued {
+		t.Fatalf("helpers: %+v", hs)
 	}
 	// A progress entry can be asked about too.
 	agent := startAgent(t)
