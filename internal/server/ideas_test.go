@@ -325,7 +325,7 @@ func addIdea(t *testing.T, e *env, id, project, route string) {
 	}
 }
 
-func TestPlacementPrefersTheLeadThenAnAwakeLaptopThenAClone(t *testing.T) {
+func TestPlacementPrefersTheLeadThenACloneThenALaptop(t *testing.T) {
 	cloneDir := t.TempDir()
 	e := newEnv(t, `person = "Cole"
 [ideas]
@@ -357,10 +357,9 @@ dir = "/srv/site"
 		t.Fatalf("idea = %+v", i)
 	}
 
-	// 2. Only on the laptop, which is awake: a start waits for its sync.
+	// 2. Only on the laptop, awake, with nothing to clone: a start waits for its sync.
 	st.EnsureProject("docket", "")
 	st.LearnDir("mac", "/Users/c/code/docket", "docket", true)
-	st.SetDirRemote("mac", "/Users/c/code/docket", "https://github.com/acme/docket.git")
 	st.MachineSeen("mac")
 	addIdea(t, e, "idea-aaaaaaa2", "docket", "research")
 	e.s.placeIdeas(e.ctx)
@@ -375,13 +374,13 @@ dir = "/srv/site"
 	if len(again.Starts) != 0 {
 		t.Fatal("a start is handed out once")
 	}
-	// The laptop couldn't start it: back to the queue, and that machine is skipped.
+	// The laptop couldn't start it: back to the queue.
 	e.sendFrom(t, "mac", record.Record{Event: "session.started", Payload: json.RawMessage(`{"start_id":"` + reply.Starts[0].ID + `","ok":false,"error":"tmux: no server"}`)})
 	if i, _, _ := st.GetIdea("idea-aaaaaaa2"); i.Status != store.IdeaQueued || !strings.Contains(i.Error, "tmux: no server") {
 		t.Fatalf("after a failed start: %+v", i)
 	}
 
-	// 3. The laptop is asleep (or failed): clone the repository on the server.
+	// 3. It has a repository: cloned on the server, though the laptop is awake.
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Skipf("git: %v %s", err, out)
@@ -389,12 +388,15 @@ dir = "/srv/site"
 	exec.Command("git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init").Run()
 	st.DB.Exec(`UPDATE project_dirs SET remote=? WHERE machine='mac'`, repo)
 	*got = nil
+	st.MachineSeen("mac")
+	addIdea(t, e, "idea-aaaaaaa5", "docket", "research")
 	e.s.placeIdeas(e.ctx)
-	if len(*got) != 1 {
-		t.Fatalf("starts = %+v", *got)
+	if s := laptopStarts(t, e); len(*got) != 2 || len(s) != 0 {
+		t.Fatalf("server starts %+v, laptop starts %v", *got, s)
 	}
 	want := filepath.Join(cloneDir, filepath.Base(repo))
-	if !strings.Contains(strings.Join((*got)[0].args, " "), "--cwd "+want) || !strings.Contains((*got)[0].prompt, "docket's clone") {
+	if !strings.Contains(strings.Join((*got)[0].args, " "), "--cwd "+want) || !strings.Contains((*got)[0].prompt, "docket's clone") ||
+		!strings.Contains((*got)[0].prompt, "The usual checkout is mac:/Users/c/code/docket.") {
 		t.Fatalf("clone start = %+v", (*got)[0])
 	}
 	if _, err := os.Stat(filepath.Join(want, ".git")); err != nil {

@@ -19,13 +19,13 @@ mic or text ─▶ docket keeps the audio, transcribes it (whisper.cpp on your s
 - **Transcription** uses a self-hosted [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server. Each request carries a glossary: your name, your projects, the components and places in use, your leads and `[transcribe] vocabulary`. That's what gets names like DAgger or vlm-teacher right, which generic dictation mangles. The audio is kept for `keep_audio` (90 days by default) so it can be replayed; transcripts stay.
 - **Routing.** One headless `claude -p` call per dictation, with no tools, reads the transcript, your projects (with where their code lives), the sessions running in the last two days and the ideas already in docket, then returns one entry per separate idea. docket checks what comes back: an unknown project falls back to the page you recorded on, and a "send" to a session that isn't running becomes research.
 - **Research sessions.** Each idea that needs work gets its own session (tmux, Remote Control on, auto mode, `[ideas] model`), at most `max_running` at once. Its first message holds the idea, the full dictation, and what to do: research and critique it, then file `docket propose` and wait. Its items and answers work like any other session's.
-- **Where it runs**, first match wins:
+- **Where it runs.** On a machine that's always on if possible, because closing a laptop stops its agents. First match wins:
   1. the project's lead, on a machine docket can always reach;
   2. another folder of the project on such a machine;
-  3. its lead or folder on a laptop that synced in the last 90 seconds (the start rides on the laptop's next `docket sync`);
-  4. a clone of its repository in `[ideas] clone_dir` on the server, kept up to date with `git pull`, when the laptop is asleep (laptops report their repositories' remotes when they sync);
-  5. with no remote to clone, it waits for the laptop;
-  6. a project with no folder anywhere gets a scratch folder on the server.
+  3. a clone of its repository in `[ideas] clone_dir` on the server, even when a laptop with the code is awake (laptops report their repositories' remotes when they sync). docket only uses clones it made itself, and updates them with `git pull`. If that folder name is taken by another checkout, it leaves that alone and clones to `<name>-docket`. Work on the laptop that isn't pushed isn't in the clone, and the agent is told so. If cloning fails, so does the idea: fix the cause, then **Try again**;
+  4. with nothing the server can clone, its lead or folder on a laptop. The start goes out with the laptop's next `docket sync`; if the laptop hasn't synced in the last 90 seconds, the idea waits for it;
+  5. a project with no folder anywhere gets a scratch folder on the server.
+- **To choose the machine, say so** ("do this on my laptop"). The router also names one when the work plainly can't be done anywhere else, such as work that needs a Mac's own apps. The idea then runs only there: it waits if that laptop is asleep, and fails if docket can't start it there.
 - **Build it** means build, test, open the pull request, merge and release, following the repository's own rules (its CLAUDE.md wins over docket's instructions). The session stops only for what docket is for: credentials, money, irreversible data loss, hardware. It reports `docket idea done` when it has shipped, and the proposal closes.
 - **Save for later** keeps the idea, and the agent's findings, on the backlog. Any agent can pick from it: `docket ideas` lists the project's saved ideas, `docket idea take <id>` claims one.
 - **Cleanup.** An idea's session is stopped two hours after the idea ends. On a machine docket reaches, a session idle on its proposal for a day is stopped too; your answer resumes it.
@@ -59,7 +59,7 @@ said_as = { cwant = "quant" }    # names speech-to-text can't spell: how they so
 [ideas]
 # model = "claude-opus-5-5"      # research sessions and the router
 # max_running = 4                # sessions researching or building at once
-# clone_dir = "~/code/git"       # where repositories are cloned on the server
+# clone_dir = "~/code/git"       # where docket keeps its own clones on the server
 # claude_args = ["--permission-mode", "auto"]
 ```
 

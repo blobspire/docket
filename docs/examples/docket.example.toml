@@ -54,7 +54,7 @@ mode = "push"
 # [ideas]
 # model = "claude-opus-5-5"                # research sessions and the router
 # max_running = 4                          # sessions researching or building at once
-# clone_dir = "~/code/git"                 # where repositories are cloned on this server when their laptop sleeps
+# clone_dir = "~/code/git"                 # where docket keeps its own clones on this server
 
 # Email triage: docket sorts your mail three times a day, drafts replies,
 # and digests what's worth reading. See docs/email.md. Passwords live in
