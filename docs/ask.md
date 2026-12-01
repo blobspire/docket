@@ -30,9 +30,9 @@ What agents wrote or named (the item, who filed it, earlier answers) is fenced o
 
 ## Where it runs
 
-In the project's folder, on the machine the item came from when that's up, else wherever an [idea](ideas.md) for that project would run. docket moves on to the next machine when it's certain nothing started on one: Claude is signed out there, docket there is too old, or the machine can't be reached. If that's only for now (a laptop is asleep, a machine is out of reach), the question waits and says what for. If there's nowhere left, it says why on each machine, or where to sign in.
+In the project's folder on the machine the item came from, if that machine is always on. Otherwise, wherever an [idea](ideas.md) for that project would run: an always-on machine, then docket's clone of its repository on the server. A laptop comes last, even if the item came from it, because closing it stops its agents. It's only used when there's nothing the server can clone. docket moves on to the next machine when it's certain nothing started on one: Claude is signed out there, docket there is too old, or the machine can't be reached. If that's only for now (a laptop is asleep, a machine is out of reach), the question waits and says what for. If there's nowhere left, it says why on each machine, or where to sign in.
 
-For docket's own alerts, it runs with docket's code on the machine the alert is about, else on the server. If Claude is signed out there, it runs on another machine that can reach the one with the problem. Tell docket which machines those are:
+For docket's own alerts, it runs with docket's code on the machine the alert is about (a laptop too, if it's awake), else on the server. If Claude is signed out there, it runs on another machine that can reach the one with the problem. Tell docket which machines those are:
 
 ```toml
 [ask]

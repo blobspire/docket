@@ -36,6 +36,9 @@ type Server struct {
 	pullKick       map[string]chan struct{}
 
 	finishMu sync.Mutex // one dictation finishes at a time
+	// cloning holds one token while a clone is made or updated: the loops
+	// that place ideas and helpers can both need one.
+	cloning chan struct{}
 	// startFn starts a session on a local or pull machine (tests replace it).
 	startFn func(ctx context.Context, m Machine, prompt string, args []string) error
 	// hold is how long a delivery carrying the human's decision waits before
@@ -55,7 +58,7 @@ func Open(cfg *Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, st: st, log: log.New(os.Stderr, "docket: ", log.LstdFlags),
 		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), helpKick: make(chan struct{}, 1), followKick: make(chan struct{}, 1), emailAskKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
-		pullKick: map[string]chan struct{}{}, hold: undoHold}
+		pullKick: map[string]chan struct{}{}, hold: undoHold, cloning: make(chan struct{}, 1)}
 	for _, m := range cfg.Machines {
 		s.pullKick[m.Name] = make(chan struct{}, 1)
 	}

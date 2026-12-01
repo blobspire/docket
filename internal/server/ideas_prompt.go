@@ -20,6 +20,7 @@ const routeSchema = `{"type":"object","properties":{"ideas":{"type":"array","ite
 	`"body":{"type":"string"},` +
 	`"route":{"type":"string","enum":["research","build","save","send"]},` +
 	`"session_id":{"type":"string"},` +
+	`"machine":{"type":"string"},` +
 	`"reason":{"type":"string"}},` +
 	`"required":["project","title","body","route","reason"]}}},"required":["ideas"]}`
 
@@ -31,6 +32,7 @@ type routed struct {
 		Body       string `json:"body"`
 		Route      string `json:"route"`
 		SessionID  string `json:"session_id"`
+		Machine    string `json:"machine"`
 		Reason     string `json:"reason"`
 	} `json:"ideas"`
 }
@@ -90,6 +92,15 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 				fmt.Fprintf(&b, "  lead: %s (a long-running agent for this area, on %s)\n", l.Name, l.Machine)
 			}
 		}
+	}
+
+	b.WriteString("\n## Machines\n")
+	for _, m := range s.cfg.Machines {
+		what := "always on"
+		if m.Mode == "push" {
+			what = "a laptop: its agents stop when it's closed or offline"
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", m.Name, what)
 	}
 
 	b.WriteString("\n## Sessions running now (last 48 hours)\n")
@@ -173,7 +184,8 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 - project: one of the projects above. Only for a clearly new project, a new short name (lowercase, dashes) and new_project_description (one line).
 - title: at most 80 characters, scannable: what the idea is.
 - body: the idea restated cleanly in markdown, keeping every detail, example, constraint and preference they gave. Fix misheard words where the context makes the meaning clear; otherwise keep their wording. Add nothing of your own.
-- reason: one line: why this project and route.
+- machine: normally leave it out: docket picks one that's always on. Name one of the machines above only when %[1]s says where this should run ("on my laptop"), or it plainly can't be done anywhere else (it needs that machine's own apps or hardware). Where the project's code is now isn't a reason.
+- reason: one line: why this project and route (and machine, if you name one).
 One idea per separate change, not per sentence: keep together what belongs together. A dictation with one idea gives one. If something they said adds to an idea already in docket, say so in the body ("Adds to %[2]s: ...").
 `, p, "idea-…")
 	return b.String()
@@ -198,7 +210,7 @@ type spot struct {
 	dir    string // as that machine sees it (may start with ~/)
 	kind   string // home | clone | workspace
 	remote string
-	away   string // for a clone: where the usual checkout is; when waiting: the laptop to wait for
+	away   string // for a clone: the laptop's checkout, if there is one; when waiting: the laptop to wait for
 	about  string // for a helper on one of docket's alerts: the machine it's about
 	reach  string // for a helper: the command that reaches the machine its item is about (or came from)
 }
@@ -232,7 +244,11 @@ func (s *Server) researchPrompt(i store.Idea, d store.Dictation, sp spot) string
 
 	switch sp.kind {
 	case "clone":
-		fmt.Fprintf(&b, "## Where you are\nThis folder is docket's clone of %s on %s; the usual checkout is %s, which is asleep. docket ran `git pull` here just now. Push your branches to origin as usual.\n\n", sp.remote, sp.m.Name, sp.away)
+		fmt.Fprintf(&b, "## Where you are\nThis folder is docket's clone of %s on %s, which is always on. Run `git fetch` first, then read and branch from origin's default branch, whatever is checked out here. Push your branches to origin as usual.", sp.remote, sp.m.Name)
+		if sp.away != "" {
+			fmt.Fprintf(&b, " The usual checkout is %s. Work there that isn't pushed, and files git ignores, aren't here: if this needs them, or anything else only that machine has, say so in your proposal (or file it with docket) instead of working around it.", sp.away)
+		}
+		b.WriteString("\n\n")
 	case "workspace":
 		fmt.Fprintf(&b, "## Where you are\nThere's no code folder for this project yet, so this is a scratch folder. If building it needs a new repository, create it under %s.\n\n", s.cfg.Ideas.CloneDir)
 	}

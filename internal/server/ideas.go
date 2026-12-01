@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/blobspire/docket/internal/store"
@@ -111,7 +112,7 @@ func (s *Server) routeOne(ctx context.Context, d store.Dictation) {
 		return
 	}
 	for _, r := range out.Ideas {
-		s.addRoutedIdea(d, r.Project, r.NewProject, r.Title, r.Body, r.Route, r.SessionID, r.Reason)
+		s.addRoutedIdea(d, r.Project, r.NewProject, r.Title, r.Body, r.Route, r.SessionID, r.Reason, r.Machine)
 	}
 	s.st.EditDictation(d.ID, func(x *store.Dictation) error {
 		x.Status, x.Error = store.DictRouted, ""
@@ -135,8 +136,8 @@ func (s *Server) route(ctx context.Context, d store.Dictation) (routed, error) {
 
 // addRoutedIdea checks one routed idea and stores it. What the router got
 // wrong falls back to something safe: an unknown project to the hint, an
-// unknown session to research.
-func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body, route, sessionID, reason string) {
+// unknown session to research, an unknown machine to docket's own choice.
+func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body, route, sessionID, reason, machine string) {
 	project = store.Slug(project)
 	if !s.projectExists(project) {
 		if project != "" && strings.TrimSpace(newDesc) != "" {
@@ -153,6 +154,11 @@ func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body,
 	}
 	i := store.Idea{ID: ulid.ShortID("idea"), DictationID: d.ID, Project: project, Title: clipStr(title, 120),
 		Body: clipStr(strings.TrimSpace(firstNonEmptyStr(body, title)), 20000), Route: route, Reason: clipStr(strings.TrimSpace(reason), 400)}
+	for _, m := range s.cfg.Machines {
+		if strings.EqualFold(m.Name, strings.TrimSpace(machine)) {
+			i.Want = m.Name
+		}
+	}
 	var sess store.Session
 	if route == "send" {
 		x, ok, _ := s.st.GetSession(sessionID)
@@ -168,6 +174,7 @@ func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body,
 		i.Status = store.IdeaSaved
 	case "send":
 		i.Status, i.SessionID, i.Machine = store.IdeaSent, sess.ID, sess.Machine
+		i.Want = "" // it's where that session is; researching it later can be anywhere
 	case "build":
 		i.Status = store.IdeaQueued
 	default:
@@ -231,11 +238,23 @@ func (s *Server) placeIdeas(ctx context.Context) {
 // placeOne finds where an idea runs and starts its session there. It
 // reports whether a start went out.
 func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
+	// An earlier idea in this pass may have taken minutes to clone.
+	i, ok, err := s.st.GetIdea(i.ID)
+	if err != nil || !ok || (i.Status != store.IdeaQueued && i.Status != store.IdeaWaiting) {
+		return false
+	}
 	sp, wait, err := s.place(ctx, i)
+	if ctx.Err() != nil {
+		return false // docket is shutting down: it stays queued
+	}
+	moved := errors.New("Run anywhere was chosen meanwhile") // the next pass places it
 	if err != nil || wait {
 		s.st.EditIdea(i.ID, func(x *store.Idea) error {
 			if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 				return nil
+			}
+			if x.Want != i.Want {
+				return moved
 			}
 			if wait {
 				x.Status = store.IdeaWaiting // keeps the last error, if any
@@ -253,6 +272,9 @@ func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	claimed, err := s.st.ClaimIdea(i.ID, func(x *store.Idea) error {
 		if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 			return errors.New("no longer queued")
+		}
+		if x.Want != i.Want {
+			return moved
 		}
 		x.Attempts++
 		run = fmt.Sprintf("%s-%d", x.ID, x.Attempts) // never the name of an earlier try's session
@@ -315,15 +337,19 @@ func (s *Server) localMachine() (Machine, bool) {
 	return Machine{}, false
 }
 
-// place picks where an idea's session runs, first match wins:
+// place picks where an idea's session runs, first match wins. A laptop
+// comes last: its agents stop when it's closed or offline.
 //  1. the project's lead, on a machine docket can always reach
 //  2. another folder of the project on such a machine
-//  3. its lead or folder on a laptop that is awake
-//  4. a clone of its repository on the server (the laptop is asleep)
-//  5. nothing reachable and no repository to clone: wait for the laptop
-//  6. no folder anywhere (a new project): a scratch folder on the server
+//  3. a clone of its repository on the server
+//  4. its lead or folder on a laptop, waiting for it if it's asleep (there's
+//     nothing the server can clone)
+//  5. no folder anywhere (a new project): a scratch folder on the server
+//
+// An idea that has to run on one machine (i.Want) only looks there, and
+// fails if it can't run there.
 func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, err error) {
-	return s.placeProject(ctx, i.Project, s.failedStarts(i.ID, i.ResetAt), "")
+	return s.placeProject(ctx, i.Project, s.failedStarts(i.ID, i.ResetAt), s.tiedTo(i), "")
 }
 
 // failedStarts is the laptops a start for an idea (or a helper) failed on
@@ -341,67 +367,41 @@ func (s *Server) failedStarts(id string, since int64) map[string]string {
 	return avoid
 }
 
-// placeProject picks where a session for a project runs, skipping the
-// machines in avoid. A folder of the project on prefer comes first, if
-// that machine is up. When it says to wait, sp.away is the laptop to wait
-// for, if there is one.
-func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, prefer string) (sp spot, wait bool, err error) {
-	awake := s.awakeMachines()
-	reachable := func(name string, laptopOK bool) (Machine, bool) {
-		m, ok := s.cfg.Machine(name)
-		if _, bad := avoid[name]; !ok || bad {
-			return m, false
-		}
-		if m.Mode == "push" {
-			return m, laptopOK && awake[name]
-		}
-		return m, !laptopOK
-	}
+// placeProject is place for any session of a project. It skips the machines
+// in avoid, which says why each can't take it, and only looks on want, if
+// it's given. A folder of the project on prefer comes first, if that machine
+// is always on. When it says to wait, sp.away is the laptop to wait for, if
+// there is one.
+func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, want, prefer string) (sp spot, wait bool, err error) {
 	homes, _ := s.st.ProjectHomes(project)
-	if prefer != "" {
-		for _, h := range homes {
-			if h.Machine != prefer || h.Clone {
-				continue
-			}
-			for _, laptop := range []bool{false, true} {
-				if m, ok := reachable(prefer, laptop); ok {
-					return spot{m: m, dir: h.Dir, kind: "home"}, false, nil
-				}
+	var known []spot // the project's folders, its leads' first
+	for _, l := range s.cfg.Leads {
+		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == project && l.On() {
+			known = append(known, spot{m: m, dir: l.Dir, kind: "home"})
+		}
+	}
+	for _, h := range homes {
+		if m, ok := s.cfg.Machine(h.Machine); ok && !h.Clone {
+			known = append(known, spot{m: m, dir: h.Dir, kind: "home"})
+		}
+	}
+	allowed := func(m Machine) bool { return want == "" || m.Name == want }
+
+	for _, only := range []string{prefer, ""} {
+		for _, k := range known {
+			if _, bad := avoid[k.m.Name]; k.m.Mode != "push" && allowed(k.m) && !bad && (only == "" || k.m.Name == only) {
+				return k, false, nil
 			}
 		}
 	}
-	pushHome := ""
-	for _, laptop := range []bool{false, true} {
-		for _, l := range s.cfg.Leads {
-			if l.Project != project || !l.On() {
-				continue
-			}
-			if m, ok := reachable(l.Machine, laptop); ok {
-				return spot{m: m, dir: l.Dir, kind: "home"}, false, nil
-			}
-			if m, ok := s.cfg.Machine(l.Machine); ok && m.Mode == "push" && pushHome == "" {
-				pushHome = l.Machine + ":" + l.Dir
-			}
-		}
-		for _, h := range homes {
-			if h.Clone {
-				continue
-			}
-			if m, ok := reachable(h.Machine, laptop); ok {
-				return spot{m: m, dir: h.Dir, kind: "home"}, false, nil
-			}
-			if m, ok := s.cfg.Machine(h.Machine); ok && m.Mode == "push" && pushHome == "" {
-				pushHome = h.Machine + ":" + h.Dir
-			}
-		}
-	}
+
 	local, hasLocal := s.localMachine()
-	if _, bad := avoid[local.Name]; bad {
+	if _, bad := avoid[local.Name]; bad || !allowed(local) {
 		hasLocal = false
 	}
 	remote := ""
 	for _, h := range homes {
-		if h.Remote != "" {
+		if cloneableHere(h.Remote) {
 			remote = h.Remote
 			break
 		}
@@ -411,14 +411,47 @@ func (s *Server) placeProject(ctx context.Context, project string, avoid map[str
 		if err != nil {
 			return sp, false, err
 		}
-		return spot{m: local, dir: dir, kind: "clone", remote: remote, away: firstNonEmptyStr(pushHome, "on another machine")}, false, nil
-	}
-	if len(homes) > 0 || pushHome != "" {
-		// Waiting only helps if the machine with its code can take it.
-		if why, bad := avoid[strings.SplitN(pushHome, ":", 2)[0]]; pushHome != "" && bad {
-			return sp, false, fmt.Errorf("couldn't start on %s (%s), and there's no repository to clone; fix that, then Try again", strings.SplitN(pushHome, ":", 2)[0], why)
+		sp = spot{m: local, dir: dir, kind: "clone", remote: remote}
+		for _, k := range known {
+			if k.m.Mode == "push" {
+				sp.away = k.m.Name + ":" + k.dir
+				break
+			}
 		}
-		return spot{away: pushHome}, true, nil
+		return sp, false, nil
+	}
+
+	awake := s.awakeMachines()
+	away, failed := "", ""
+	for _, k := range known {
+		if k.m.Mode != "push" || !allowed(k.m) {
+			continue
+		}
+		if why, bad := avoid[k.m.Name]; bad {
+			failed = firstNonEmptyStr(failed, fmt.Sprintf("couldn't start on %s (%s)", k.m.Name, why))
+			continue
+		}
+		if awake[k.m.Name] {
+			return k, false, nil
+		}
+		away = firstNonEmptyStr(away, k.m.Name+":"+k.dir)
+	}
+	switch {
+	case away != "":
+		return spot{away: away}, true, nil
+	case failed != "" && want != "":
+		return sp, false, fmt.Errorf("%s, where this has to run; fix that, then Try again, or choose Run anywhere", failed)
+	case failed != "":
+		// Waiting only helps if the machine with its code can take it.
+		return sp, false, fmt.Errorf("%s, and there's no repository to clone; fix that, then Try again", failed)
+	case want != "" && (!hasLocal || len(homes) > 0 || len(known) > 0):
+		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(project, store.Unsorted))
+		if project != "" && project != store.Unsorted {
+			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, project)
+		}
+		return sp, false, errors.New(why)
+	case len(homes) > 0:
+		return sp, true, nil
 	}
 	if !hasLocal {
 		return sp, false, errors.New("no folder for this project, and no local machine to make one on")
@@ -436,8 +469,18 @@ func (s *Server) scratch(local Machine, name string) (spot, error) {
 	return spot{m: local, dir: dir, kind: "workspace"}, nil
 }
 
+// cloneMark is set in the git config of every clone docket makes. Nothing
+// else says who made a checkout: a person's can be at the same path, with
+// the same origin.
+const cloneMark = "docket.clone"
+
+// cloneLimit is how long git gets to clone or update a repository.
+const cloneLimit = 5 * time.Minute
+
 // ensureClone clones a project's repository into [ideas] clone_dir on the
 // server (or updates the clone made last time) and maps it to the project.
+// It only uses clones docket made: anyone else's checkout may be on another
+// branch or hold unfinished work, so the clone goes beside it.
 func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote string) (string, error) {
 	if !cloneable(remote) {
 		return "", fmt.Errorf("docket only clones https, ssh or git@ remotes, not %q", remote)
@@ -446,30 +489,119 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 	if name == "" || name == "." || name == "/" || strings.HasPrefix(name, "-") {
 		return "", fmt.Errorf("can't tell a folder name from %s", remote)
 	}
-	dir := filepath.Join(expand(s.cfg.Ideas.CloneDir), name)
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	if _, err := os.Stat(dir); err == nil {
-		out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
-		if err != nil || !sameRemote(strings.TrimSpace(string(out)), remote) {
-			return "", fmt.Errorf("%s already exists and isn't a clone of %s", dir, remote)
-		}
-		// Best effort: a dirty tree or a diverged branch keeps what it has.
-		exec.CommandContext(ctx, "git", "-C", dir, "pull", "--ff-only", "-q").Run()
-	} else {
-		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-			return "", err
-		}
-		cmd := exec.CommandContext(ctx, "git", "clone", "-q", "--", remote, dir)
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("git clone %s: %s", remote, clipErr(firstNonEmptyStr(string(out), err.Error())))
-		}
+	select { // one at a time: ideas and helpers can need the same one at once
+	case s.cloning <- struct{}{}:
+		defer func() { <-s.cloning }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	if err := s.st.AddClone(m.Name, dir, project, remote); err != nil {
+	root := expand(s.cfg.Ideas.CloneDir)
+	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	return dir, nil
+	root, err := filepath.EvalSymlinks(root) // sessions report real paths
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloneLimit)
+	defer cancel()
+
+	names := []string{name, name + "-docket"}
+	for n := 2; n < 10; n++ {
+		names = append(names, fmt.Sprintf("%s-docket-%d", name, n))
+	}
+	free := ""
+	for _, n := range names {
+		d := filepath.Join(root, n)
+		if _, err := os.Lstat(d); errors.Is(err, os.ErrNotExist) {
+			free = firstNonEmptyStr(free, d)
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if isDocketsClone(ctx, d, remote) {
+			if err := updateClone(ctx, d); err != nil {
+				s.log.Printf("couldn't update %s: %v", d, err)
+			}
+			return d, s.st.AddClone(m.Name, d, project, remote, false)
+		}
+	}
+	if free == "" {
+		return "", fmt.Errorf("every name docket would use for a clone of %s in %s is taken (%s to %s)", remote, root, names[0], names[len(names)-1])
+	}
+
+	// Clone into a folder only docket uses, then move it into place. Only
+	// that folder is ever deleted, and a directory can't be renamed over a
+	// file or a folder with anything in it.
+	tmp, err := os.MkdirTemp(root, ".docket-clone-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	made := filepath.Join(tmp, name)
+	// ErrWaitDelay: the clone worked, but something git started is still
+	// holding its output open.
+	out, err := gitCmd(ctx, "clone", "-q", "-o", "origin", "-c", cloneMark+"=true", "--", remote, made).CombinedOutput()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("git clone %s: timed out", remote)
+		}
+		return "", fmt.Errorf("git clone %s: %s", remote, clipErr(firstNonEmptyStr(string(out), err.Error())))
+	}
+	if err := os.Rename(made, free); err != nil {
+		return "", fmt.Errorf("couldn't move the new clone into place, so Try again: %w", err)
+	}
+	return free, s.st.AddClone(m.Name, free, project, remote, true)
+}
+
+// updateClone brings docket's clone up to date. It's best effort: a dirty
+// tree or a diverged branch keeps what it has. Only the download can be
+// stopped. Killing git while it writes files would leave some of them
+// changed, and a lock that stops every later update.
+func updateClone(ctx context.Context, dir string) error {
+	if err := gitCmd(ctx, "-C", dir, "fetch", "-q").Run(); err != nil {
+		return fmt.Errorf("git fetch: %w", err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := gitCmd(context.WithoutCancel(ctx), "-C", dir, "merge", "--ff-only", "-q", "@{upstream}").Run(); err != nil {
+		return fmt.Errorf("git merge: %w", err)
+	}
+	return nil
+}
+
+// isDocketsClone reports whether docket made the checkout in dir, from
+// remote. It reads that folder's own config, never a repository around it.
+func isDocketsClone(ctx context.Context, dir, remote string) bool {
+	get := func(key string) string {
+		out, _ := gitCmd(ctx, "config", "--file", filepath.Join(dir, ".git", "config"), "--get", key).Output()
+		return strings.TrimSpace(string(out))
+	}
+	return get(cloneMark) == "true" && sameRemote(get("remote.origin.url"), remote)
+}
+
+// gitCmd runs git without prompting. When ctx ends, so does everything git
+// started (ssh, say), which would otherwise hold its output open and could
+// go on writing.
+func gitCmd(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
+}
+
+// cloneableHere is whether the server can try to clone a remote: a folder
+// has to be on the server, not on the laptop that reported it.
+func cloneableHere(remote string) bool {
+	if filepath.IsAbs(remote) {
+		if _, err := os.Stat(remote); err != nil {
+			return false
+		}
+	}
+	return cloneable(remote)
 }
 
 // cloneable accepts the remotes docket will clone: https, ssh, scp-like
@@ -778,6 +910,16 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 			}
 		}
 		return nil
+	case "anywhere": // it was tied to one machine: let docket pick
+		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+			if !s.canRunAnywhere(*x) {
+				return errors.New("it isn't waiting for one machine")
+			}
+			x.Want, x.Status, x.Error, x.ResetAt = "", store.IdeaQueued, "", time.Now().Unix()
+			return nil
+		})
+		s.kickIdeas()
+		return err
 	case "retry":
 		if i.Status != store.IdeaFailed {
 			return errors.New("only a failed idea can be retried")
@@ -828,4 +970,24 @@ func (s *Server) putAway(i store.Idea, edit func(*store.Idea) error) error {
 	}
 	_, err = s.st.EditIdea(i.ID, edit)
 	return err
+}
+
+// tiedTo is the one machine an idea has to run on. It's empty if there
+// isn't one, or if that machine is no longer in the config.
+func (s *Server) tiedTo(i store.Idea) string {
+	if _, ok := s.cfg.Machine(i.Want); !ok {
+		return ""
+	}
+	return i.Want
+}
+
+// canRunAnywhere reports whether an idea is tied to one machine and no
+// session for it has reported in. As with Try again, a start that never
+// reported in is stopped when the idea is placed again.
+func (s *Server) canRunAnywhere(i store.Idea) bool {
+	switch i.Status {
+	case store.IdeaQueued, store.IdeaWaiting, store.IdeaFailed:
+		return s.tiedTo(i) != "" && i.SessionID == ""
+	}
+	return false
 }

@@ -308,7 +308,7 @@ func TestOlderDatabaseGainsNewColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newer := []struct{ table, column string }{{"items", "record"}}
+	newer := []struct{ table, column string }{{"items", "record"}, {"ideas", "want"}}
 	for _, c := range newer {
 		if _, err := s.DB.Exec(`ALTER TABLE ` + c.table + ` DROP COLUMN ` + c.column); err != nil {
 			t.Fatal(err)

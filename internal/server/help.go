@@ -866,6 +866,9 @@ func (s *Server) placeHelper(ctx context.Context, h store.Helper) bool {
 	}
 	for {
 		sp, away, err := s.helperSpot(ctx, it, skip)
+		if ctx.Err() != nil {
+			return false // docket is shutting down: it stays queued
+		}
 		if _, again := skip[sp.m.Name]; err == nil && away == "" && again {
 			err = errors.New("there's nowhere else to run it")
 		}
@@ -1003,7 +1006,7 @@ func (s *Server) helperSpot(ctx context.Context, it store.Item, skip map[string]
 	if aboutDocket(it) {
 		return s.alertSpot(ctx, it, skip)
 	}
-	sp, wait, err := s.placeProject(ctx, it.Project, skip, it.Machine)
+	sp, wait, err := s.placeProject(ctx, it.Project, skip, "", it.Machine)
 	if err == nil && wait {
 		if sp.away == "" {
 			return sp, "", errors.New("there's no machine to run it on")
@@ -1048,7 +1051,7 @@ func (s *Server) alertSpot(ctx context.Context, it store.Item, skip map[string]s
 		sp, ok := home(local)
 		if !ok {
 			var err error
-			if sp, _, err = s.placeProject(ctx, s.cfg.Ask.DocketProject, onlyServer(s.cfg.Machines, local.Name), ""); err != nil || sp.m.Name != local.Name {
+			if sp, _, err = s.placeProject(ctx, s.cfg.Ask.DocketProject, onlyServer(s.cfg.Machines, local.Name), "", ""); err != nil || sp.m.Name != local.Name {
 				if sp, err = s.scratch(local, "docket-alerts"); err != nil {
 					return sp, "", err
 				}

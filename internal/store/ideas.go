@@ -197,14 +197,15 @@ type Idea struct {
 	Error                                                        string
 	Attempts                                                     int
 	CreatedAt, UpdatedAt, StartedAt, EndedAt, StoppedAt          int64
-	ResetAt                                                      int64 // the human asked for a fresh try: earlier failed starts no longer count
+	ResetAt                                                      int64  // the human asked for a fresh try: earlier failed starts no longer count
+	Want                                                         string // the machine it has to run on; empty: docket picks
 }
 
-const ideaCols = `id, dictation_id, project, title, body, route, reason, status, machine, dir, place, session_name, session_id, item_id, note, error, attempts, created_at, updated_at, started_at, ended_at, stopped_at, reset_at`
+const ideaCols = `id, dictation_id, project, title, body, route, reason, status, machine, dir, place, session_name, session_id, item_id, note, error, attempts, created_at, updated_at, started_at, ended_at, stopped_at, reset_at, want`
 
 func scanIdea(sc interface{ Scan(...any) error }) (Idea, error) {
 	var i Idea
-	err := sc.Scan(&i.ID, &i.DictationID, &i.Project, &i.Title, &i.Body, &i.Route, &i.Reason, &i.Status, &i.Machine, &i.Dir, &i.Place, &i.SessionName, &i.SessionID, &i.ItemID, &i.Note, &i.Error, &i.Attempts, &i.CreatedAt, &i.UpdatedAt, &i.StartedAt, &i.EndedAt, &i.StoppedAt, &i.ResetAt)
+	err := sc.Scan(&i.ID, &i.DictationID, &i.Project, &i.Title, &i.Body, &i.Route, &i.Reason, &i.Status, &i.Machine, &i.Dir, &i.Place, &i.SessionName, &i.SessionID, &i.ItemID, &i.Note, &i.Error, &i.Attempts, &i.CreatedAt, &i.UpdatedAt, &i.StartedAt, &i.EndedAt, &i.StoppedAt, &i.ResetAt, &i.Want)
 	return i, err
 }
 
@@ -217,8 +218,8 @@ func (s *Store) AddIdea(i Idea) error {
 	if IdeaTerminal(i.Status) && i.EndedAt == 0 {
 		i.EndedAt = t
 	}
-	_, err := s.DB.Exec(`INSERT INTO ideas(`+ideaCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		i.ID, i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName, i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.CreatedAt, t, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt)
+	_, err := s.DB.Exec(`INSERT INTO ideas(`+ideaCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		i.ID, i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName, i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.CreatedAt, t, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want)
 	if err == nil {
 		s.bumpIdeas()
 	}
@@ -274,9 +275,9 @@ func editIdea(tx *sql.Tx, id string, fn func(*Idea) error) (Idea, error) {
 		i.EndedAt = 0
 	}
 	if _, err := tx.Exec(`UPDATE ideas SET dictation_id=?, project=?, title=?, body=?, route=?, reason=?, status=?, machine=?, dir=?, place=?, session_name=?,
-		session_id=?, item_id=?, note=?, error=?, attempts=?, updated_at=?, started_at=?, ended_at=?, stopped_at=?, reset_at=? WHERE id=?`,
+		session_id=?, item_id=?, note=?, error=?, attempts=?, updated_at=?, started_at=?, ended_at=?, stopped_at=?, reset_at=?, want=? WHERE id=?`,
 		i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName,
-		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.ID); err != nil {
+		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want, i.ID); err != nil {
 		return i, err
 	}
 	return i, nil
@@ -465,11 +466,17 @@ func (s *Store) SetDirRemote(machine, dir, remote string) error {
 	return err
 }
 
-// AddClone maps a folder docket cloned a project's repository into.
-func (s *Store) AddClone(machine, dir, project, remote string) error {
+// AddClone maps docket's clone of a project's repository. When it's fresh
+// (just made), whatever was mapped at that path before is gone; otherwise a
+// project that shares the clone keeps its mapping.
+func (s *Store) AddClone(machine, dir, project, remote string, fresh bool) error {
 	dir = strings.TrimRight(dir, "/")
-	_, err := s.DB.Exec(`INSERT INTO project_dirs(machine, dir, project, updated_at, votes, remote, clone) VALUES (?,?,?,?,1,?,1)
-		ON CONFLICT(machine, dir) DO UPDATE SET remote=excluded.remote`, machine, dir, project, now(), remote)
+	q := `INSERT INTO project_dirs(machine, dir, project, updated_at, votes, remote, clone) VALUES (?,?,?,?,1,?,1)
+		ON CONFLICT(machine, dir) DO UPDATE SET remote=excluded.remote, clone=1`
+	if fresh {
+		q += `, project=excluded.project, votes=1, updated_at=excluded.updated_at`
+	}
+	_, err := s.DB.Exec(q, machine, dir, project, now(), remote)
 	return err
 }
 

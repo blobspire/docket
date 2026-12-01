@@ -89,7 +89,10 @@ func (s *Server) helpPrompt(it store.Item, h store.Helper, sp spot, talk, now []
 	fmt.Fprintf(&b, "\n## Where you are\n\nYou're on %s", sp.m.Name)
 	switch sp.kind {
 	case "clone":
-		fmt.Fprintf(&b, ", in docket's clone of %s (the usual checkout, %s, isn't available). docket ran `git pull` just now", codeName(sp.remote), codeName(sp.away))
+		fmt.Fprintf(&b, ", in docket's clone of %s. Run `git fetch` first, then read and branch from origin's default branch, whatever is checked out here", codeName(sp.remote))
+		if sp.away != "" {
+			fmt.Fprintf(&b, ". The usual checkout is %s: work there that isn't pushed, and files git ignores, aren't here. If you need them, say so in your answer", codeName(sp.away))
+		}
 	case "workspace":
 		b.WriteString(", in a scratch folder: this item's project has no code folder docket knows of. Stay in it: what's around it is docket's")
 	default:

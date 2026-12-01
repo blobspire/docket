@@ -144,8 +144,8 @@ func TestRouterEdgeCases(t *testing.T) {
 	e.s.st.PatchSession("ended-1", store.SessionPatch{State: store.Str("ended"), HasPlugin: store.Bool(true)})
 	e.s.st.PatchSession("noplug-1", store.SessionPatch{State: store.Str("idle"), HasPlugin: store.Bool(false)})
 	d := store.Dictation{ID: "dict-x"}
-	e.s.addRoutedIdea(d, "", "", "To ended", "b", "send", "ended-1", "r")
-	e.s.addRoutedIdea(d, "", "", "To plugless", "b", "send", "noplug-1", "r")
+	e.s.addRoutedIdea(d, "", "", "To ended", "b", "send", "ended-1", "r", "")
+	e.s.addRoutedIdea(d, "", "", "To plugless", "b", "send", "noplug-1", "r", "")
 	ideas, _ := e.s.st.IdeasOf("dict-x")
 	for _, i := range ideas {
 		if i.Route != "research" || i.Status != store.IdeaQueued {

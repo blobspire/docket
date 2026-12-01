@@ -305,6 +305,112 @@ func TestAClaimedHelperIsntResumed(t *testing.T) {
 	}
 }
 
+// ---- where it runs ---------------------------------------------------------------
+
+// Closing a laptop stops its agents, so it comes last, even for what came
+// from it: after an always-on machine, and docket's own clone.
+func TestAHelperRunsOnALaptopOnlyIfItHasTo(t *testing.T) {
+	e, got, cloneDir, repo := placeEnv(t)
+	st := e.s.st
+	it := store.Item{ID: "dk-lastlap1", Kind: "issue", Source: "cli", Title: "x", Project: "site", Machine: "mac"}
+	st.UpsertItem(it)
+	mustAsk(t, e, it.ID, "Q1", askNew)
+	e.s.helpTick(e.ctx)
+	if len(*got) != 1 || (*got)[0].machine != "box" || !strings.HasPrefix(startDir(t, (*got)[0]), realDir(t, cloneDir)) || len(laptopStarts(t, e)) != 0 {
+		t.Fatalf("with its repository to clone: %+v, and on the laptop %v", *got, laptopStarts(t, e))
+	}
+	for _, want := range []string{"in docket's clone of", repo, "git fetch", "The usual checkout is `mac:/Users/c/site`", "isn't pushed"} {
+		if !strings.Contains((*got)[0].prompt, want) {
+			t.Errorf("its first message doesn't say %q", want)
+		}
+	}
+	// With no laptop's checkout, it doesn't name one.
+	if p := e.s.helpPrompt(it, store.Helper{ID: "help-x"}, spot{m: e.m, dir: "/d", kind: "clone", remote: "r"}, nil, nil); strings.Contains(p, "usual checkout") {
+		t.Error("it names a checkout there isn't")
+	}
+
+	st.SetDir("box", "/srv/site", "site")
+	if sp, away, err := e.s.helperSpot(e.ctx, it, nil); err != nil || away != "" || sp.m.Name != "box" || sp.dir != "/srv/site" {
+		t.Errorf("with a folder on an always-on machine: %+v %q %v", sp, away, err)
+	}
+
+	st.SetDir("mac", "/Users/c/app", "app") // nothing to clone
+	it.Project = "app"
+	if sp, away, err := e.s.helperSpot(e.ctx, it, nil); err != nil || away != "" || sp.m.Name != "mac" {
+		t.Errorf("with only the laptop: %+v %q %v", sp, away, err)
+	}
+	asleep(e)
+	if _, away, err := e.s.helperSpot(e.ctx, it, nil); err != nil || away != "mac" {
+		t.Errorf("with only the laptop, asleep: %q %v", away, err)
+	}
+}
+
+// Ideas and helpers are placed by different loops, which can need the same
+// clone at once. They get the same one, and neither fails or touches it
+// while the other does.
+func TestACloneIsMadeOnceHoweverManyNeedIt(t *testing.T) {
+	e, _, cloneDir, repo := placeEnv(t)
+	busy := filepath.Join(t.TempDir(), "busy")
+	log := wrapGit(t, `case "$*" in
+*" fetch "*|clone*) mkdir '`+busy+`' 2>/dev/null || echo "two at once" >> '`+busy+`.log'; sleep 0.3; rmdir '`+busy+`' 2>/dev/null ;;
+esac`)
+	for _, round := range []string{"made", "updated"} {
+		type result struct {
+			dir string
+			err error
+		}
+		got := make(chan result)
+		for range 3 {
+			go func() {
+				dir, err := e.s.ensureClone(e.ctx, e.m, "site", repo)
+				got <- result{dir, err}
+			}()
+		}
+		for range 3 {
+			if r := <-got; r.err != nil || r.dir != filepath.Join(realDir(t, cloneDir), "site") {
+				t.Errorf("%s: %q, %v", round, r.dir, r.err)
+			}
+		}
+	}
+	if b, err := os.ReadFile(busy + ".log"); err == nil {
+		t.Errorf("git ran on it twice at once:\n%s", b)
+	}
+	cmds, _ := os.ReadFile(log)
+	if n := strings.Count(string(cmds), "clone -q"); n != 1 {
+		t.Errorf("cloned %d times", n)
+	}
+	if dirs, _ := os.ReadDir(cloneDir); len(dirs) != 1 {
+		t.Errorf("%d folders", len(dirs))
+	}
+
+	// Stopping docket doesn't wait for one that's under way.
+	e.s.cloning <- struct{}{}
+	ctx, cancel := context.WithTimeout(e.ctx, 100*time.Millisecond)
+	defer cancel()
+	if _, err := e.s.ensureClone(ctx, e.m, "site", repo); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("stopped while it waits: %v", err)
+	}
+}
+
+// Stopping docket while it's finding somewhere to run fails nothing.
+func TestShuttingDownKeepsAQuestionQueued(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	st := e.s.st
+	st.UpsertItem(store.Item{ID: "dk-shutting", Kind: "issue", Source: "cli", Title: "x", Project: "site"})
+	mustAsk(t, e, "dk-shutting", "Q1", askNew)
+	ctx, cancel := context.WithCancel(e.ctx)
+	cancel() // (mid-clone, which then fails)
+	e.s.placeHelper(ctx, onlyHelper(t, e, "dk-shutting"))
+	h, q := onlyHelper(t, e, "dk-shutting"), qByText(t, e, "dk-shutting", "Q1")
+	if h.Status != store.HelpQueued || q.Status == store.AskFailed || len(*got) != 0 {
+		t.Fatalf("it's %s (%s), the question %s, and %d started", h.Status, h.Error, q.Status, len(*got))
+	}
+	e.s.helpTick(e.ctx)
+	if len(*got) != 1 {
+		t.Fatalf("once it's back, %d started", len(*got))
+	}
+}
+
 // ---- calling work off ------------------------------------------------------------
 
 func theIdea(t *testing.T, e *env, id string) store.Idea {

@@ -267,7 +267,8 @@ CREATE TABLE IF NOT EXISTS ideas (
   started_at INTEGER NOT NULL DEFAULT 0,
   ended_at INTEGER NOT NULL DEFAULT 0,
   stopped_at INTEGER NOT NULL DEFAULT 0,
-  reset_at INTEGER NOT NULL DEFAULT 0
+  reset_at INTEGER NOT NULL DEFAULT 0,
+  want TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ideas_status ON ideas(status);
 CREATE INDEX IF NOT EXISTS ideas_item ON ideas(item_id);
@@ -412,6 +413,7 @@ var added = []struct{ table, column, ddl string }{
 	{"deliveries", "refused", "INTEGER NOT NULL DEFAULT 0"},
 	{"deliveries", "talk_id", "TEXT NOT NULL DEFAULT ''"},
 	{"sessions", "run", "TEXT NOT NULL DEFAULT ''"},
+	{"ideas", "want", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
