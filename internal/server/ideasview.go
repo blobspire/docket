@@ -31,7 +31,7 @@ type ideaCard struct {
 	Dict       store.Dictation
 	SessionURL string
 	Session    string // the running session's name, when it has one
-	Only       string // the one machine it has to run on, while that matters
+	Only       string // the one machine it has to run on
 	Anywhere   bool   // it's tied to one machine, and can still be moved
 }
 
@@ -96,9 +96,7 @@ func (s *Server) pageIdeas(w http.ResponseWriter, r *http.Request) {
 		}
 		c.Label, c.Tone = s.ideaStatusText(i, running, c.Session)
 		c.Anywhere = s.canRunAnywhere(i)
-		if !store.IdeaTerminal(i.Status) || i.Status == store.IdeaSaved {
-			c.Only = s.tiedTo(i)
-		}
+		c.Only = s.tiedTo(i) // on finished ideas too: they can be run again
 		switch i.Status {
 		case store.IdeaFailed:
 			v.Stuck = append(v.Stuck, c)

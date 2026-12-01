@@ -580,7 +580,7 @@ func TestStoppingMidUpdateLetsGitFinishAndStartsNothing(t *testing.T) {
 			e.s.placeIdeas(e.ctx)
 			dir := t.TempDir()
 			began, ended := filepath.Join(dir, "began"), filepath.Join(dir, "ended")
-			wrapGit(t, `case "$*" in *"`+step+`"*) touch '`+began+`'; sleep 2; touch '`+ended+`';; esac`)
+			wrapGit(t, `case "$*" in *"`+step+`"*) touch '`+began+`'; sleep 5; touch '`+ended+`';; esac`)
 			ctx, cancel := context.WithCancel(e.ctx)
 			defer cancel()
 			go func() {
@@ -607,7 +607,7 @@ func TestStoppingMidUpdateLetsGitFinishAndStartsNothing(t *testing.T) {
 
 func TestACloneWorksThoughSomethingHoldsGitsOutput(t *testing.T) {
 	e, got, _, _ := placeEnv(t)
-	wrapGit(t, `if [ "$1" = clone ]; then sleep 8 </dev/null >/dev/null & fi`) // keeps stderr
+	wrapGit(t, `if [ "$1" = clone ]; then sleep 20 </dev/null >/dev/null & fi`) // keeps stderr
 	addIdea(t, e, "idea-held0001", "site", "research")
 	e.s.placeIdeas(e.ctx)
 	if i, _, _ := e.s.st.GetIdea("idea-held0001"); i.Status != store.IdeaStarting || len(*got) != 1 {
@@ -688,7 +688,7 @@ func TestRunAnywhereWinsOverAPassThatsAlreadyRunning(t *testing.T) {
 	}
 }
 
-func TestTheIdeasPageOnlyNamesAMachineThatMatters(t *testing.T) {
+func TestTheIdeasPageNamesTheMachineAnIdeaIsTiedTo(t *testing.T) {
 	e, _, _, _ := placeEnv(t)
 	st := e.s.st
 	st.AddIdea(store.Idea{ID: "idea-gone0001", Project: "site", Title: "x", Status: store.IdeaWaiting, Want: "oldbox"})
@@ -699,7 +699,10 @@ func TestTheIdeasPageOnlyNamesAMachineThatMatters(t *testing.T) {
 	if !strings.Contains(body, "idea-gone0001") || !strings.Contains(body, "idea-done0001") {
 		t.Fatal("the ideas aren't on the page")
 	}
-	for _, not := range []string{"oldbox", "Runs only on", "/anywhere"} {
+	if strings.Count(body, "Runs only on mac") != 1 {
+		t.Fatal("a finished idea can be run again, and only on mac: its card has to say so")
+	}
+	for _, not := range []string{"oldbox", "/anywhere"} { // it's not in the config, so it doesn't count
 		if strings.Contains(body, not) {
 			t.Fatalf("the page says %q", not)
 		}

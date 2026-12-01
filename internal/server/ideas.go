@@ -487,7 +487,9 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 			return "", err
 		}
 		if isDocketsClone(ctx, d, remote) {
-			updateClone(ctx, d)
+			if err := updateClone(ctx, d); err != nil {
+				s.log.Printf("couldn't update %s: %v", d, err)
+			}
 			return d, s.st.AddClone(m.Name, d, project, remote, false)
 		}
 	}
@@ -523,11 +525,17 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 // tree or a diverged branch keeps what it has. Only the download can be
 // stopped. Killing git while it writes files would leave some of them
 // changed, and a lock that stops every later update.
-func updateClone(ctx context.Context, dir string) {
-	if err := gitCmd(ctx, "-C", dir, "fetch", "-q").Run(); err != nil || ctx.Err() != nil {
-		return
+func updateClone(ctx context.Context, dir string) error {
+	if err := gitCmd(ctx, "-C", dir, "fetch", "-q").Run(); err != nil {
+		return fmt.Errorf("git fetch: %w", err)
 	}
-	gitCmd(context.WithoutCancel(ctx), "-C", dir, "merge", "--ff-only", "-q", "@{upstream}").Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := gitCmd(context.WithoutCancel(ctx), "-C", dir, "merge", "--ff-only", "-q", "@{upstream}").Run(); err != nil {
+		return fmt.Errorf("git merge: %w", err)
+	}
+	return nil
 }
 
 // isDocketsClone reports whether docket made the checkout in dir, from
