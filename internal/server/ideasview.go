@@ -31,6 +31,8 @@ type ideaCard struct {
 	Dict       store.Dictation
 	SessionURL string
 	Session    string // the running session's name, when it has one
+	Only       string // the one machine it has to run on
+	Anywhere   bool   // it's tied to one machine, and can still be moved
 }
 
 type dictCard struct {
@@ -93,6 +95,8 @@ func (s *Server) pageIdeas(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		c.Label, c.Tone = s.ideaStatusText(i, running, c.Session)
+		c.Anywhere = s.canRunAnywhere(i)
+		c.Only = s.tiedTo(i) // on finished ideas too: they can be run again
 		switch i.Status {
 		case store.IdeaFailed:
 			v.Stuck = append(v.Stuck, c)
@@ -123,6 +127,9 @@ func (s *Server) ideaStatusText(i store.Idea, running int, session string) (stri
 		}
 		return "About to start", "busy"
 	case store.IdeaWaiting:
+		if m := s.tiedTo(i); m != "" {
+			return "Waiting for " + m + " to wake (it has to run there)", "wait"
+		}
 		return "Waiting for the machine with its code to wake", "wait"
 	case store.IdeaStarting:
 		return "Starting a session on " + where, "busy"

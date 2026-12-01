@@ -69,6 +69,7 @@
     <div class="prose">{{md .Body}}</div>
     {{with .Note}}<div class="ia-n"><b>What an agent found</b><div class="prose">{{md .}}</div></div>{{end}}
     {{with .Reason}}<p class="muted small">Routed: {{.}}</p>{{end}}
+    {{with .Only}}<p class="muted small">Runs only on {{.}}</p>{{end}}
     {{if or .SessionURL .ItemID}}<p class="ia-l">
       {{with .SessionURL}}<a class="sb" href="{{.}}" target="_blank" rel="noopener">{{template "i" "ext"}}Open the session</a>{{end}}
       {{with .ItemID}}<a class="sb" href="/item/{{.}}">See the proposal</a>{{end}}
@@ -83,6 +84,7 @@
         <button type="submit" class="sb" formaction="/idea/{{.ID}}/build">Just build it</button>
       {{end}}
       {{if eq .Status "failed"}}<button type="submit" class="sb pri" formaction="/idea/{{.ID}}/retry">Try again</button>{{end}}
+      {{if .Anywhere}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/anywhere">Run anywhere</button>{{end}}
       {{if or (eq .Status "queued") (eq .Status "waiting_machine") (eq .Status "failed") (eq .Status "dismissed")}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/save">Save for later</button>{{end}}
       {{if or (eq .Status "saved") (eq .Status "queued") (eq .Status "waiting_machine") (eq .Status "failed") (eq .Status "proposed")}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/dismiss">Dismiss</button>{{end}}
     </form>

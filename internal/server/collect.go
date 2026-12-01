@@ -378,7 +378,7 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 }
 
 // ApplyRemotes records the git remotes a push machine reported for its
-// mapped folders, so docket can clone them while that machine sleeps.
+// mapped folders, so docket can clone them on the server.
 func (s *Server) ApplyRemotes(machine string, raw []byte) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return
