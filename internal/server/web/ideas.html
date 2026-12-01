@@ -69,7 +69,7 @@
     <div class="prose">{{md .Body}}</div>
     {{with .Note}}<div class="ia-n"><b>What an agent found</b><div class="prose">{{md .}}</div></div>{{end}}
     {{with .Reason}}<p class="muted small">Routed: {{.}}</p>{{end}}
-    {{with .Want}}<p class="muted small">Runs only on {{.}}</p>{{end}}
+    {{with .Only}}<p class="muted small">Runs only on {{.}}</p>{{end}}
     {{if or .SessionURL .ItemID}}<p class="ia-l">
       {{with .SessionURL}}<a class="sb" href="{{.}}" target="_blank" rel="noopener">{{template "i" "ext"}}Open the session</a>{{end}}
       {{with .ItemID}}<a class="sb" href="/item/{{.}}">See the proposal</a>{{end}}

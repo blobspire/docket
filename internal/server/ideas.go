@@ -234,14 +234,23 @@ func (s *Server) placeIdeas(ctx context.Context) {
 // placeOne finds where an idea runs and starts its session there. It
 // reports whether a start went out.
 func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
+	// An earlier idea in this pass may have taken minutes to clone.
+	i, ok, err := s.st.GetIdea(i.ID)
+	if err != nil || !ok || (i.Status != store.IdeaQueued && i.Status != store.IdeaWaiting) {
+		return false
+	}
 	sp, wait, err := s.place(ctx, i)
-	if err != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return false // docket is shutting down: it stays queued
 	}
+	moved := errors.New("Run anywhere was chosen meanwhile") // the next pass places it
 	if err != nil || wait {
 		s.st.EditIdea(i.ID, func(x *store.Idea) error {
 			if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 				return nil
+			}
+			if x.Want != i.Want {
+				return moved
 			}
 			if wait {
 				x.Status = store.IdeaWaiting // keeps the last error, if any
@@ -259,6 +268,9 @@ func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	claimed, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
 		if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 			return errors.New("no longer queued")
+		}
+		if x.Want != i.Want {
+			return moved
 		}
 		x.Attempts++
 		run = fmt.Sprintf("%s-%d", x.ID, x.Attempts) // never the name of an earlier try's session
@@ -343,10 +355,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 			}
 		}
 	}
-	want := i.Want
-	if _, ok := s.cfg.Machine(want); !ok {
-		want = "" // none, or it's no longer in the config
-	}
+	want := s.tiedTo(i)
 	homes, _ := s.st.ProjectHomes(i.Project)
 	var known []spot // the project's folders, its leads' first
 	for _, l := range s.cfg.Leads {
@@ -478,8 +487,7 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 			return "", err
 		}
 		if isDocketsClone(ctx, d, remote) {
-			// Best effort: a dirty tree or a diverged branch keeps what it has.
-			gitCmd(ctx, "-C", d, "pull", "--ff-only", "-q").Run()
+			updateClone(ctx, d)
 			return d, s.st.AddClone(m.Name, d, project, remote, false)
 		}
 	}
@@ -496,16 +504,30 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 	}
 	defer os.RemoveAll(tmp)
 	made := filepath.Join(tmp, name)
-	if out, err := gitCmd(ctx, "clone", "-q", "-c", cloneMark+"=true", "--", remote, made).CombinedOutput(); err != nil {
+	// ErrWaitDelay: the clone worked, but something git started is still
+	// holding its output open.
+	out, err := gitCmd(ctx, "clone", "-q", "-o", "origin", "-c", cloneMark+"=true", "--", remote, made).CombinedOutput()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("git clone %s: timed out", remote)
 		}
 		return "", fmt.Errorf("git clone %s: %s", remote, clipErr(firstNonEmptyStr(string(out), err.Error())))
 	}
 	if err := os.Rename(made, free); err != nil {
-		return "", err
+		return "", fmt.Errorf("couldn't move the new clone into place, so Try again: %w", err)
 	}
 	return free, s.st.AddClone(m.Name, free, project, remote, true)
+}
+
+// updateClone brings docket's clone up to date. It's best effort: a dirty
+// tree or a diverged branch keeps what it has. Only the download can be
+// stopped. Killing git while it writes files would leave some of them
+// changed, and a lock that stops every later update.
+func updateClone(ctx context.Context, dir string) {
+	if err := gitCmd(ctx, "-C", dir, "fetch", "-q").Run(); err != nil || ctx.Err() != nil {
+		return
+	}
+	gitCmd(context.WithoutCancel(ctx), "-C", dir, "merge", "--ff-only", "-q", "@{upstream}").Run()
 }
 
 // isDocketsClone reports whether docket made the checkout in dir, from
@@ -833,7 +855,7 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		return nil
 	case "anywhere": // it was tied to one machine: let docket pick
 		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
-			if !canRunAnywhere(*x) {
+			if !s.canRunAnywhere(*x) {
 				return errors.New("it isn't waiting for one machine")
 			}
 			x.Want, x.Status, x.Error, x.ResetAt = "", store.IdeaQueued, "", time.Now().Unix()
@@ -878,12 +900,22 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 	return errors.New("unknown action")
 }
 
+// tiedTo is the one machine an idea has to run on. It's empty if there
+// isn't one, or if that machine is no longer in the config.
+func (s *Server) tiedTo(i store.Idea) string {
+	if _, ok := s.cfg.Machine(i.Want); !ok {
+		return ""
+	}
+	return i.Want
+}
+
 // canRunAnywhere reports whether an idea is tied to one machine and no
-// session has started on it, so it can be moved without losing any work.
-func canRunAnywhere(i store.Idea) bool {
+// session for it has reported in. As with Try again, a start that never
+// reported in is stopped when the idea is placed again.
+func (s *Server) canRunAnywhere(i store.Idea) bool {
 	switch i.Status {
 	case store.IdeaQueued, store.IdeaWaiting, store.IdeaFailed:
-		return i.Want != "" && i.SessionID == ""
+		return s.tiedTo(i) != "" && i.SessionID == ""
 	}
 	return false
 }

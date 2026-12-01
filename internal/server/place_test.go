@@ -383,7 +383,7 @@ func TestRepositoriesWithTheSameNameGetTheirOwnClones(t *testing.T) {
 	}
 }
 
-func TestAReusedCloneIsPulled(t *testing.T) {
+func TestAReusedCloneIsUpdated(t *testing.T) {
 	e, _, _, _ := placeEnv(t)
 	log := wrapGit(t, "")
 	for _, id := range []string{"idea-pull0001", "idea-pull0002"} {
@@ -391,8 +391,8 @@ func TestAReusedCloneIsPulled(t *testing.T) {
 		e.s.placeIdeas(e.ctx)
 	}
 	b, _ := os.ReadFile(log)
-	if n := strings.Count(string(b), " pull --ff-only"); n != 1 || strings.Count(string(b), "clone -q") != 1 {
-		t.Fatalf("want one clone, then one pull:\n%s", b)
+	if strings.Count(string(b), "clone -q") != 1 || strings.Count(string(b), " fetch -q") != 1 || strings.Count(string(b), " merge --ff-only") != 1 {
+		t.Fatalf("want one clone, then one fetch and one merge:\n%s", b)
 	}
 }
 
@@ -568,6 +568,140 @@ func TestTheRoutersMachineReachesTheIdea(t *testing.T) {
 	for _, i := range ideas {
 		if i.Want != want[i.Title] {
 			t.Fatalf("%s: want %q, got %q", i.Title, want[i.Title], i.Want)
+		}
+	}
+}
+
+func TestStoppingMidUpdateLetsGitFinishAndStartsNothing(t *testing.T) {
+	for _, step := range []string{"fetch -q", "merge --ff-only"} {
+		t.Run(step, func(t *testing.T) {
+			e, got, _, _ := placeEnv(t)
+			addIdea(t, e, "idea-upd00001", "site", "research")
+			e.s.placeIdeas(e.ctx)
+			dir := t.TempDir()
+			began, ended := filepath.Join(dir, "began"), filepath.Join(dir, "ended")
+			wrapGit(t, `case "$*" in *"`+step+`"*) touch '`+began+`'; sleep 2; touch '`+ended+`';; esac`)
+			ctx, cancel := context.WithCancel(e.ctx)
+			defer cancel()
+			go func() {
+				for ctx.Err() == nil {
+					if _, err := os.Stat(began); err == nil {
+						cancel()
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}()
+			*got = nil
+			addIdea(t, e, "idea-upd00002", "site", "research")
+			e.s.placeIdeas(ctx)
+			_, err := os.Stat(ended)
+			if finished := err == nil; finished != (step == "merge --ff-only") {
+				t.Fatalf("%s finished: %v (only the merge may, because it writes files)", step, finished)
+			}
+			if i, _, _ := e.s.st.GetIdea("idea-upd00002"); i.Status != store.IdeaQueued || len(*got) != 0 {
+				t.Fatalf("docket was shutting down: idea = %+v, starts %+v", i, *got)
+			}
+		})
+	}
+}
+
+func TestACloneWorksThoughSomethingHoldsGitsOutput(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	wrapGit(t, `if [ "$1" = clone ]; then sleep 8 </dev/null >/dev/null & fi`) // keeps stderr
+	addIdea(t, e, "idea-held0001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if i, _, _ := e.s.st.GetIdea("idea-held0001"); i.Status != store.IdeaStarting || len(*got) != 1 {
+		t.Fatalf("idea = %+v, starts %+v", i, *got)
+	}
+}
+
+func TestDocketKnowsItsCloneWhateverGitCallsRemotes(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[clone]\n\tdefaultRemoteName = upstream\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	for _, id := range []string{"idea-name0001", "idea-name0002"} {
+		addIdea(t, e, id, "site", "research")
+		e.s.placeIdeas(e.ctx)
+	}
+	if len(*got) != 2 || startDir(t, (*got)[0]) != startDir(t, (*got)[1]) {
+		t.Fatalf("starts = %+v", *got)
+	}
+}
+
+func TestRunAnywhereWinsOverAPassThatsAlreadyRunning(t *testing.T) {
+	for _, tc := range []string{"while an earlier idea clones", "while it's being placed", "while its clone fails"} {
+		t.Run(tc, func(t *testing.T) {
+			e, got, _, _ := placeEnv(t)
+			st := e.s.st
+			dir := t.TempDir()
+			began, goOn := filepath.Join(dir, "began"), filepath.Join(dir, "go")
+			alone := tc != "while an earlier idea clones"
+			failOnce := ""
+			if tc == "while its clone fails" {
+				failOnce = `[ -e '` + dir + `/failed' ] || { touch '` + dir + `/failed'; exit 1; };`
+			}
+			wrapGit(t, `if [ "$1" = clone ]; then touch '`+began+`'; while [ ! -e '`+goOn+`' ]; do sleep 0.05; done; `+failOnce+` fi`)
+			id := "idea-pass0002"
+			if alone {
+				wantIdea(t, e, id, "site", "box") // its own clone is what takes the time
+			} else {
+				st.EnsureProject("garden", "")
+				st.LearnDir("mac", "/Users/c/garden", "garden", true)
+				st.LearnDir("box", "/srv/garden", "garden", true)
+				addIdea(t, e, "idea-pass0001", "site", "research")
+				wantIdea(t, e, id, "garden", "mac")
+			}
+			pressed := make(chan error, 1)
+			go func() {
+				for n := 0; n < 500; n++ {
+					if _, err := os.Stat(began); err == nil {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				i, _, _ := st.GetIdea(id)
+				err := e.s.doIdeaAct(e.ctx, i, "anywhere")
+				os.WriteFile(goOn, nil, 0o600)
+				pressed <- err
+			}()
+			e.s.placeIdeas(e.ctx)
+			if err := <-pressed; err != nil {
+				t.Fatal(err)
+			}
+			if alone {
+				// What that pass worked out is dropped; the next one places it.
+				if i, _, _ := st.GetIdea(id); i.Status != store.IdeaQueued || i.Want != "" || len(*got) != 0 {
+					t.Fatalf("idea = %+v, starts %+v", i, *got)
+				}
+				e.s.placeIdeas(e.ctx)
+			}
+			if i, _, _ := st.GetIdea(id); i.Status != store.IdeaStarting || i.Machine != "box" {
+				t.Fatalf("idea = %+v", i)
+			}
+			if s := laptopStarts(t, e); len(s) != 0 {
+				t.Fatalf("laptop starts %v", s)
+			}
+		})
+	}
+}
+
+func TestTheIdeasPageOnlyNamesAMachineThatMatters(t *testing.T) {
+	e, _, _, _ := placeEnv(t)
+	st := e.s.st
+	st.AddIdea(store.Idea{ID: "idea-gone0001", Project: "site", Title: "x", Status: store.IdeaWaiting, Want: "oldbox"})
+	st.AddIdea(store.Idea{ID: "idea-done0001", Project: "site", Title: "x", Status: store.IdeaBuilt, Want: "mac"})
+	w := httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/ideas", nil))
+	body := w.Body.String()
+	if !strings.Contains(body, "idea-gone0001") || !strings.Contains(body, "idea-done0001") {
+		t.Fatal("the ideas aren't on the page")
+	}
+	for _, not := range []string{"oldbox", "Runs only on", "/anywhere"} {
+		if strings.Contains(body, not) {
+			t.Fatalf("the page says %q", not)
 		}
 	}
 }
