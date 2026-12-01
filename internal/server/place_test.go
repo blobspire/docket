@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,7 +148,7 @@ func TestDocketsCloneLeavesOtherCheckoutsAlone(t *testing.T) {
 	if len(*got) != 2 {
 		t.Fatalf("starts = %+v", *got)
 	}
-	ours := filepath.Join(cloneDir, "site-docket")
+	ours := filepath.Join(realDir(t, cloneDir), "site-docket")
 	for _, g := range *got { // the second idea uses the same clone
 		if !strings.Contains(strings.Join(g.args, " "), "--cwd "+ours+" ") {
 			t.Fatalf("started in %v, not %s", g.args, ours)
@@ -158,7 +160,7 @@ func TestDocketsCloneLeavesOtherCheckoutsAlone(t *testing.T) {
 	if b := gitRun(t, "-C", theirs, "branch", "--show-current"); b != "unfinished" {
 		t.Fatalf("docket moved someone's checkout to %q", b)
 	}
-	if e.s.st.IsClone("box", theirs) || !e.s.st.IsClone("box", ours) {
+	if isDocketsClone(e.ctx, theirs, repo) || !isDocketsClone(e.ctx, ours, repo) {
 		t.Fatal("docket took someone's checkout for its own clone")
 	}
 	// Still docket's clone once the other checkout is gone.
@@ -263,6 +265,309 @@ func TestTheRouterCanNameAMachine(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("no idea for %q", said)
+		}
+	}
+}
+
+// startDir is the folder a server start runs in.
+func startDir(t *testing.T, g started) string {
+	t.Helper()
+	for n, a := range g.args {
+		if a == "--cwd" {
+			return g.args[n+1]
+		}
+	}
+	t.Fatalf("no --cwd in %v", g.args)
+	return ""
+}
+
+// realDir is a test folder as docket reports it.
+func realDir(t *testing.T, dir string) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// wrapGit puts a script in front of git that runs sh first, then the real
+// git. It returns a file that lists every git command run.
+func wrapGit(t *testing.T, sh string) (log string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	bin := t.TempDir()
+	log = filepath.Join(bin, "log")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" + sh + "\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func TestACheckoutInTheDatabaseAsACloneIsStillLeftAlone(t *testing.T) {
+	e, got, cloneDir, repo := placeEnv(t)
+	root := realDir(t, cloneDir)
+	// docket 0.8 could take someone's checkout as its clone, and record that.
+	theirs := filepath.Join(root, "site")
+	gitRun(t, "clone", "-q", repo, theirs)
+	gitRun(t, "-C", theirs, "checkout", "-q", "-b", "unfinished")
+	if err := e.s.st.AddClone("box", theirs, "site", repo, true); err != nil {
+		t.Fatal(err)
+	}
+	addIdea(t, e, "idea-adopt001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	ours := filepath.Join(root, "site-docket")
+	if len(*got) != 1 || startDir(t, (*got)[0]) != ours {
+		t.Fatalf("starts = %+v", *got)
+	}
+	// docket's clone is deleted, and someone clones to the same path.
+	os.RemoveAll(ours)
+	gitRun(t, "clone", "-q", repo, ours)
+	addIdea(t, e, "idea-adopt002", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 2 || startDir(t, (*got)[1]) != filepath.Join(root, "site-docket-2") {
+		t.Fatalf("starts = %+v", *got)
+	}
+}
+
+func TestACloneNeverTouchesAFolderThatAppearsMeanwhile(t *testing.T) {
+	e, got, cloneDir, _ := placeEnv(t)
+	dir := filepath.Join(cloneDir, "site")
+	file := filepath.Join(dir, "unsaved.txt")
+	// Someone else makes the folder after docket found its name free.
+	wrapGit(t, `if [ "$1" = clone ]; then mkdir -p '`+dir+`'; echo precious > '`+file+`'; fi`)
+	addIdea(t, e, "idea-race0001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if b, err := os.ReadFile(file); err != nil || string(b) != "precious\n" {
+		t.Fatalf("someone else's file: %q %v", b, err)
+	}
+	i, _, _ := e.s.st.GetIdea("idea-race0001")
+	if i.Status != store.IdeaFailed || len(*got) != 0 {
+		t.Fatalf("idea = %+v, starts %+v", i, *got)
+	}
+	if left, _ := os.ReadDir(cloneDir); len(left) != 1 {
+		t.Fatalf("left behind: %v", left)
+	}
+	if err := e.s.doIdeaAct(e.ctx, i, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 1 || filepath.Base(startDir(t, (*got)[0])) != "site-docket" {
+		t.Fatalf("after Try again: %+v", *got)
+	}
+}
+
+func TestRepositoriesWithTheSameNameGetTheirOwnClones(t *testing.T) {
+	e, got, cloneDir, _ := placeEnv(t)
+	for n, want := range []string{"paper", "paper-docket", "paper-docket-2"} {
+		p := string(rune('a'+n)) + "-paper"
+		repo := filepath.Join(t.TempDir(), "paper")
+		gitRun(t, "init", "-q", repo)
+		e.s.st.EnsureProject(p, "")
+		e.s.st.LearnDir("mac", "/Users/c/"+p, p, true)
+		e.s.st.SetDirRemote("mac", "/Users/c/"+p, repo)
+		for _, try := range []string{"1", "2"} { // the second idea goes back to the same clone
+			*got = nil
+			addIdea(t, e, "idea-same00"+string(rune('a'+n))+try, p, "research")
+			e.s.cfg.Ideas.MaxRunning = 100
+			e.s.placeIdeas(e.ctx)
+			if len(*got) != 1 || startDir(t, (*got)[0]) != filepath.Join(realDir(t, cloneDir), want) {
+				t.Fatalf("%s, idea %s: %+v", p, try, *got)
+			}
+		}
+	}
+}
+
+func TestAReusedCloneIsPulled(t *testing.T) {
+	e, _, _, _ := placeEnv(t)
+	log := wrapGit(t, "")
+	for _, id := range []string{"idea-pull0001", "idea-pull0002"} {
+		addIdea(t, e, id, "site", "research")
+		e.s.placeIdeas(e.ctx)
+	}
+	b, _ := os.ReadFile(log)
+	if n := strings.Count(string(b), " pull --ff-only"); n != 1 || strings.Count(string(b), "clone -q") != 1 {
+		t.Fatalf("want one clone, then one pull:\n%s", b)
+	}
+}
+
+func TestAFreshCloneReplacesAnOldMapping(t *testing.T) {
+	e, got, cloneDir, _ := placeEnv(t)
+	dir := filepath.Join(realDir(t, cloneDir), "site")
+	e.s.st.EnsureProject("other", "")
+	e.s.st.LearnDir("box", dir, "other", true) // someone's checkout, since deleted
+	addIdea(t, e, "idea-stale001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 1 || startDir(t, (*got)[0]) != dir {
+		t.Fatalf("starts = %+v", *got)
+	}
+	if homes, _ := e.s.st.ProjectHomes("other"); len(homes) != 0 {
+		t.Fatalf("docket's clone of site still counts as the other project's folder: %+v", homes)
+	}
+}
+
+func TestACloneReachedThroughALinkIsStillDocketsClone(t *testing.T) {
+	e, got, cloneDir, _ := placeEnv(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(cloneDir, link); err != nil {
+		t.Fatal(err)
+	}
+	e.s.cfg.Ideas.CloneDir = link
+	addIdea(t, e, "idea-link0001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	e.s.st.LearnDir("box", filepath.Join(realDir(t, cloneDir), "site"), "site", true) // its session files something
+	addIdea(t, e, "idea-link0002", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 2 || !strings.Contains((*got)[1].prompt, "docket's clone") {
+		t.Fatalf("starts = %+v", *got)
+	}
+}
+
+func TestACloneFolderThatCantBeUsedSaysWhy(t *testing.T) {
+	e, _, cloneDir, _ := placeEnv(t)
+	os.RemoveAll(cloneDir)
+	os.WriteFile(cloneDir, []byte("x"), 0o600)
+	addIdea(t, e, "idea-root0001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if i, _, _ := e.s.st.GetIdea("idea-root0001"); i.Status != store.IdeaFailed || !strings.Contains(i.Error, "not a directory") {
+		t.Fatalf("idea = %+v", i)
+	}
+}
+
+func TestAStalledCloneStopsAtItsLimit(t *testing.T) {
+	e, _, cloneDir, _ := placeEnv(t)
+	// git waits on ssh, which holds git's output open. Nothing is contacted.
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(ssh, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755)
+	t.Setenv("GIT_SSH_COMMAND", ssh)
+	ctx, cancel := context.WithTimeout(e.ctx, time.Second) // in place of cloneLimit
+	defer cancel()
+	t0 := time.Now()
+	_, err := e.s.ensureClone(ctx, e.m, "site", "git@example.invalid:acme/site.git")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(t0); d > 30*time.Second {
+		t.Fatalf("took %s to stop", d)
+	}
+	if left, _ := os.ReadDir(cloneDir); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}
+
+func TestShuttingDownMidCloneKeepsTheIdeaQueued(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	started := filepath.Join(t.TempDir(), "started")
+	wrapGit(t, `if [ "$1" = clone ]; then touch '`+started+`'; exec sleep 60; fi`)
+	addIdea(t, e, "idea-shut0001", "site", "research")
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	e.s.placeIdeas(ctx)
+	if i, _, _ := e.s.st.GetIdea("idea-shut0001"); i.Status != store.IdeaQueued || i.Error != "" || len(*got) != 0 {
+		t.Fatalf("idea = %+v, starts %+v", i, *got)
+	}
+}
+
+func TestAskingForTheLaptopBeatsAnAlwaysOnFolder(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	e.s.st.LearnDir("box", "/srv/site", "site", true)
+	wantIdea(t, e, "idea-beats001", "site", "mac")
+	addIdea(t, e, "idea-beats002", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if s := laptopStarts(t, e); len(s) != 1 || s[0] != "idea-beats001 /Users/c/site" {
+		t.Fatalf("laptop starts %v", s)
+	}
+	if len(*got) != 1 || startDir(t, (*got)[0]) != "/srv/site" {
+		t.Fatalf("server starts %+v", *got)
+	}
+}
+
+func TestADisabledLeadDoesntPlaceIdeas(t *testing.T) {
+	e, got, cloneDir, _ := placeEnv(t)
+	off := false
+	e.s.cfg.Leads = append(e.s.cfg.Leads, Lead{Name: "site", Project: "site", Machine: "box", Dir: "/srv/lead", Enabled: &off})
+	addIdea(t, e, "idea-off00001", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 1 || startDir(t, (*got)[0]) != filepath.Join(realDir(t, cloneDir), "site") {
+		t.Fatalf("starts = %+v", *got)
+	}
+}
+
+func TestRunAnywhereFreesAnIdeaTiedToOneMachine(t *testing.T) {
+	e, got, _, _ := placeEnv(t)
+	st := e.s.st
+	st.DB.Exec(`UPDATE machines SET last_seen_at=? WHERE name='mac'`, time.Now().Add(-time.Hour).Unix())
+	wantIdea(t, e, "idea-any00001", "site", "mac")         // waits for the laptop
+	wantIdea(t, e, "idea-any00002", store.Unsorted, "mac") // no folder there, and none can be learned
+	e.s.placeIdeas(e.ctx)
+	if i, _, _ := st.GetIdea("idea-any00002"); i.Status != store.IdeaFailed || !strings.Contains(i.Error, "Run anywhere") || strings.Contains(i.Error, "--project") {
+		t.Fatalf("unsorted = %+v", i)
+	}
+	page := func() string {
+		w := httptest.NewRecorder()
+		e.s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/ideas", nil))
+		return w.Body.String()
+	}
+	body := page()
+	for _, w := range []string{"Waiting for mac to wake", "Runs only on mac", `/idea/idea-any00001/anywhere`, `/idea/idea-any00002/anywhere`} {
+		if !strings.Contains(body, w) {
+			t.Fatalf("the Ideas page doesn't show %q", w)
+		}
+	}
+	for _, id := range []string{"idea-any00001", "idea-any00002"} {
+		i, _, _ := st.GetIdea(id)
+		if err := e.s.doIdeaAct(e.ctx, i, "anywhere"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.s.placeIdeas(e.ctx)
+	if len(*got) != 2 {
+		t.Fatalf("starts = %+v", *got)
+	}
+	if strings.Contains(page(), "/anywhere") {
+		t.Fatal("Run anywhere is still offered")
+	}
+
+	// Never once a session has worked on it: that would lose its work.
+	st.AddIdea(store.Idea{ID: "idea-any00003", Project: "site", Title: "x", Status: store.IdeaFailed, Want: "mac", SessionID: "s1"})
+	i, _, _ := st.GetIdea("idea-any00003")
+	if err := e.s.doIdeaAct(e.ctx, i, "anywhere"); err == nil || strings.Contains(page(), "/idea/idea-any00003/anywhere") {
+		t.Fatal("an idea a session has worked on can be moved")
+	}
+}
+
+func TestTheRoutersMachineReachesTheIdea(t *testing.T) {
+	fake := fakeClaude(t, `{"is_error":false,"structured_output":{"ideas":[
+	 {"project":"site","title":"On the laptop","body":"b","route":"research","machine":"mac","reason":"they said so"},
+	 {"project":"site","title":"For the live session","body":"b","route":"send","session_id":"live-1","machine":"mac","reason":"r"},
+	 {"project":"site","title":"Anywhere","body":"b","route":"save","reason":"r"}]}}`)
+	e := newEnv(t, "person = \"Cole\"\n[chief]\nclaude = \""+fake+"\"\n[[machine]]\nname = \"box\"\nmode = \"local\"\n[[machine]]\nname = \"mac\"\nmode = \"push\"\n")
+	e.captureStarts()
+	e.s.st.EnsureProject("site", "")
+	e.s.st.PatchSession("live-1", store.SessionPatch{Machine: store.Str("mac"), State: store.Str("busy"), HasPlugin: store.Bool(true), LastEventAt: store.Int(time.Now().Unix())})
+	form(e, "/dictation", "id", "dict-machine1", "text", "do it on my laptop", "project", "site")
+	e.s.routeDictations(e.ctx)
+	ideas, _ := e.s.st.IdeasOf("dict-machine1")
+	want := map[string]string{"On the laptop": "mac", "For the live session": "", "Anywhere": ""}
+	if len(ideas) != len(want) {
+		t.Fatalf("ideas = %+v", ideas)
+	}
+	for _, i := range ideas {
+		if i.Want != want[i.Title] {
+			t.Fatalf("%s: want %q, got %q", i.Title, want[i.Title], i.Want)
 		}
 	}
 }

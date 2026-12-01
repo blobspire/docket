@@ -394,7 +394,7 @@ dir = "/srv/site"
 	if s := laptopStarts(t, e); len(*got) != 2 || len(s) != 0 {
 		t.Fatalf("server starts %+v, laptop starts %v", *got, s)
 	}
-	want := filepath.Join(cloneDir, filepath.Base(repo))
+	want := filepath.Join(realDir(t, cloneDir), filepath.Base(repo))
 	if !strings.Contains(strings.Join((*got)[0].args, " "), "--cwd "+want) || !strings.Contains((*got)[0].prompt, "docket's clone") ||
 		!strings.Contains((*got)[0].prompt, "The usual checkout is mac:/Users/c/code/docket.") {
 		t.Fatalf("clone start = %+v", (*got)[0])

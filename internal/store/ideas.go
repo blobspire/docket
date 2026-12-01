@@ -426,19 +426,18 @@ func (s *Store) SetDirRemote(machine, dir, remote string) error {
 	return err
 }
 
-// AddClone maps a folder docket cloned a project's repository into.
-func (s *Store) AddClone(machine, dir, project, remote string) error {
+// AddClone maps docket's clone of a project's repository. When it's fresh
+// (just made), whatever was mapped at that path before is gone; otherwise a
+// project that shares the clone keeps its mapping.
+func (s *Store) AddClone(machine, dir, project, remote string, fresh bool) error {
 	dir = strings.TrimRight(dir, "/")
-	_, err := s.DB.Exec(`INSERT INTO project_dirs(machine, dir, project, updated_at, votes, remote, clone) VALUES (?,?,?,?,1,?,1)
-		ON CONFLICT(machine, dir) DO UPDATE SET remote=excluded.remote`, machine, dir, project, now(), remote)
+	q := `INSERT INTO project_dirs(machine, dir, project, updated_at, votes, remote, clone) VALUES (?,?,?,?,1,?,1)
+		ON CONFLICT(machine, dir) DO UPDATE SET remote=excluded.remote, clone=1`
+	if fresh {
+		q += `, project=excluded.project, votes=1, updated_at=excluded.updated_at`
+	}
+	_, err := s.DB.Exec(q, machine, dir, project, now(), remote)
 	return err
-}
-
-// IsClone reports whether docket made the clone in a folder itself.
-func (s *Store) IsClone(machine, dir string) bool {
-	var clone int
-	err := s.DB.QueryRow(`SELECT clone FROM project_dirs WHERE machine=? AND dir=?`, machine, strings.TrimRight(dir, "/")).Scan(&clone)
-	return err == nil && clone != 0
 }
 
 // ---- session starts handed to push machines --------------------------------

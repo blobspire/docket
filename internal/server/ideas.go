@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/blobspire/docket/internal/store"
@@ -169,6 +170,7 @@ func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body,
 		i.Status = store.IdeaSaved
 	case "send":
 		i.Status, i.SessionID, i.Machine = store.IdeaSent, sess.ID, sess.Machine
+		i.Want = "" // it's where that session is; researching it later can be anywhere
 	case "build":
 		i.Status = store.IdeaQueued
 	default:
@@ -233,6 +235,9 @@ func (s *Server) placeIdeas(ctx context.Context) {
 // reports whether a start went out.
 func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	sp, wait, err := s.place(ctx, i)
+	if err != nil && ctx.Err() != nil {
+		return false // docket is shutting down: it stays queued
+	}
 	if err != nil || wait {
 		s.st.EditIdea(i.ID, func(x *store.Idea) error {
 			if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
@@ -405,12 +410,16 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	case asleep:
 		return sp, true, nil
 	case failed != "" && want != "":
-		return sp, false, fmt.Errorf("%s, where this has to run; fix that, then Try again", failed)
+		return sp, false, fmt.Errorf("%s, where this has to run; fix that, then Try again, or choose Run anywhere", failed)
 	case failed != "":
 		// Waiting only helps if the machine with its code can take it.
 		return sp, false, fmt.Errorf("%s, and there's no repository to clone; fix that, then Try again", failed)
 	case want != "" && (!hasLocal || len(homes) > 0 || len(known) > 0):
-		return sp, false, fmt.Errorf("this has to run on %s, but docket doesn't know a folder for %s there; start a session in one, then Try again", want, i.Project)
+		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(i.Project, store.Unsorted))
+		if i.Project != "" && i.Project != store.Unsorted {
+			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, i.Project)
+		}
+		return sp, false, errors.New(why)
 	case len(homes) > 0:
 		return sp, true, nil
 	}
@@ -424,10 +433,18 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	return spot{m: local, dir: dir, kind: "workspace"}, false, nil
 }
 
+// cloneMark is set in the git config of every clone docket makes. Nothing
+// else says who made a checkout: a person's can be at the same path, with
+// the same origin.
+const cloneMark = "docket.clone"
+
+// cloneLimit is how long git gets to clone or update a repository.
+const cloneLimit = 5 * time.Minute
+
 // ensureClone clones a project's repository into [ideas] clone_dir on the
 // server (or updates the clone made last time) and maps it to the project.
-// It only uses a folder docket cloned itself: anyone else's checkout may be
-// on another branch or hold unfinished work, so the clone goes beside it.
+// It only uses clones docket made: anyone else's checkout may be on another
+// branch or hold unfinished work, so the clone goes beside it.
 func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote string) (string, error) {
 	if !cloneable(remote) {
 		return "", fmt.Errorf("docket only clones https, ssh or git@ remotes, not %q", remote)
@@ -436,51 +453,81 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 	if name == "" || name == "." || name == "/" || strings.HasPrefix(name, "-") {
 		return "", fmt.Errorf("can't tell a folder name from %s", remote)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	git := func(args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		return cmd
-	}
 	root := expand(s.cfg.Ideas.CloneDir)
-	dir, free := "", ""
-	for _, n := range []string{name, name + "-docket"} {
-		d := filepath.Join(root, n)
-		if _, err := os.Lstat(d); errors.Is(err, os.ErrNotExist) {
-			if free == "" {
-				free = d
-			}
-			continue
-		}
-		if !s.st.IsClone(m.Name, d) {
-			continue
-		}
-		if out, err := git("-C", d, "remote", "get-url", "origin").Output(); err == nil && sameRemote(strings.TrimSpace(string(out)), remote) {
-			dir = d
-			break
-		}
-	}
-	switch {
-	case dir != "":
-		// Best effort: a dirty tree or a diverged branch keeps what it has.
-		git("-C", dir, "pull", "--ff-only", "-q").Run()
-	case free != "":
-		dir = free
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return "", err
-		}
-		if out, err := git("clone", "-q", "--", remote, dir).CombinedOutput(); err != nil {
-			os.RemoveAll(dir) // nothing was there before
-			return "", fmt.Errorf("git clone %s: %s", remote, clipErr(firstNonEmptyStr(string(out), err.Error())))
-		}
-	default:
-		return "", fmt.Errorf("%s and %s-docket already exist in %s, and neither is docket's clone of %s", name, name, root, remote)
-	}
-	if err := s.st.AddClone(m.Name, dir, project, remote); err != nil {
+	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	return dir, nil
+	root, err := filepath.EvalSymlinks(root) // sessions report real paths
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cloneLimit)
+	defer cancel()
+
+	names := []string{name, name + "-docket"}
+	for n := 2; n < 10; n++ {
+		names = append(names, fmt.Sprintf("%s-docket-%d", name, n))
+	}
+	free := ""
+	for _, n := range names {
+		d := filepath.Join(root, n)
+		if _, err := os.Lstat(d); errors.Is(err, os.ErrNotExist) {
+			free = firstNonEmptyStr(free, d)
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if isDocketsClone(ctx, d, remote) {
+			// Best effort: a dirty tree or a diverged branch keeps what it has.
+			gitCmd(ctx, "-C", d, "pull", "--ff-only", "-q").Run()
+			return d, s.st.AddClone(m.Name, d, project, remote, false)
+		}
+	}
+	if free == "" {
+		return "", fmt.Errorf("every name docket would use for a clone of %s in %s is taken (%s to %s)", remote, root, names[0], names[len(names)-1])
+	}
+
+	// Clone into a folder only docket uses, then move it into place. Only
+	// that folder is ever deleted, and a directory can't be renamed over a
+	// file or a folder with anything in it.
+	tmp, err := os.MkdirTemp(root, ".docket-clone-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	made := filepath.Join(tmp, name)
+	if out, err := gitCmd(ctx, "clone", "-q", "-c", cloneMark+"=true", "--", remote, made).CombinedOutput(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("git clone %s: timed out", remote)
+		}
+		return "", fmt.Errorf("git clone %s: %s", remote, clipErr(firstNonEmptyStr(string(out), err.Error())))
+	}
+	if err := os.Rename(made, free); err != nil {
+		return "", err
+	}
+	return free, s.st.AddClone(m.Name, free, project, remote, true)
+}
+
+// isDocketsClone reports whether docket made the checkout in dir, from
+// remote. It reads that folder's own config, never a repository around it.
+func isDocketsClone(ctx context.Context, dir, remote string) bool {
+	get := func(key string) string {
+		out, _ := gitCmd(ctx, "config", "--file", filepath.Join(dir, ".git", "config"), "--get", key).Output()
+		return strings.TrimSpace(string(out))
+	}
+	return get(cloneMark) == "true" && sameRemote(get("remote.origin.url"), remote)
+}
+
+// gitCmd runs git without prompting. When ctx ends, so does everything git
+// started (ssh, say), which would otherwise hold its output open and could
+// go on writing.
+func gitCmd(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
 }
 
 // cloneableHere is whether the server can try to clone a remote: a folder
@@ -784,6 +831,16 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 			}
 		}
 		return nil
+	case "anywhere": // it was tied to one machine: let docket pick
+		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+			if !canRunAnywhere(*x) {
+				return errors.New("it isn't waiting for one machine")
+			}
+			x.Want, x.Status, x.Error, x.ResetAt = "", store.IdeaQueued, "", time.Now().Unix()
+			return nil
+		})
+		s.kickIdeas()
+		return err
 	case "retry":
 		if i.Status != store.IdeaFailed {
 			return errors.New("only a failed idea can be retried")
@@ -819,4 +876,14 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		return err
 	}
 	return errors.New("unknown action")
+}
+
+// canRunAnywhere reports whether an idea is tied to one machine and no
+// session has started on it, so it can be moved without losing any work.
+func canRunAnywhere(i store.Idea) bool {
+	switch i.Status {
+	case store.IdeaQueued, store.IdeaWaiting, store.IdeaFailed:
+		return i.Want != "" && i.SessionID == ""
+	}
+	return false
 }
