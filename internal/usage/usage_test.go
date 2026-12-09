@@ -14,8 +14,10 @@ func TestScanCountsSubagentsTowardParentAndIsIncremental(t *testing.T) {
 	proj := filepath.Join(claude, "projects", "-w-site")
 	os.MkdirAll(filepath.Join(proj, "s1", "subagents"), 0o700)
 	main := filepath.Join(proj, "s1.jsonl")
+	// A day ago: a fixed date falls out of Scan's 30-day window in time.
+	stamp := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
 	line := func(sid string, in, out int) string {
-		return `{"type":"assistant","sessionId":"` + sid + `","cwd":"/w/site","timestamp":"2026-11-08T10:00:00Z","message":{"usage":{"input_tokens":` + itoa(in) + `,"output_tokens":` + itoa(out) + `,"cache_read_input_tokens":1000}}}` + "\n"
+		return `{"type":"assistant","sessionId":"` + sid + `","cwd":"/w/site","timestamp":"` + stamp + `","message":{"usage":{"input_tokens":` + itoa(in) + `,"output_tokens":` + itoa(out) + `,"cache_read_input_tokens":1000}}}` + "\n"
 	}
 	os.WriteFile(main, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"+line("s1", 10, 5)), 0o600)
 	os.WriteFile(filepath.Join(proj, "s1", "subagents", "a1.jsonl"), []byte(line("agent-x", 3, 2)), 0o600)
