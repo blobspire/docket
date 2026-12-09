@@ -143,6 +143,14 @@ func (s *Server) trustPending(i store.Idea) bool {
 	return false
 }
 
+// trustStillWanted reports whether a laptop should still answer the trust
+// question the human tapped for: the idea still waits on that run.
+func (s *Server) trustStillWanted(st store.Start) bool {
+	i, ok, _ := s.st.GetIdea(st.IdeaID)
+	return ok && i.SessionName == st.Name && i.SessionID == "" &&
+		(i.Status == store.IdeaStarting || (i.Status == store.IdeaFailed && i.Blocked == blockedTrust))
+}
+
 // trustIdea answers the trust question for the human, who tapped Trust the
 // folder, and lets the start go on.
 func (s *Server) trustIdea(ctx context.Context, i store.Idea) error {

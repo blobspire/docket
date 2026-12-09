@@ -387,3 +387,43 @@ dir = "/srv/site"
 		t.Fatal("a dead Trust the folder button")
 	}
 }
+
+// Dismissed while its tap waited for the laptop: the answer is withdrawn, so
+// the dismissed idea's session never starts.
+func TestDismissWithdrawsAWaitingTrustAnswer(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "box"
+mode = "local"
+[[machine]]
+name = "mac"
+mode = "push"
+`)
+	st := e.s.st
+	e.captureStarts()
+	st.EnsureProject("docket", "")
+	st.LearnDir("mac", "/Users/c/code/docket", "docket", true)
+	st.MachineSeen("mac")
+	addIdea(t, e, "idea-trust011", "docket", "research")
+	e.s.placeIdeas(e.ctx)
+	reply, _ := e.s.Receive("mac", strings.NewReader(`{"_cursor":"","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	run := reply.Starts[0].Name
+	e.s.ApplyTrustBlocked("mac", map[string]string{run: "/Users/c/code/docket"})
+	if r := form(e, "/idea/idea-trust011/trust"); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	st.EditIdea("idea-trust011", func(x *store.Idea) error {
+		x.StartedAt = time.Now().Add(-laptopSilence - time.Minute).Unix()
+		return nil
+	})
+	e.s.watchIdeas(e.ctx)
+	if r := form(e, "/idea/idea-trust011/dismiss"); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	reply, _ = e.s.Receive("mac", strings.NewReader(`{"_cursor":"","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	for _, s := range reply.Starts {
+		if s.Op == "trust" {
+			t.Fatalf("a dismissed idea's answer went out: %+v", reply.Starts)
+		}
+	}
+}
