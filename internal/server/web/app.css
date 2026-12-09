@@ -364,6 +364,13 @@ body.sheet-open { overflow: hidden; }
 .prose code { font-family: var(--mono); font-size: .86em; background: var(--hover); padding: 1px 5px; border-radius: 5px; }
 .prose pre { margin: 6px 0 12px; padding: 10px 12px; border-radius: 9px; background: var(--hover); overflow-x: auto; font-size: 13px; }
 .prose pre code { background: none; padding: 0; font-size: inherit; }
+/* A code block's copy button, top right; the text wraps clear of it. */
+.prose .code { position: relative; margin: 6px 0 12px; }
+.prose .code > pre { margin: 0; padding-right: 42px; }
+.cc { position: absolute; top: 5px; right: 5px; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; color: var(--faint); }
+.cc:hover, .cc:focus-visible { color: var(--fg); background: var(--btn-hover); }
+.cc.done { color: var(--ok); }
+.cc .ic { width: 16px; height: 16px; }
 .prose a { color: var(--accent); }
 .prose blockquote { margin: 0 0 11px; padding: 2px 12px; border-left: 3px solid var(--line-2); color: var(--muted); }
 .prose table { border-collapse: collapse; font-size: 14px; margin: 8px 0 12px; display: block; overflow-x: auto; font-variant-numeric: tabular-nums; border: 0; border-radius: 0; background: none; }

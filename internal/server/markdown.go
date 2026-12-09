@@ -12,6 +12,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -22,7 +23,7 @@ import (
 var md = goldmark.New(
 	goldmark.WithExtensions(extension.GFM),
 	goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(safeLinks{}, 500))),
-	goldmark.WithRendererOptions(html.WithHardWraps()),
+	goldmark.WithRendererOptions(html.WithHardWraps(), renderer.WithNodeRenderers(util.Prioritized(newCopyCode(), 100))),
 )
 
 // mdNoTables is md without tables: a table pads every row out to its
@@ -31,7 +32,7 @@ var md = goldmark.New(
 var mdNoTables = goldmark.New(
 	goldmark.WithExtensions(extension.Strikethrough, extension.Linkify, extension.TaskList),
 	goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(safeLinks{}, 500))),
-	goldmark.WithRendererOptions(html.WithHardWraps()),
+	goldmark.WithRendererOptions(html.WithHardWraps(), renderer.WithNodeRenderers(util.Prioritized(newCopyCode(), 100))),
 )
 
 // maxTableColumns is the widest table rendered as one; maxTableCells caps a
@@ -103,6 +104,37 @@ func (safeLinks) Transform(doc *ast.Document, reader text.Reader, _ parser.Conte
 func external(n ast.Node) {
 	n.SetAttributeString("target", []byte("_blank"))
 	n.SetAttributeString("rel", []byte("noopener noreferrer"))
+}
+
+// copyCode renders a code block as goldmark does, in a box with a button
+// that copies it (app.js does the copying). An empty block gets none.
+type copyCode map[ast.NodeKind]renderer.NodeRendererFunc
+
+func (c copyCode) Register(k ast.NodeKind, f renderer.NodeRendererFunc) { c[k] = f }
+
+func newCopyCode() copyCode {
+	c := copyCode{}
+	html.NewRenderer().RegisterFuncs(c)
+	return c
+}
+
+const copyButton = `<button type="button" class="cc" data-code-copy title="Copy" aria-label="Copy"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg></button>`
+
+func (c copyCode) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	for _, k := range []ast.NodeKind{ast.KindFencedCodeBlock, ast.KindCodeBlock} {
+		plain := c[k]
+		reg.Register(k, func(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+			boxed := n.Lines().Len() > 0
+			if entering && boxed {
+				_, _ = w.WriteString(`<div class="code">`)
+			}
+			st, err := plain(w, src, n, entering)
+			if !entering && boxed {
+				_, _ = w.WriteString(copyButton + "</div>\n")
+			}
+			return st, err
+		})
+	}
 }
 
 var (
