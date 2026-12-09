@@ -108,7 +108,7 @@ Agents sometimes file as a task something they could do themselves with the huma
 | Session state | Path |
 |---|---|
 | Busy | Mailbox, injected at the next tool call (`PostToolUse` additionalContext) or at turn end (Stop continuation) |
-| Idle, any live session | An async Stop-hook waiter (`asyncRewake`) sleeps until an answer lands, then wakes the session |
+| Idle, any live session | An async Stop-hook waiter (`asyncRewake`) sleeps until an answer lands, then wakes the session. It gives up after about 12 hours; an answer still waiting 3 minutes later is typed into the session's tmux pane, guarded as below (by the server for machines it reaches, by `docket sync` on a laptop) |
 | Idle, started before the plugin, in tmux | Bracketed paste, guarded as above |
 | Dead | Auto-resume with the answer |
 | Machine offline | Delivered as soon as it is reachable |

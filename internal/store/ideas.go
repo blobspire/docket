@@ -198,13 +198,14 @@ type Idea struct {
 	CreatedAt, UpdatedAt, StartedAt, EndedAt, StoppedAt          int64
 	ResetAt                                                      int64  // the human asked for a fresh try: earlier failed starts no longer count
 	Want                                                         string // the machine it has to run on; empty: docket picks
+	Blocked                                                      string // what its session waits on from the human: "trust" (Claude asks whether to trust the folder)
 }
 
-const ideaCols = `id, dictation_id, project, title, body, route, reason, status, machine, dir, place, session_name, session_id, item_id, note, error, attempts, created_at, updated_at, started_at, ended_at, stopped_at, reset_at, want`
+const ideaCols = `id, dictation_id, project, title, body, route, reason, status, machine, dir, place, session_name, session_id, item_id, note, error, attempts, created_at, updated_at, started_at, ended_at, stopped_at, reset_at, want, blocked`
 
 func scanIdea(sc interface{ Scan(...any) error }) (Idea, error) {
 	var i Idea
-	err := sc.Scan(&i.ID, &i.DictationID, &i.Project, &i.Title, &i.Body, &i.Route, &i.Reason, &i.Status, &i.Machine, &i.Dir, &i.Place, &i.SessionName, &i.SessionID, &i.ItemID, &i.Note, &i.Error, &i.Attempts, &i.CreatedAt, &i.UpdatedAt, &i.StartedAt, &i.EndedAt, &i.StoppedAt, &i.ResetAt, &i.Want)
+	err := sc.Scan(&i.ID, &i.DictationID, &i.Project, &i.Title, &i.Body, &i.Route, &i.Reason, &i.Status, &i.Machine, &i.Dir, &i.Place, &i.SessionName, &i.SessionID, &i.ItemID, &i.Note, &i.Error, &i.Attempts, &i.CreatedAt, &i.UpdatedAt, &i.StartedAt, &i.EndedAt, &i.StoppedAt, &i.ResetAt, &i.Want, &i.Blocked)
 	return i, err
 }
 
@@ -217,8 +218,8 @@ func (s *Store) AddIdea(i Idea) error {
 	if IdeaTerminal(i.Status) && i.EndedAt == 0 {
 		i.EndedAt = t
 	}
-	_, err := s.DB.Exec(`INSERT INTO ideas(`+ideaCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		i.ID, i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName, i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.CreatedAt, t, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want)
+	_, err := s.DB.Exec(`INSERT INTO ideas(`+ideaCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		i.ID, i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName, i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.CreatedAt, t, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want, i.Blocked)
 	if err == nil {
 		s.bumpIdeas()
 	}
@@ -255,6 +256,9 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 	}
 	t := now()
 	i.UpdatedAt = t
+	if i.Status != IdeaFailed {
+		i.Blocked = "" // only a failed idea waits on the human
+	}
 	switch {
 	case IdeaTerminal(i.Status) && (!IdeaTerminal(was) || i.EndedAt == 0):
 		i.EndedAt = t
@@ -262,9 +266,9 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 		i.EndedAt = 0
 	}
 	if _, err := tx.Exec(`UPDATE ideas SET dictation_id=?, project=?, title=?, body=?, route=?, reason=?, status=?, machine=?, dir=?, place=?, session_name=?,
-		session_id=?, item_id=?, note=?, error=?, attempts=?, updated_at=?, started_at=?, ended_at=?, stopped_at=?, reset_at=?, want=? WHERE id=?`,
+		session_id=?, item_id=?, note=?, error=?, attempts=?, updated_at=?, started_at=?, ended_at=?, stopped_at=?, reset_at=?, want=?, blocked=? WHERE id=?`,
 		i.DictationID, i.Project, i.Title, i.Body, i.Route, i.Reason, i.Status, i.Machine, i.Dir, i.Place, i.SessionName,
-		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want, i.ID); err != nil {
+		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want, i.Blocked, i.ID); err != nil {
 		return i, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -363,7 +367,11 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 		if machine != "" {
 			i.Machine = machine
 		}
-		if i.Status == IdeaStarting || i.Status == IdeaQueued || i.Status == IdeaWaiting {
+		// A failed idea's own run reporting in after all (it was slow, or
+		// someone answered Claude's trust question in the terminal) is
+		// working again.
+		late := i.Status == IdeaFailed && (run != "" || i.Blocked != "")
+		if i.Status == IdeaStarting || i.Status == IdeaQueued || i.Status == IdeaWaiting || late {
 			if i.Route == "build" {
 				i.Status = IdeaBuilding
 			} else {

@@ -361,6 +361,24 @@ func sessionCmd(args []string, stdin io.Reader) error {
 			return err
 		}
 		return sessions.Stop(*name)
+	case "peek":
+		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		p, err := sessions.PeekRun(*name)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(p)
+	case "trust":
+		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
+		cwd := fs.String("cwd", "", "the folder docket started it in; Claude must be asking about this one")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		home, _ := os.UserHomeDir()
+		return sessions.TrustRun(*name, *cwd, home)
 	}
 	return fmt.Errorf("unknown session command %q", args[0])
 }
@@ -521,6 +539,9 @@ func syncCmd(args []string, stdout io.Writer) error {
 	if q, ok := tokens.Read(); ok {
 		env["_quota"] = q
 	}
+	if blocked := sessions.TrustBlocked(); len(blocked) > 0 {
+		env["_blocked"] = blocked // idea sessions waiting for their folder to be trusted
+	}
 	remotes, sentRemotes := changedRemotes()
 	remotesTaken := false
 	if remotes != nil {
@@ -585,6 +606,10 @@ func syncCmd(args []string, stdout io.Writer) error {
 		next, _ := json.Marshal(map[string]any{"_sessions": nil, "_context_hash": agentctx.CurrentHash(), "_rules_hash": server.RulesHash()})
 		sessJSON = next
 	}
+	// An answer no waiter took (the session sat idle past its waiter's 12
+	// hours) is typed into the session's tmux pane, as the server does for
+	// the machines it reaches.
+	hook.WakeIdle(live, box, sp, hook.Paster{}, os.Getenv)
 	box.GC(7 * 24 * time.Hour)
 	if remotesTaken {
 		sentRemotes()
@@ -601,6 +626,12 @@ func runStart(st server.StartCmd, sp spool.Spool) {
 	home, _ := os.UserHomeDir()
 	if st.Op == "stop" {
 		sessions.Stop(st.Name)
+		return
+	}
+	if st.Op == "trust" {
+		// The human tapped Trust the folder. If it didn't take, the session
+		// still waits on the question and the next sync says so.
+		sessions.TrustRun(st.Name, st.Cwd, home)
 		return
 	}
 	err := sessions.Start(sessions.StartOpts{Name: st.Name, Cwd: st.Cwd, Idea: st.Idea, Args: st.Args, Prompt: st.Prompt, Home: home})
@@ -751,12 +782,13 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 		have := server.Hashes{Rules: "-", Context: "-"} // an older client reports neither
 		if i := bytes.IndexByte(all, '\n'); i > 0 && bytes.HasPrefix(all, []byte(`{"_`)) {
 			var env struct {
-				Sessions    json.RawMessage `json:"_sessions"`
-				Quota       json.RawMessage `json:"_quota"`
-				Usage       json.RawMessage `json:"_usage"`
-				Remotes     json.RawMessage `json:"_remotes"`
-				ContextHash *string         `json:"_context_hash"`
-				RulesHash   *string         `json:"_rules_hash"`
+				Sessions    json.RawMessage   `json:"_sessions"`
+				Quota       json.RawMessage   `json:"_quota"`
+				Usage       json.RawMessage   `json:"_usage"`
+				Remotes     json.RawMessage   `json:"_remotes"`
+				Blocked     map[string]string `json:"_blocked"`
+				ContextHash *string           `json:"_context_hash"`
+				RulesHash   *string           `json:"_rules_hash"`
 			}
 			if json.Unmarshal(all[:i], &env) == nil {
 				if string(env.Sessions) != "null" {
@@ -764,6 +796,7 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 				}
 				quotaJSON, usageJSON = env.Quota, env.Usage
 				s.ApplyRemotes(*machine, env.Remotes)
+				s.ApplyTrustBlocked(*machine, env.Blocked)
 				remotesSeen = len(env.Remotes) > 0 && string(env.Remotes) != "null"
 				if env.ContextHash != nil {
 					have.Context = *env.ContextHash

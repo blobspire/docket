@@ -112,7 +112,7 @@ func SendTmux(pane, text string) error {
 		return err
 	}
 	buf := "docket-" + fmt.Sprint(time.Now().UnixNano())
-	load := exec.Command("tmux", "load-buffer", "-b", buf, "-")
+	load := exec.Command(Tmux(), "load-buffer", "-b", buf, "-")
 	load.Stdin = strings.NewReader(text)
 	if out, err := load.CombinedOutput(); err != nil {
 		return fmt.Errorf("tmux load-buffer: %v %s", err, out)
@@ -300,7 +300,7 @@ func visibleText(line string, keepDim bool) string {
 
 func tmux(args ...string) (string, error) {
 	var out, errb bytes.Buffer
-	c := exec.Command("tmux", args...)
+	c := exec.Command(Tmux(), args...)
 	c.Stdout, c.Stderr = &out, &errb
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("tmux %s: %v %s", args[0], err, strings.TrimSpace(errb.String()))
