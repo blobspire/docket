@@ -3,9 +3,11 @@ package sessions
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -69,31 +71,58 @@ func TrustRun(name, dir, home string) error {
 	case !sameDir(p.Dir, dir):
 		return fmt.Errorf("Claude is asking about %s, not %s; answer it in the terminal (tmux attach -t %s)", p.Dir, dir, name)
 	}
+	// One answer at a time per session: two would move the cursor in turn.
+	lockDir := filepath.Join(home, ".docket", "run")
+	os.MkdirAll(lockDir, 0o700)
+	lock, err := os.OpenFile(filepath.Join(lockDir, name+".trust.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("docket is already answering it")
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+
 	target := "=" + name + ":"
-	for i := 0; i < 3; i++ {
+	look := func() (choice string, asking bool, err error) {
 		screen, err := tmux("capture-pane", "-p", "-t", target)
 		if err != nil {
-			return err
+			return "", false, err
 		}
 		if _, ok := trustScreen(screen); !ok {
-			return nil
+			return "", false, nil
 		}
-		switch trustChoice(screen) {
-		case trustYes:
-			if _, err := tmux("send-keys", "-t", target, "Enter"); err != nil {
-				return err
+		return trustChoice(screen), true, nil
+	}
+	choice, asking, err := look()
+	if err != nil || !asking {
+		return err
+	}
+	if choice == trustNo {
+		// The cursor wraps, so Down is pressed once and only once: a
+		// second press before Claude redraws would land back on No.
+		if _, err := tmux("send-keys", "-t", target, "Down"); err != nil {
+			return err
+		}
+		for i := 0; i < 30 && choice == trustNo; i++ {
+			time.Sleep(100 * time.Millisecond)
+			if choice, asking, err = look(); err != nil || !asking {
+				return errors.New("the question changed before it was answered; look at the terminal (tmux attach -t " + name + ")")
 			}
-			return waitPastTrust(target)
-		case trustNo:
-			if _, err := tmux("send-keys", "-t", target, "Down"); err != nil {
-				return err
-			}
-			time.Sleep(300 * time.Millisecond)
-		default:
-			return fmt.Errorf("couldn't tell which choice is selected; answer it in the terminal (tmux attach -t %s)", name)
 		}
 	}
-	return fmt.Errorf("couldn't select %q; answer it in the terminal (tmux attach -t %s)", trustYes, name)
+	if choice != trustYes {
+		return fmt.Errorf("couldn't select %q; answer it in the terminal (tmux attach -t %s)", trustYes, name)
+	}
+	// Look once more right before Enter: it must still be on Yes.
+	if choice, asking, err = look(); err != nil || !asking || choice != trustYes {
+		return fmt.Errorf("the selection moved; answer it in the terminal (tmux attach -t %s)", name)
+	}
+	if _, err := tmux("send-keys", "-t", target, "Enter"); err != nil {
+		return err
+	}
+	return waitPastTrust(target)
 }
 
 func waitPastTrust(target string) error {
@@ -101,7 +130,9 @@ func waitPastTrust(target string) error {
 		time.Sleep(250 * time.Millisecond)
 		screen, err := tmux("capture-pane", "-p", "-t", target)
 		if err != nil {
-			return nil // the pane went away: nothing left to answer
+			// Saying yes leaves Claude running: a pane that went away
+			// means Claude exited instead.
+			return errors.New("the session exited after the answer; Try again")
 		}
 		if _, ok := trustScreen(screen); !ok {
 			return nil

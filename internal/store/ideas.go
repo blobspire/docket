@@ -367,10 +367,10 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 		if machine != "" {
 			i.Machine = machine
 		}
-		// A failed idea's own run reporting in after all (it was slow, or
-		// someone answered Claude's trust question in the terminal) is
-		// working again.
-		late := i.Status == IdeaFailed && (run != "" || i.Blocked != "")
+		// A failed idea whose run only waited on the human (someone
+		// answered Claude's trust question in the terminal) is working
+		// again once that run reports in.
+		late := i.Status == IdeaFailed && i.Blocked != ""
 		if i.Status == IdeaStarting || i.Status == IdeaQueued || i.Status == IdeaWaiting || late {
 			if i.Route == "build" {
 				i.Status = IdeaBuilding

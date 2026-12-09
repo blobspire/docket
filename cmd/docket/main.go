@@ -539,9 +539,6 @@ func syncCmd(args []string, stdout io.Writer) error {
 	if q, ok := tokens.Read(); ok {
 		env["_quota"] = q
 	}
-	if blocked := sessions.TrustBlocked(); len(blocked) > 0 {
-		env["_blocked"] = blocked // idea sessions waiting for their folder to be trusted
-	}
 	remotes, sentRemotes := changedRemotes()
 	remotesTaken := false
 	if remotes != nil {
@@ -557,13 +554,24 @@ func syncCmd(args []string, stdout io.Writer) error {
 	sessJSON, _ := json.Marshal(env)
 	sent, delivered := 0, 0
 	for page := 0; page < 50; page++ {
-		var buf bytes.Buffer
-		buf.Write(sessJSON)
-		buf.WriteByte('\n')
-		tr, err := sp.Export(&buf, sp.Acked(), 4<<20)
+		var exp bytes.Buffer
+		tr, err := sp.Export(&exp, sp.Acked(), 4<<20)
 		if err != nil {
 			return err
 		}
+		if page == 0 {
+			// Idea sessions waiting for their folder to be trusted, looked
+			// at after the export: one that got past the question before
+			// then has its SessionStart in this batch, never both.
+			if blocked := sessions.TrustBlocked(); len(blocked) > 0 {
+				env["_blocked"] = blocked
+				sessJSON, _ = json.Marshal(env)
+			}
+		}
+		var buf bytes.Buffer
+		buf.Write(sessJSON)
+		buf.WriteByte('\n')
+		buf.Write(exp.Bytes())
 		out, err := sshRun(*host, *remoteBin+" server receive --machine "+shellQuote(machine), &buf)
 		if err != nil {
 			return err
@@ -609,7 +617,9 @@ func syncCmd(args []string, stdout io.Writer) error {
 	// An answer no waiter took (the session sat idle past its waiter's 12
 	// hours) is typed into the session's tmux pane, as the server does for
 	// the machines it reaches.
-	hook.WakeIdle(live, box, sp, hook.Paster{}, os.Getenv)
+	if now, err := sessions.List(); err == nil { // as they are now, after this sync's starts and stops
+		hook.WakeIdle(now, box, sp, hook.Paster{}, os.Getenv)
+	}
 	box.GC(7 * 24 * time.Hour)
 	if remotesTaken {
 		sentRemotes()
@@ -629,9 +639,16 @@ func runStart(st server.StartCmd, sp spool.Spool) {
 		return
 	}
 	if st.Op == "trust" {
-		// The human tapped Trust the folder. If it didn't take, the session
-		// still waits on the question and the next sync says so.
-		sessions.TrustRun(st.Name, st.Cwd, home)
+		// The human tapped Trust the folder; the server shows them why if
+		// the answer didn't take.
+		err := sessions.TrustRun(st.Name, st.Cwd, home)
+		r := record.New("session.trusted", os.Getenv)
+		p := map[string]any{"start_id": st.ID, "ok": err == nil}
+		if err != nil {
+			p["error"] = err.Error()
+		}
+		r.Payload, _ = json.Marshal(p)
+		sp.Append(r)
 		return
 	}
 	err := sessions.Start(sessions.StartOpts{Name: st.Name, Cwd: st.Cwd, Idea: st.Idea, Args: st.Args, Prompt: st.Prompt, Home: home})

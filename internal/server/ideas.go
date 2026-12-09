@@ -663,8 +663,8 @@ func (s *Server) watchStart(ctx context.Context, i store.Idea, now time.Time) {
 	if m.Mode != "push" && age >= trustCheckAfter && s.checkTrust(ctx, m, i) {
 		return // waits for the human to trust its folder (a push machine says so when it syncs)
 	}
-	if age < ideaStartTimeout {
-		return
+	if age < ideaStartTimeout || (m.Mode == "push" && s.trustPending(i)) {
+		return // (the human's Trust the folder waits for the laptop to wake)
 	}
 	if m.Mode == "push" {
 		starts, _ := s.st.StartsForIdea(i.ID)

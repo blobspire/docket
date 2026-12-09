@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,29 +153,42 @@ func (s *Server) trustIdea(ctx context.Context, i store.Idea) error {
 	if !ok {
 		return fmt.Errorf("machine %s isn't in the config any more; Try again", i.Machine)
 	}
-	if m.Mode == "push" {
-		if err := s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "trust", Name: i.SessionName, Cwd: i.Dir, IdeaID: i.ID}); err != nil {
-			return err
-		}
-	} else if err := s.trustRun(ctx, m, i.SessionName, i.Dir); err != nil {
-		return fmt.Errorf("couldn't answer it on %s: %v", m.Name, err)
-	}
-	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+	// Claimed first: a second tap (another page) finds it starting.
+	if _, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
 		if x.Status != store.IdeaFailed || x.Blocked != blockedTrust || x.SessionName != i.SessionName {
-			return nil // it reported in, or moved on, meanwhile
+			return errors.New("it isn't waiting for a folder to be trusted")
 		}
 		x.Status, x.Error, x.StartedAt = store.IdeaStarting, "", time.Now().Unix()
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	var err error
+	if m.Mode == "push" {
+		err = s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "trust", Name: i.SessionName, Cwd: i.Dir, IdeaID: i.ID})
+	} else if err = s.trustRun(ctx, m, i.SessionName, i.Dir); err != nil {
+		err = fmt.Errorf("couldn't answer it on %s: %v", m.Name, err)
+	}
+	if err != nil {
+		s.st.EditIdea(i.ID, func(x *store.Idea) error {
+			if x.Status == store.IdeaStarting && x.SessionID == "" && x.SessionName == i.SessionName {
+				x.Status, x.Blocked = store.IdeaFailed, blockedTrust
+				x.Error = "Couldn't answer Claude's trust question: " + err.Error()
+			}
+			return nil
+		})
+		return err
+	}
 	s.kickIdeas()
-	return err
+	return nil
 }
 
-// recheckFailedStart looks once at the screen of a failed start on a machine
-// docket reaches, so a session that was already waiting on the trust question
-// (before docket looked for it) gets its Trust the folder button too.
+// recheckFailedStart looks at the screen of a start that failed because it
+// never reported in (before docket looked for the question), on a machine
+// docket reaches, so a session already waiting on the trust question gets
+// its Trust the folder button too. Once it has had a look, it doesn't again.
 func (s *Server) recheckFailedStart(ctx context.Context, i store.Idea) {
-	if i.SessionID != "" || i.SessionName == "" || i.Blocked != "" {
+	if i.SessionID != "" || i.SessionName == "" || i.Blocked != "" || !startTimedOut(i.Error) {
 		return
 	}
 	m, ok := s.cfg.Machine(i.Machine)
@@ -182,9 +196,23 @@ func (s *Server) recheckFailedStart(ctx context.Context, i store.Idea) {
 		return // a push machine reports its blocked sessions with every sync
 	}
 	key := "idea:peeked:" + i.SessionName
-	if s.st.Get(key) != "" {
+	tries, _ := strconv.Atoi(s.st.Get(key))
+	if tries < 0 || tries >= 5 {
 		return
 	}
-	s.st.Set(key, time.Now().Format(time.RFC3339))
-	s.checkTrust(ctx, m, i)
+	p, err := s.peekRun(ctx, m, i.SessionName)
+	if err != nil {
+		s.st.Set(key, strconv.Itoa(tries+1)) // unreachable for now: a few more tries
+		return
+	}
+	s.st.Set(key, "-1")
+	if p.State == blockedTrust {
+		s.markTrustBlocked(ctx, i, firstNonEmptyStr(p.Dir, i.Dir))
+	}
+}
+
+// startTimedOut reports whether an idea failed because its session never
+// reported in (and not for a reason a new look can't change).
+func startTimedOut(err string) bool {
+	return strings.Contains(err, "didn't report in") || strings.Contains(err, "never reported in") || strings.Contains(err, "no session reported in")
 }

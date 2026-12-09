@@ -124,6 +124,33 @@ func sessionStarted(s *store.Store, r record.Record) error {
 	return err
 }
 
+// sessionTrusted applies a push machine's report on answering Claude's
+// folder-trust question for the human. If the answer didn't take, the idea
+// says why, and Trust the folder is offered again.
+func sessionTrusted(s *store.Store, r record.Record) error {
+	var p struct {
+		StartID string `json:"start_id"`
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+	}
+	_ = json.Unmarshal(r.Payload, &p)
+	if p.StartID == "" {
+		return nil
+	}
+	st, changed, err := s.StartResult(p.StartID, p.OK, clip(p.Error, 500))
+	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "trust" {
+		return err
+	}
+	_, err = s.EditIdea(st.IdeaID, func(i *store.Idea) error {
+		if i.SessionName == st.Name && i.SessionID == "" && (i.Status == store.IdeaStarting || i.Status == store.IdeaFailed) {
+			i.Status, i.Blocked = store.IdeaFailed, "trust"
+			i.Error = "Couldn't answer Claude's trust question on " + st.Machine + ": " + clip(p.Error, 300)
+		}
+		return nil
+	})
+	return err
+}
+
 func closeItem(s *store.Store, id, note string) error {
 	it, ok, err := s.GetItem(id)
 	if err != nil || !ok {

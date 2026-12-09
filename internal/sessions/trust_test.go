@@ -52,9 +52,11 @@ func TestTrustScreenIsRecognised(t *testing.T) {
 }
 
 // fakeTrust stands in for the question in a test pane: arrow keys move the
-// cursor, Enter writes the chosen line to a file.
+// cursor (wrapping, and redrawing after an optional delay), Enter writes the
+// chosen line to a file.
 const fakeTrust = `import os, sys, tty, time
 dir, out = sys.argv[1], sys.argv[2]
+delay = float(sys.argv[3]) if len(sys.argv) > 3 else 0
 choices = ["No, exit", "Yes, I trust this folder"]
 cur = 0
 def draw():
@@ -71,8 +73,9 @@ while True:
     ch = os.read(fd, 1)
     if ch == b"\x1b":
         seq = os.read(fd, 2)
-        if seq == b"[B": cur = min(cur + 1, 1)
-        if seq == b"[A": cur = max(cur - 1, 0)
+        if seq == b"[B": cur = (cur + 1) % 2  # the cursor wraps, as Claude's does
+        if seq == b"[A": cur = (cur - 1) % 2
+        time.sleep(delay)
         draw()
     elif ch in (b"\r", b"\n"):
         open(out, "w").write(choices[cur])
@@ -108,9 +111,11 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 	work := t.TempDir()
 	script := filepath.Join(work, "fake.py")
 	os.WriteFile(script, []byte(fakeTrust), 0o600)
-	open := func(name, dir string) string {
+	home := t.TempDir()
+	open := func(name, dir string, delay ...string) string {
 		answer := filepath.Join(work, name+".answer")
-		if out, err := exec.Command(Tmux(), "new-session", "-d", "-s", name, "-x", "200", "-y", "50", py, script, dir, answer).CombinedOutput(); err != nil {
+		args := append([]string{"new-session", "-d", "-s", name, "-x", "200", "-y", "50", py, script, dir, answer}, delay...)
+		if out, err := exec.Command(Tmux(), args...).CombinedOutput(); err != nil {
 			t.Fatalf("tmux: %v %s", err, out)
 		}
 		made = append(made, name)
@@ -131,18 +136,18 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 	}
 
 	// Another folder than the one docket started it in: no key is pressed.
-	if err := TrustRun(name, "/somewhere/else", "/home/x"); err == nil || !strings.Contains(err.Error(), "/somewhere/else") {
+	if err := TrustRun(name, "/somewhere/else", home); err == nil || !strings.Contains(err.Error(), "/somewhere/else") {
 		t.Fatalf("TrustRun for another folder = %v", err)
 	}
 	if _, err := os.Stat(answer); err == nil {
 		t.Fatal("answered for a folder it wasn't asked about")
 	}
 	// Not a session docket started for an idea: refused.
-	if err := TrustRun("cole-work", folder, "/home/x"); err == nil {
+	if err := TrustRun("cole-work", folder, home); err == nil {
 		t.Fatal("TrustRun touched a session docket didn't start")
 	}
 
-	if err := TrustRun(name, folder, "/home/x"); err != nil {
+	if err := TrustRun(name, folder, home); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(answer); string(got) != trustYes {
@@ -151,8 +156,19 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 	if p, _ := PeekRun(name); p.State != "running" {
 		t.Fatalf("after the answer: %+v", p)
 	}
-	if err := TrustRun(name, folder, "/home/x"); err != nil {
+	if err := TrustRun(name, folder, home); err != nil {
 		t.Fatalf("a second tap is harmless: %v", err)
+	}
+
+	// Claude slow to redraw (a loaded machine, a laptop just awake): one
+	// Down only, never a second that would wrap back to No.
+	slow := fmt.Sprintf("idea-s%07d-3", os.Getpid()%10000000)
+	slowAnswer := open(slow, folder, "0.6")
+	if err := TrustRun(slow, folder, home); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(slowAnswer); string(got) != trustYes {
+		t.Fatalf("slow redraw answered %q", got)
 	}
 
 	// TrustBlocked lists what still waits; a gone session says so.
@@ -165,7 +181,7 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 	if p, _ := PeekRun(other); p.State != "gone" {
 		t.Fatalf("peek of a gone session = %+v", p)
 	}
-	if err := TrustRun(other, folder, "/home/x"); err == nil {
+	if err := TrustRun(other, folder, home); err == nil {
 		t.Fatal("answering a gone session should say it's gone")
 	}
 }

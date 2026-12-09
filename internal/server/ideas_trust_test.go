@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +218,128 @@ mode = "push"
 	e.s.ApplyTrustBlocked("mac", map[string]string{run: "/Users/c/code/docket"})
 	if i, _, _ = st.GetIdea("idea-trust004"); i.Blocked != blockedTrust {
 		t.Fatalf("idea = %+v", i)
+	}
+}
+
+// Review fixes: a failed answer says why; a tap made while the laptop sleeps
+// waits for it; a second tap is refused; old failures of other kinds keep
+// their reason; only an idea that waited on the human revives.
+func TestTrustAnswersThatGoWrong(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "box"
+mode = "local"
+[[machine]]
+name = "mac"
+mode = "push"
+[[lead]]
+name = "site"
+machine = "box"
+dir = "/srv/site"
+`)
+	st := e.s.st
+	e.captureStarts()
+
+	// Local: the answer fails, so the idea is waiting again and says why.
+	e.s.peekFn = func(ctx context.Context, m Machine, name string) (sessions.Peek, error) {
+		return sessions.Peek{State: "trust", Dir: "/srv/site"}, nil
+	}
+	e.s.trustFn = func(ctx context.Context, m Machine, name, dir string) error {
+		return errors.New("the selection moved")
+	}
+	st.EnsureProject("site", "")
+	addIdea(t, e, "idea-trust005", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	st.EditIdea("idea-trust005", func(x *store.Idea) error { x.StartedAt = time.Now().Add(-time.Minute).Unix(); return nil })
+	e.s.watchIdeas(e.ctx)
+	if r := form(e, "/idea/idea-trust005/trust"); r.Code == 200 || !strings.Contains(r.Body.String(), "the selection moved") {
+		t.Fatalf("a failed answer should say so: %d %s", r.Code, r.Body)
+	}
+	i, _, _ := st.GetIdea("idea-trust005")
+	if i.Status != store.IdeaFailed || i.Blocked != blockedTrust || !strings.Contains(i.Error, "the selection moved") {
+		t.Fatalf("after a failed answer: %+v", i)
+	}
+
+	// A laptop: its answer fails there, and the idea says why.
+	st.EnsureProject("docket", "")
+	st.LearnDir("mac", "/Users/c/code/docket", "docket", true)
+	st.MachineSeen("mac")
+	addIdea(t, e, "idea-trust006", "docket", "research")
+	e.s.placeIdeas(e.ctx)
+	reply, _ := e.s.Receive("mac", strings.NewReader(`{"_cursor":"","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	if len(reply.Starts) != 1 {
+		t.Fatalf("starts = %+v", reply.Starts)
+	}
+	run := reply.Starts[0].Name
+	e.s.ApplyTrustBlocked("mac", map[string]string{run: "/Users/c/code/docket"})
+	if r := form(e, "/idea/idea-trust006/trust"); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	if r := form(e, "/idea/idea-trust006/trust"); r.Code == 200 {
+		t.Fatal("a second tap went through")
+	}
+	// The laptop sleeps for an hour: the tap waits for it, rather than the
+	// idea failing as if Claude hadn't launched.
+	st.EditIdea("idea-trust006", func(x *store.Idea) error { x.StartedAt = time.Now().Add(-time.Hour).Unix(); return nil })
+	e.s.watchIdeas(e.ctx)
+	if i, _, _ = st.GetIdea("idea-trust006"); i.Status != store.IdeaStarting {
+		t.Fatalf("a pending answer should hold the idea: %+v", i)
+	}
+	reply, _ = e.s.Receive("mac", strings.NewReader(`{"_cursor":"","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	if len(reply.Starts) != 1 || reply.Starts[0].Op != "trust" {
+		t.Fatalf("handed out = %+v", reply.Starts)
+	}
+	e.sendFrom(t, "mac", record.Record{Event: "session.trusted", Payload: json.RawMessage(`{"start_id":"` + reply.Starts[0].ID + `","ok":false,"error":"Claude is asking about /elsewhere"}`)})
+	if i, _, _ = st.GetIdea("idea-trust006"); i.Status != store.IdeaFailed || i.Blocked != blockedTrust || !strings.Contains(i.Error, "/elsewhere") {
+		t.Fatalf("after the laptop's failed answer: %+v", i)
+	}
+	// The next sync's report keeps the reason.
+	e.s.ApplyTrustBlocked("mac", map[string]string{run: "/Users/c/code/docket"})
+	if i, _, _ = st.GetIdea("idea-trust006"); !strings.Contains(i.Error, "/elsewhere") {
+		t.Fatalf("the reason was lost: %+v", i)
+	}
+}
+
+func TestOnlyAStartThatNeverReportedInIsRechecked(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "box"
+mode = "local"
+`)
+	st := e.s.st
+	var peeks int
+	fail := true
+	e.s.peekFn = func(ctx context.Context, m Machine, name string) (sessions.Peek, error) {
+		peeks++
+		if fail {
+			return sessions.Peek{}, errors.New("ssh: connect timed out")
+		}
+		return sessions.Peek{State: "trust", Dir: "/srv/x"}, nil
+	}
+	// A placement failure keeps its own reason, even though an older run's
+	// session still waits on the question.
+	st.AddIdea(store.Idea{ID: "idea-trust007", Project: "x", Title: "Clone", Status: store.IdeaFailed, Machine: "box", Dir: "/srv/x", SessionName: "idea-trust007-1",
+		Error: "cloning failed: no such repository"})
+	// A timed-out start whose machine is briefly unreachable is looked at again.
+	st.AddIdea(store.Idea{ID: "idea-trust008", Project: "x", Title: "Old", Status: store.IdeaFailed, Machine: "box", Dir: "/srv/x", SessionName: "idea-trust008-1",
+		Error: "the session on box didn't report in within 10 minutes"})
+	e.s.watchIdeas(e.ctx)
+	fail = false
+	e.s.watchIdeas(e.ctx)
+	e.s.watchIdeas(e.ctx)
+	if i, _, _ := st.GetIdea("idea-trust007"); i.Blocked != "" || !strings.Contains(i.Error, "cloning failed") {
+		t.Fatalf("a placement failure was relabelled: %+v", i)
+	}
+	if i, _, _ := st.GetIdea("idea-trust008"); i.Blocked != blockedTrust || peeks != 2 {
+		t.Fatalf("peeks %d, idea %+v", peeks, i)
+	}
+
+	// A failed idea that didn't wait on the human isn't revived by an
+	// event from its run (Research it, then placement failed).
+	st.AddIdea(store.Idea{ID: "idea-trust009", Project: "x", Title: "R", Route: "research", Status: store.IdeaFailed, Machine: "box", Dir: "/srv/x", SessionName: "idea-trust009-1",
+		Error: "cloning failed"})
+	e.send(t, record.Record{Event: "SessionStart", SessionID: "stale-run", Cwd: "/srv/x", Env: map[string]string{"DOCKET_IDEA": "idea-trust009", "DOCKET_RUN": "idea-trust009-1"}}, ingest.Options{})
+	if i, _, _ := st.GetIdea("idea-trust009"); i.Status != store.IdeaFailed {
+		t.Fatalf("revived: %+v", i)
 	}
 }
