@@ -171,6 +171,27 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 		t.Fatalf("slow redraw answered %q", got)
 	}
 
+	// Claude slower than docket waits: the try gives up without pressing
+	// Enter, and a tap right after never presses a second Down (it would
+	// wrap back to No); it answers once the first Down shows.
+	downWait = time.Second
+	defer func() { downWait = 15 * time.Second }()
+	lag := fmt.Sprintf("idea-l%07d-4", os.Getpid()%10000000)
+	lagAnswer := open(lag, folder, "1.6")
+	if err := TrustRun(lag, folder, home); err == nil {
+		t.Fatal("the first try should give up waiting")
+	}
+	if _, err := os.Stat(lagAnswer); err == nil {
+		t.Fatal("the first try answered")
+	}
+	if err := TrustRun(lag, folder, home); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second) // anything still queued in the pane lands
+	if got, _ := os.ReadFile(lagAnswer); string(got) != trustYes {
+		t.Fatalf("lagging Claude answered %q", got)
+	}
+
 	// TrustBlocked lists what still waits; a gone session says so.
 	other := fmt.Sprintf("idea-u%07d-2", os.Getpid()%10000000)
 	open(other, folder)

@@ -663,8 +663,23 @@ func (s *Server) watchStart(ctx context.Context, i store.Idea, now time.Time) {
 	if m.Mode != "push" && age >= trustCheckAfter && s.checkTrust(ctx, m, i) {
 		return // waits for the human to trust its folder (a push machine says so when it syncs)
 	}
-	if age < ideaStartTimeout || (m.Mode == "push" && s.trustPending(i)) {
-		return // (the human's Trust the folder waits for the laptop to wake)
+	if m.Mode == "push" && s.trustPending(i) {
+		// The human's Trust the folder waits for the laptop to wake: held a
+		// while, then failed with the button kept, so the late answer's
+		// session can still revive it.
+		if age > laptopSilence {
+			s.st.EditIdea(i.ID, func(x *store.Idea) error {
+				if x.Status == store.IdeaStarting && x.SessionID == "" && x.SessionName == i.SessionName {
+					x.Status, x.Blocked = store.IdeaFailed, blockedTrust
+					x.Error = i.Machine + " hasn't synced since you tapped Trust the folder; it answers when it wakes, and the session goes on"
+				}
+				return nil
+			})
+		}
+		return
+	}
+	if age < ideaStartTimeout {
+		return
 	}
 	if m.Mode == "push" {
 		starts, _ := s.st.StartsForIdea(i.ID)

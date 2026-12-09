@@ -23,6 +23,20 @@ type Peek struct {
 	Dir   string `json:"dir,omitempty"` // with "trust": the folder Claude is asking about
 }
 
+var (
+	downWait      = 15 * time.Second // how long a Down may take to show (tests shorten it)
+	downForgotten = 2 * time.Minute  // a Down never seen to land this long ago was lost
+)
+
+// GoneMsg starts the reasons that mean the session itself is gone: only
+// Try again helps.
+const GoneMsg = "the session isn't running any more"
+
+// Gone reports whether a TrustRun error means the session is gone.
+func Gone(msg string) bool {
+	return strings.Contains(msg, GoneMsg) || strings.Contains(msg, "the session exited after the answer")
+}
+
 const (
 	trustYes     = "Yes, I trust this folder"
 	trustNo      = "No, exit"
@@ -65,7 +79,7 @@ func TrustRun(name, dir, home string) error {
 	}
 	switch {
 	case p.State == "gone":
-		return errors.New("the session isn't running any more; Try again starts a new one")
+		return errors.New(GoneMsg + "; Try again starts a new one")
 	case p.State != "trust":
 		return nil // already past it (answered in the terminal, or by an earlier tap)
 	case !sameDir(p.Dir, dir):
@@ -101,19 +115,28 @@ func TrustRun(name, dir, home string) error {
 	}
 	if choice == trustNo {
 		// The cursor wraps, so Down is pressed once and only once: a
-		// second press before Claude redraws would land back on No.
-		if _, err := tmux("send-keys", "-t", target, "Down"); err != nil {
-			return err
+		// second press before Claude redraws would land back on No. A
+		// Down an earlier try pressed and never saw land counts too.
+		marker := filepath.Join(lockDir, name+".trust.down")
+		if info, err := os.Stat(marker); err != nil || time.Since(info.ModTime()) > downForgotten {
+			if _, err := tmux("send-keys", "-t", target, "Down"); err != nil {
+				return err
+			}
+			os.WriteFile(marker, nil, 0o600)
 		}
-		for i := 0; i < 30 && choice == trustNo; i++ {
+		for start := time.Now(); choice == trustNo && time.Since(start) < downWait; {
 			time.Sleep(100 * time.Millisecond)
 			if choice, asking, err = look(); err != nil || !asking {
 				return errors.New("the question changed before it was answered; look at the terminal (tmux attach -t " + name + ")")
 			}
 		}
+		if choice == trustNo {
+			return fmt.Errorf("Claude didn't move to %q; answer it in the terminal (tmux attach -t %s)", trustYes, name)
+		}
+		os.Remove(marker) // it landed
 	}
 	if choice != trustYes {
-		return fmt.Errorf("couldn't select %q; answer it in the terminal (tmux attach -t %s)", trustYes, name)
+		return fmt.Errorf("couldn't tell which choice is selected; answer it in the terminal (tmux attach -t %s)", name)
 	}
 	// Look once more right before Enter: it must still be on Yes.
 	if choice, asking, err = look(); err != nil || !asking || choice != trustYes {

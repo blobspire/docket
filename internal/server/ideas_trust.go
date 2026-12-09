@@ -174,6 +174,9 @@ func (s *Server) trustIdea(ctx context.Context, i store.Idea) error {
 			if x.Status == store.IdeaStarting && x.SessionID == "" && x.SessionName == i.SessionName {
 				x.Status, x.Blocked = store.IdeaFailed, blockedTrust
 				x.Error = "Couldn't answer Claude's trust question: " + err.Error()
+				if sessions.Gone(err.Error()) {
+					x.Blocked = "" // nothing left to answer: Try again
+				}
 			}
 			return nil
 		})

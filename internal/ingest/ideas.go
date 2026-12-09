@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/blobspire/docket/internal/record"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/store"
 )
 
@@ -145,6 +146,9 @@ func sessionTrusted(s *store.Store, r record.Record) error {
 		if i.SessionName == st.Name && i.SessionID == "" && (i.Status == store.IdeaStarting || i.Status == store.IdeaFailed) {
 			i.Status, i.Blocked = store.IdeaFailed, "trust"
 			i.Error = "Couldn't answer Claude's trust question on " + st.Machine + ": " + clip(p.Error, 300)
+			if sessions.Gone(p.Error) {
+				i.Blocked = "" // nothing left to answer: Try again
+			}
 		}
 		return nil
 	})

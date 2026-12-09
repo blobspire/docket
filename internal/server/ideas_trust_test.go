@@ -285,6 +285,16 @@ dir = "/srv/site"
 	if i, _, _ = st.GetIdea("idea-trust006"); i.Status != store.IdeaStarting {
 		t.Fatalf("a pending answer should hold the idea: %+v", i)
 	}
+	// But not forever: after a long sleep it says so, and can be dismissed;
+	// the button stays, and the late answer still goes out.
+	st.EditIdea("idea-trust006", func(x *store.Idea) error {
+		x.StartedAt = time.Now().Add(-laptopSilence - time.Minute).Unix()
+		return nil
+	})
+	e.s.watchIdeas(e.ctx)
+	if i, _, _ = st.GetIdea("idea-trust006"); i.Status != store.IdeaFailed || i.Blocked != blockedTrust || !strings.Contains(i.Error, "hasn't synced") {
+		t.Fatalf("after a long sleep: %+v", i)
+	}
 	reply, _ = e.s.Receive("mac", strings.NewReader(`{"_cursor":"","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
 	if len(reply.Starts) != 1 || reply.Starts[0].Op != "trust" {
 		t.Fatalf("handed out = %+v", reply.Starts)
@@ -341,5 +351,39 @@ mode = "local"
 	e.send(t, record.Record{Event: "SessionStart", SessionID: "stale-run", Cwd: "/srv/x", Env: map[string]string{"DOCKET_IDEA": "idea-trust009", "DOCKET_RUN": "idea-trust009-1"}}, ingest.Options{})
 	if i, _, _ := st.GetIdea("idea-trust009"); i.Status != store.IdeaFailed {
 		t.Fatalf("revived: %+v", i)
+	}
+}
+
+// The session itself is gone: no Trust the folder button that can't work.
+func TestTrustAnswerForAGoneSessionOffersTryAgain(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "box"
+mode = "local"
+[[lead]]
+name = "site"
+machine = "box"
+dir = "/srv/site"
+`)
+	st := e.s.st
+	e.captureStarts()
+	e.s.peekFn = func(ctx context.Context, m Machine, name string) (sessions.Peek, error) {
+		return sessions.Peek{State: "trust", Dir: "/srv/site"}, nil
+	}
+	e.s.trustFn = func(ctx context.Context, m Machine, name, dir string) error {
+		return errors.New(sessions.GoneMsg + "; Try again starts a new one")
+	}
+	st.EnsureProject("site", "")
+	addIdea(t, e, "idea-trust010", "site", "research")
+	e.s.placeIdeas(e.ctx)
+	st.EditIdea("idea-trust010", func(x *store.Idea) error { x.StartedAt = time.Now().Add(-time.Minute).Unix(); return nil })
+	e.s.watchIdeas(e.ctx)
+	form(e, "/idea/idea-trust010/trust")
+	i, _, _ := st.GetIdea("idea-trust010")
+	if i.Status != store.IdeaFailed || i.Blocked != "" || !strings.Contains(i.Error, "Try again") {
+		t.Fatalf("idea = %+v", i)
+	}
+	if body := get(e, "/ideas"); strings.Contains(body, "/idea/idea-trust010/trust") {
+		t.Fatal("a dead Trust the folder button")
 	}
 }
