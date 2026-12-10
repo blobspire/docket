@@ -369,6 +369,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	case "session.started":
 		return sessionStarted(s, r)
 
+	case "session.trusted":
+		return sessionTrusted(s, r)
+
 	case "job.register", "job.beat", "job.done":
 		var j struct {
 			Name   string `json:"name"`

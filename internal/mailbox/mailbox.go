@@ -102,6 +102,28 @@ func (b Box) PendingLoud(sid string) bool {
 	return false
 }
 
+// LoudWaiting reports how long the oldest delivery that should wake the
+// session has been waiting (0 if there is none).
+func (b Box) LoudWaiting(sid string) time.Duration {
+	if !safe.MatchString(sid) {
+		return 0
+	}
+	ents, _ := os.ReadDir(b.inbox(sid))
+	var oldest time.Duration
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasSuffix(n, ".json") || strings.HasSuffix(n, ".q.json") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			if age := time.Since(info.ModTime()); age > oldest {
+				oldest = age
+			}
+		}
+	}
+	return oldest
+}
+
 // Claim takes every waiting delivery for a session, oldest first.
 func (b Box) Claim(sid string) ([]Delivery, error) {
 	if !safe.MatchString(sid) {
@@ -140,6 +162,24 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 		}
 	}
 	return out, nil
+}
+
+// Unclaim puts claimed deliveries back, for when handing them over failed.
+func (b Box) Unclaim(sid string, ds []Delivery) {
+	if !safe.MatchString(sid) {
+		return
+	}
+	for _, d := range ds {
+		if !safe.MatchString(d.ID) {
+			continue
+		}
+		name := d.ID + ".json"
+		if d.Quiet {
+			name = d.ID + ".q.json"
+		}
+		os.MkdirAll(b.inbox(sid), 0o700)
+		os.Rename(filepath.Join(b.claimed(sid), name), filepath.Join(b.inbox(sid), name))
+	}
 }
 
 // Text joins deliveries into one message for the session.

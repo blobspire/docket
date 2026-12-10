@@ -397,6 +397,7 @@ var added = []struct{ table, column, ddl string }{
 	{"deliveries", "question", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"ideas", "want", "TEXT NOT NULL DEFAULT ''"},
+	{"ideas", "blocked", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {

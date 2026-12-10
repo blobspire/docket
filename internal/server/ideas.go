@@ -609,7 +609,7 @@ func sameRemote(a, b string) bool {
 
 func (s *Server) watchIdeas(ctx context.Context) {
 	ideas, err := s.st.Ideas(store.IdeaStarting, store.IdeaResearching, store.IdeaBuilding, store.IdeaProposed,
-		store.IdeaBuilt, store.IdeaSaved, store.IdeaDismissed)
+		store.IdeaBuilt, store.IdeaSaved, store.IdeaDismissed, store.IdeaFailed)
 	if err != nil {
 		return
 	}
@@ -622,7 +622,9 @@ func (s *Server) watchIdeas(ctx context.Context) {
 		}
 		switch i.Status {
 		case store.IdeaStarting:
-			s.watchStart(i, now)
+			s.watchStart(ctx, i, now)
+		case store.IdeaFailed:
+			s.recheckFailedStart(ctx, i)
 		case store.IdeaResearching, store.IdeaBuilding:
 			if has && sess.State == "ended" && sess.EndedAt > 0 && now.Sub(time.Unix(sess.EndedAt, 0)) > 2*time.Minute {
 				what := "before it proposed anything"
@@ -652,11 +654,33 @@ func (s *Server) watchIdeas(ctx context.Context) {
 }
 
 // watchStart notices a start that never became a session.
-func (s *Server) watchStart(i store.Idea, now time.Time) {
-	if i.SessionID != "" || now.Sub(time.Unix(i.StartedAt, 0)) < ideaStartTimeout {
+func (s *Server) watchStart(ctx context.Context, i store.Idea, now time.Time) {
+	if i.SessionID != "" {
 		return
 	}
+	age := now.Sub(time.Unix(i.StartedAt, 0))
 	m, _ := s.cfg.Machine(i.Machine)
+	if m.Mode != "push" && age >= trustCheckAfter && s.checkTrust(ctx, m, i) {
+		return // waits for the human to trust its folder (a push machine says so when it syncs)
+	}
+	if m.Mode == "push" && s.trustPending(i) {
+		// The human's Trust the folder waits for the laptop to wake: held a
+		// while, then failed with the button kept, so the late answer's
+		// session can still revive it.
+		if age > laptopSilence {
+			s.st.EditIdea(i.ID, func(x *store.Idea) error {
+				if x.Status == store.IdeaStarting && x.SessionID == "" && x.SessionName == i.SessionName {
+					x.Status, x.Blocked = store.IdeaFailed, blockedTrust
+					x.Error = i.Machine + " hasn't synced since you tapped Trust the folder; it answers when it wakes, and the session goes on"
+				}
+				return nil
+			})
+		}
+		return
+	}
+	if age < ideaStartTimeout {
+		return
+	}
 	if m.Mode == "push" {
 		starts, _ := s.st.StartsForIdea(i.ID)
 		found := false
@@ -871,6 +895,8 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		})
 		s.kickIdeas()
 		return err
+	case "trust":
+		return s.trustIdea(ctx, i)
 	case "retry":
 		if i.Status != store.IdeaFailed {
 			return errors.New("only a failed idea can be retried")

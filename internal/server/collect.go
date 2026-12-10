@@ -351,6 +351,10 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	}
 	if starts, err := s.st.Starts(machine, "pending"); err == nil {
 		for _, st := range starts {
+			if st.Op == "trust" && !s.trustStillWanted(st) {
+				s.st.ExpireStart(st.ID) // the idea was dismissed, saved or started afresh meanwhile
+				continue
+			}
 			if s.st.StartSent(st.ID) { // handed out once, even if two syncs overlap
 				reply.Starts = append(reply.Starts, StartCmd{ID: st.ID, Op: st.Op, Name: st.Name, Cwd: st.Cwd, Idea: st.IdeaID, Prompt: st.Prompt, Args: st.Args})
 			}
