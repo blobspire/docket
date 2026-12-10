@@ -41,6 +41,11 @@ func TestTrustScreenIsRecognised(t *testing.T) {
 	if c := trustChoice(moved); c != trustYes {
 		t.Fatalf("choice after Down = %q", c)
 	}
+	// Claude Code 2.1.341 writes the hint in lowercase.
+	lower := strings.Replace(realTrustScreen, "Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel", 1)
+	if dir, ok := trustScreen(lower); !ok || dir != "/home/cole/code/git/docket" || trustChoice(lower) != trustNo {
+		t.Fatalf("2.1.341's screen: %q, %v", dir, ok)
+	}
 	for _, s := range []string{
 		"❯ \n  ⏵⏵ auto mode on",                       // a running session
 		"I'll check whether Yes, I trust this folder", // words in a conversation
