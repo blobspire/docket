@@ -132,11 +132,12 @@ func CheckTmux(pane string) error {
 	if !paneRe.MatchString(pane) {
 		return fmt.Errorf("bad pane id %q", pane)
 	}
-	info, err := tmux("display-message", "-p", "-t", pane, "#{session_attached}\t#{pane_pid}\t#{pane_dead}")
+	// "|", not a tab, which some clients print as "_" (see tmux()).
+	info, err := tmux("display-message", "-p", "-t", pane, "#{session_attached}|#{pane_pid}|#{pane_dead}")
 	if err != nil {
 		return fmt.Errorf("pane %s: %w", pane, err)
 	}
-	f := strings.Split(strings.TrimRight(info, "\r\n"), "\t")
+	f := strings.Split(strings.TrimRight(info, "\r\n"), "|")
 	if len(f) != 3 {
 		return fmt.Errorf("pane %s: unexpected tmux output %q", pane, info)
 	}
@@ -300,7 +301,10 @@ func visibleText(line string, keepDim bool) string {
 
 func tmux(args ...string) (string, error) {
 	var out, errb bytes.Buffer
-	c := exec.Command(Tmux(), args...)
+	// -u: a client outside tmux without a UTF-8 locale (docket sync under
+	// launchd) otherwise writes a tab or other control character in a
+	// format as "_".
+	c := exec.Command(Tmux(), append([]string{"-u"}, args...)...)
 	c.Stdout, c.Stderr = &out, &errb
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("tmux %s: %v %s", args[0], err, strings.TrimSpace(errb.String()))
