@@ -775,8 +775,14 @@ func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		b.still()
 		open()
+		// The first press is on the old options: the page doesn't get the
+		// change until that press has been refused, however slow it is.
+		b.slowly("/act", 300)
+		b.fail.Store(true)
 		b.change(id, `options='["Delete them","Keep them"]'`)
 		b.click(`.sheet [data-option="0"]`)
+		b.until("it's refused", `window.came`)
+		b.fail.Store(false)
 		b.until("the options change, under the pointer", optionsText+` === "Delete them,Keep them"`)
 		b.js(`document.querySelector('.sheet [data-option="0"]').click()`)
 		b.until("it says to look", `document.body.innerText.includes("This just changed")`)
@@ -989,6 +995,7 @@ func TestPageWordsTypedBesideTheOldQuestion(t *testing.T) {
 			open()
 			b.click(".sheet [data-reply-open]")
 			x, y := b.at(`.sheet [data-part="dk-answer"] textarea`)
+			b.pointer("mouseMoved", x, y, 0) // on the dock before anything changes
 			b.change(id, `options='["Delete them","Keep them"]'`)
 			for i := range 12 { // the pointer moves over the dock
 				b.pointer("mouseMoved", x+float64(i%3), y, 0)
