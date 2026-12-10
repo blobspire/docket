@@ -607,6 +607,7 @@
     if ((el = t.closest("[data-help]"))) return toggleHelp();
     if (t.closest("[data-help-close]") || (t.classList.contains("help") && downOn === t)) { $(".help").hidden = true; return; }
     if ((el = t.closest("[data-refresh]"))) return refresh(true);
+    if ((el = t.closest("[data-code-copy]"))) return copyCode(el);
     if ((el = t.closest("[data-copy]"))) return copy(el.dataset.copy);
     if ((el = t.closest("[data-collect]"))) {
       fetch("/api/collect", { method: "POST", headers: { "X-Requested-With": "fetch" } }).then(() => toast("Collecting…"));
@@ -666,6 +667,21 @@
   const copy = async (text) => {
     try { await navigator.clipboard.writeText(text); toast("Copied"); }
     catch (_) { prompt("Copy this:", text); }
+  };
+  // A code block's button copies its text and shows a tick for a moment.
+  const copyCode = async (b) => {
+    const text = ($("pre", b.closest(".code"))?.textContent || "").replace(/\n$/, "");
+    try { await navigator.clipboard.writeText(text); }
+    catch (_) { return prompt("Copy this:", text); }
+    const mark = (done) => {
+      b.classList.toggle("done", done);
+      $("use", b).setAttribute("href", done ? "#i-check" : "#i-copy");
+      b.title = done ? "Copied" : "Copy";
+      b.setAttribute("aria-label", b.title);
+    };
+    mark(true);
+    clearTimeout(b.tick);
+    b.tick = setTimeout(() => mark(false), 1500);
   };
 
   document.addEventListener("submit", (e) => {

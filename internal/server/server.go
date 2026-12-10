@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/ingest"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/store"
 )
 
@@ -41,6 +42,10 @@ type Server struct {
 	cloning chan struct{}
 	// startFn starts a session on a local or pull machine (tests replace it).
 	startFn func(ctx context.Context, m Machine, prompt string, args []string) error
+	// peekFn and trustFn look at and answer an idea session's screen on a
+	// local or pull machine (tests replace them).
+	peekFn  func(ctx context.Context, m Machine, name string) (sessions.Peek, error)
+	trustFn func(ctx context.Context, m Machine, name, dir string) error
 	// hold is how long a delivery carrying the human's decision waits before
 	// it goes out (undoHold; tests set 0).
 	hold time.Duration

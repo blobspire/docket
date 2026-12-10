@@ -134,6 +134,17 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 			}
 			return nil, sessions.Stop(flags["--name"])
 		}
+		if len(args) > 1 && args[1] == "peek" {
+			p, err := sessions.PeekRun(flags["--name"])
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(p)
+		}
+		if len(args) > 1 && args[1] == "trust" {
+			home, _ := os.UserHomeDir()
+			return nil, sessions.TrustRun(flags["--name"], flags["--cwd"], home)
+		}
 	}
 	return nil, fmt.Errorf("unsupported local command %v", args)
 }

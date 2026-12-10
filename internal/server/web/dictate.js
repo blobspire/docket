@@ -530,7 +530,7 @@
       const res = await post(url, body);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) toast(j.error || "That didn't work", { err: true });
-      else toast(({ send: "Sent: an agent is on it.", retry: "Trying again.", anywhere: "docket will pick a machine.", delete: "Deleted.", research: "An agent will research it.", build: "An agent will build it.", save: "Saved for later.", dismiss: "Dismissed." })[url.split("/").pop()] || "Done.");
+      else toast(({ send: "Sent: an agent is on it.", retry: "Trying again.", trust: "Trusted: the session is starting.", anywhere: "docket will pick a machine.", delete: "Deleted.", research: "An agent will research it.", build: "An agent will build it.", save: "Saved for later.", dismiss: "Dismissed." })[url.split("/").pop()] || "Done.");
     } catch (_) {
       toast("docket isn't reachable right now", { err: true });
     }

@@ -83,7 +83,8 @@
         <button type="submit" class="sb{{if eq .Status "saved"}} pri{{end}}">Research it</button>
         <button type="submit" class="sb" formaction="/idea/{{.ID}}/build">Just build it</button>
       {{end}}
-      {{if eq .Status "failed"}}<button type="submit" class="sb pri" formaction="/idea/{{.ID}}/retry">Try again</button>{{end}}
+      {{if and (eq .Status "failed") (eq .Blocked "trust")}}<button type="submit" class="sb pri" formaction="/idea/{{.ID}}/trust">Trust the folder</button>{{end}}
+      {{if eq .Status "failed"}}<button type="submit" class="sb{{if ne .Blocked "trust"}} pri{{end}}" formaction="/idea/{{.ID}}/retry">Try again</button>{{end}}
       {{if .Anywhere}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/anywhere">Run anywhere</button>{{end}}
       {{if or (eq .Status "queued") (eq .Status "waiting_machine") (eq .Status "failed") (eq .Status "dismissed")}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/save">Save for later</button>{{end}}
       {{if or (eq .Status "saved") (eq .Status "queued") (eq .Status "waiting_machine") (eq .Status "failed") (eq .Status "proposed")}}<button type="submit" class="sb" formaction="/idea/{{.ID}}/dismiss">Dismiss</button>{{end}}
