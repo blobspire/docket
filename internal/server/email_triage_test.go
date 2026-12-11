@@ -319,22 +319,24 @@ func TestNotWorthItNotesStayWithTriage(t *testing.T) {
 }
 
 // Every line's text starts in the same place, however long its account's
-// label is, beside the buttons (wide) or above them (a phone).
+// label is: where an action row's does, or on a phone, beside the label.
 func TestPageDigestLinesUp(t *testing.T) {
 	e, addr, f := triageEnv(t)
-	mailtest.Append(t, addr, "INBOX", msg("d1@x", "Registrar <reg@vt.edu>", "me@example.com", "Course requests", "Course requests open Monday.", dated(at(2*time.Hour))), at(2*time.Hour))
-	mailtest.Append(t, addr, "INBOX", msg("d2@x", "News <news@x.org>", "me@example.com", "Weekly news", "Stuff.", dated(at(time.Hour))), at(time.Hour))
+	mailtest.Append(t, addr, "INBOX", msg("d1@x", "Registrar <reg@vt.edu>", "me@example.com", "Course requests", "Course requests open Monday.", dated(at(3*time.Hour))), at(3*time.Hour))
+	mailtest.Append(t, addr, "INBOX", msg("d2@x", "News <news@x.org>", "me@example.com", "Weekly news", "Stuff.", dated(at(2*time.Hour))), at(2*time.Hour))
+	mailtest.Append(t, addr, "INBOX", msg("d3@x", "Nancy <nancy@example.org>", "me@example.com", "Undo?", "Can we undo it?", dated(at(time.Hour))), at(time.Hour))
 	f.answer(`{"structured_output":{"threads":[{"key":"T1","verdict":"digest","line":"Course requests open Monday; today is the last day to see your advisor before they do","why":"deadline","project":"","work":""},
-		{"key":"T2","verdict":"digest","line":"Weekly news","why":"news","project":"","work":""}]}}`)
+		{"key":"T2","verdict":"digest","line":"Weekly news","why":"news","project":"","work":""},
+		{"key":"T3","verdict":"reply","line":"Reply to Nancy: can it be undone?","why":"She asked.","project":"","work":""}]}}`)
 	e.s.emailPass(e.ctx, "test")
 	b := newBrowser(t, e)
-	for _, width := range []int{1200, 390} {
+	for width, of := range map[int]string{1200: ".dig .dg-t, .dig .dg-m, #email .row .t", 390: ".dig .dg-t, .dig .dg-m"} {
 		b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 800, "deviceScaleFactor": 1, "mobile": false})
 		b.call("Page.navigate", map[string]any{"url": b.url + "/"})
-		b.until("the digest shows", `document.readyState === "complete" && document.querySelectorAll(".dig .dg").length === 2`)
+		b.until("the email shows", `document.readyState === "complete" && document.querySelectorAll(".dig .dg").length === 2 && document.querySelectorAll("#email .row").length === 1`)
 		if got := b.js(`(() => { document.querySelectorAll(".dig .dg-a").forEach((a, i) => { a.textContent = ["VT", "Gmail"][i]; });
-			return [".dg-t", ".dg-m", ".dg-q"].map((c) => new Set([...document.querySelectorAll(".dig " + c)].map((e) => Math.round(e.getBoundingClientRect().left))).size).join(); })()`); got != "1,1,1" {
-			t.Errorf("%d wide: the lines, their senders and their buttons start at %s different places", width, got)
+			return [...new Set([...document.querySelectorAll("` + of + `")].map((e) => Math.round(e.getBoundingClientRect().left)))].join(); })()`); got == "" || strings.Contains(got, ",") {
+			t.Errorf("%d wide: the text of %s starts at %s", width, of, got)
 		}
 		if got := b.js(`document.documentElement.scrollWidth - innerWidth`); got != "0" {
 			t.Errorf("%d wide: the page is %s too wide", width, got)
