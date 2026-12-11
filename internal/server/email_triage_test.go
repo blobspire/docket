@@ -338,7 +338,7 @@ func TestPageDigestLinesUp(t *testing.T) {
 			return [...new Set([...document.querySelectorAll("` + of + `")].map((e) => Math.round(e.getBoundingClientRect().left)))].join(); })()`); got == "" || strings.Contains(got, ",") {
 			t.Errorf("%d wide: the text of %s starts at %s", width, of, got)
 		}
-		if got := b.js(`document.documentElement.scrollWidth - innerWidth`); got != "0" {
+		if got := b.js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`); got != "0" {
 			t.Errorf("%d wide: the page is %s too wide", width, got)
 		}
 	}
