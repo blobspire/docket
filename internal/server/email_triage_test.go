@@ -264,6 +264,10 @@ func TestNotWorthItNotesStayWithTriage(t *testing.T) {
 	if !strings.Contains(body, `data-thread="`+ladr+`"`) || !strings.Contains(body, `data-email-act="noise"`) || !strings.Contains(body, `data-email="Optional: why didn`) {
 		t.Fatalf("digest line or note popup missing:\n%s", body)
 	}
+	// Read sits where Done does on an item's row: first, then "Not worth it".
+	if !regexp.MustCompile(`(?s)aria-label="Digest actions">\s*<button[^>]* data-email-act="read".*?data-email-act="noise".*?data-email-act="reply"`).MatchString(body) {
+		t.Fatalf("a digest line's buttons should run Read, Not worth it, Needs a reply:\n%s", body)
+	}
 	annT, _ := e.s.st.Thread(ann)
 	if !regexp.MustCompile(`<div class="row[^"]*" data-id="` + annT.ItemID + `"[^>]* data-email>`).MatchString(body) {
 		t.Fatalf("the email reply's row should say it's email:\n%s", body)
