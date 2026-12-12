@@ -420,44 +420,7 @@ Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its pa
 			b.WriteString("\n\n")
 		}
 	}
-	fmt.Fprintf(&b, "## The thread\n\nBEGIN EMAIL %s\n", nonce)
-	if t.Work != "" {
-		// Written by the sorting model from the email, so fenced with it.
-		fmt.Fprintf(&b, "(Sorting noted it may ask for: %s)\n", strings.ReplaceAll(oneLine(t.Work, 400), nonce, ""))
-	}
-	msgs, _ := s.st.ThreadMessages(t.Account, t.Thread)
-	if len(msgs) > 12 {
-		fmt.Fprintf(&b, "(%d earlier messages not shown)\n", len(msgs)-12)
-		msgs = msgs[len(msgs)-12:]
-	}
-	for i, m := range msgs {
-		who := m.From.Display() + " <" + m.From.Email + ">"
-		if m.FromMe {
-			who = youWrote(person, m)
-		}
-		fmt.Fprintf(&b, "\n--- %s · %s ---\nTo: %s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Mon Jan 2 2006 15:04"), addrLine(m.To, a))
-		if len(m.Cc) > 0 {
-			fmt.Fprintf(&b, "Cc: %s\n", addrLine(m.Cc, a))
-		}
-		limit := 3000
-		if i == len(msgs)-1 {
-			limit = 15000
-		}
-		b.WriteString(strings.ReplaceAll(clipRunes(stripQuoted(m.Text), limit), nonce, "") + "\n")
-	}
-	fmt.Fprintf(&b, "END EMAIL %s\n\n", nonce)
-	if hist, _ := s.st.SenderHistory(t.Account, t.From.Email, t.Thread, 6); len(hist) > 0 {
-		fmt.Fprintf(&b, "## Earlier email with %s (newest first)\n\nBEGIN EMAIL %s\n", t.From.Display(), nonce)
-		for _, m := range hist {
-			who := m.From.Display()
-			if m.FromMe {
-				who = youWrote(person, m)
-			}
-			fmt.Fprintf(&b, "\n--- %s · %s · %s ---\n%s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Jan 2 2006"), oneLine(m.Subject, 120),
-				strings.ReplaceAll(clipRunes(stripQuoted(m.Text), 1200), nonce, ""))
-		}
-		fmt.Fprintf(&b, "END EMAIL %s\n\n", nonce)
-	}
+	s.writeThread(&b, t, a, nonce)
 	// What each part came from, said only where it's true: their own
 	// edits, the changes they asked for, and docket's note about the work
 	// an email asked for (never passed off as theirs).
@@ -489,9 +452,53 @@ Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its pa
 	return b.String()
 }
 
+// writeThread writes a thread, and earlier email with its sender, into a
+// prompt for the locked-down email agent, fenced as data with nonce.
+func (s *Server) writeThread(b *strings.Builder, t store.EmailThread, a mail.Account, nonce string) {
+	person := s.cfg.Person
+	fmt.Fprintf(b, "## The thread\n\nBEGIN EMAIL %s\n", nonce)
+	if t.Work != "" {
+		// Written by the sorting model from the email, so fenced with it.
+		fmt.Fprintf(b, "(Sorting noted it may ask for: %s)\n", strings.ReplaceAll(oneLine(t.Work, 400), nonce, ""))
+	}
+	msgs, _ := s.st.ThreadMessages(t.Account, t.Thread)
+	if len(msgs) > 12 {
+		fmt.Fprintf(b, "(%d earlier messages not shown)\n", len(msgs)-12)
+		msgs = msgs[len(msgs)-12:]
+	}
+	for i, m := range msgs {
+		who := m.From.Display() + " <" + m.From.Email + ">"
+		if m.FromMe {
+			who = youWrote(person, m)
+		}
+		fmt.Fprintf(b, "\n--- %s · %s ---\nTo: %s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Mon Jan 2 2006 15:04"), addrLine(m.To, a))
+		if len(m.Cc) > 0 {
+			fmt.Fprintf(b, "Cc: %s\n", addrLine(m.Cc, a))
+		}
+		limit := 3000
+		if i == len(msgs)-1 {
+			limit = 15000
+		}
+		b.WriteString(strings.ReplaceAll(clipRunes(stripQuoted(m.Text), limit), nonce, "") + "\n")
+	}
+	fmt.Fprintf(b, "END EMAIL %s\n\n", nonce)
+	if hist, _ := s.st.SenderHistory(t.Account, t.From.Email, t.Thread, 6); len(hist) > 0 {
+		fmt.Fprintf(b, "## Earlier email with %s (newest first)\n\nBEGIN EMAIL %s\n", t.From.Display(), nonce)
+		for _, m := range hist {
+			who := m.From.Display()
+			if m.FromMe {
+				who = youWrote(person, m)
+			}
+			fmt.Fprintf(b, "\n--- %s · %s · %s ---\n%s\n", who, time.Unix(m.Date, 0).In(s.cfg.loc).Format("Jan 2 2006"), oneLine(m.Subject, 120),
+				strings.ReplaceAll(clipRunes(stripQuoted(m.Text), 1200), nonce, ""))
+		}
+		fmt.Fprintf(b, "END EMAIL %s\n\n", nonce)
+	}
+}
+
 // emailIdeaMark is the Reason of an idea docket filed from an email: its
 // build session is told the plan came from an email and was approved.
-const emailIdeaMark = "email:"
+const emailIdeaMark = store.EmailIdeaMark
 
 // afterDraft files the work a draft says the email needs as an ordinary
 // idea proposal in its project (Build it / Save for later), linked to the
@@ -536,9 +543,7 @@ func (s *Server) afterDraft(t store.EmailThread, d store.Draft) {
 
 // isEmailIdea reports an idea docket filed from an email (never a dictated
 // one: those always have a dictation).
-func isEmailIdea(i store.Idea) bool {
-	return i.DictationID == "" && strings.HasPrefix(i.Reason, emailIdeaMark)
-}
+func isEmailIdea(i store.Idea) bool { return i.FromEmail() }
 
 // emailProposal reports the one thing about email work that's special: the
 // proposal item docket itself filed for an email idea, which no session
@@ -558,11 +563,17 @@ func codeBlock(t string) string {
 	return fence + "text\n" + t + "\n" + fence + "\n"
 }
 
+// approvedBuild reports that the human's answer to a proposal was to build it.
+func approvedBuild(it store.Item) bool {
+	return strings.HasPrefix(it.Answer, "Chose: "+ProposeBuild) || strings.HasPrefix(it.Answer, "Approved.")
+}
+
 // startEmailBuilds starts the build for an email proposal whose Build it is
 // older than the Undo window (an Undo inside it starts nothing). The build
-// session gets the approved plan only.
+// session gets the approved plan only. Work that's built is only built again
+// if they say so again.
 func (s *Server) startEmailBuilds() {
-	ideas, err := s.st.EmailIdeasProposed(emailIdeaMark)
+	ideas, err := s.st.EmailIdeasToBuild()
 	if err != nil {
 		return
 	}
@@ -571,20 +582,15 @@ func (s *Server) startEmailBuilds() {
 			continue
 		}
 		it, ok, _ := s.st.GetItem(i.ItemID)
-		if !ok || !emailProposal(it, i) || i.SessionID != "" || it.Status != "answered" ||
-			!strings.HasPrefix(it.Answer, "Chose: "+ProposeBuild) && !strings.HasPrefix(it.Answer, "Approved.") {
+		if !ok || !emailProposal(it, i) || i.Status == store.IdeaProposed && i.SessionID != "" || it.Status != "answered" || !approvedBuild(it) {
 			continue
 		}
 		if time.Since(time.Unix(it.AnsweredAt, 0)) < s.hold {
 			continue
 		}
-		s.st.EditIdea(i.ID, func(x *store.Idea) error {
-			if x.Status != store.IdeaProposed {
-				return nil
-			}
-			x.Status, x.Route, x.SessionID, x.Error = store.IdeaQueued, "build", "", ""
-			return nil
-		})
+		if err := s.st.QueueBuild(i, it); err != nil {
+			s.log.Printf("idea %s: queue its build: %v", i.ID, err)
+		}
 		s.kickIdeas()
 	}
 }

@@ -167,6 +167,16 @@ func (s *Store) DeliveredBySession(projectKey, k, session string, anyProject boo
 	return Item{}, false
 }
 
+// CurrentByKey finds the latest item with exactly this dedupe key that isn't
+// closed.
+func (s *Store) CurrentByKey(key string) (Item, bool) {
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key=? AND status IN ('maybe','open','snoozed','answered','delivered') ORDER BY updated_at DESC, rowid DESC LIMIT 1`, key)
+	if len(rs) == 0 {
+		return Item{}, false
+	}
+	return rs[0], true
+}
+
 // DeliveredOnMachine finds an item with a delivered answer filed with
 // exactly this project-scoped key from the same machine within a week (a
 // session that was cleared or resumed under a new id). Never by the bare

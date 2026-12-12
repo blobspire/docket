@@ -58,14 +58,15 @@ type Dictation struct {
 	AutoSend                                                                  bool
 	Attempts                                                                  int
 	CreatedAt, UpdatedAt, SentAt                                              int64
+	AskItem, AskTo                                                            string // a question about this item (for this agent), not an idea
 }
 
-const dictCols = `id, login, source, status, audio_sha, audio_ms, next_seq, transcript, text, project_hint, auto_send, error, attempts, created_at, updated_at, sent_at`
+const dictCols = `id, login, source, status, audio_sha, audio_ms, next_seq, transcript, text, project_hint, auto_send, error, attempts, created_at, updated_at, sent_at, ask_item, ask_to`
 
 func scanDict(sc interface{ Scan(...any) error }) (Dictation, error) {
 	var d Dictation
 	var auto int
-	err := sc.Scan(&d.ID, &d.Login, &d.Source, &d.Status, &d.AudioSHA, &d.AudioMS, &d.NextSeq, &d.Transcript, &d.Text, &d.ProjectHint, &auto, &d.Error, &d.Attempts, &d.CreatedAt, &d.UpdatedAt, &d.SentAt)
+	err := sc.Scan(&d.ID, &d.Login, &d.Source, &d.Status, &d.AudioSHA, &d.AudioMS, &d.NextSeq, &d.Transcript, &d.Text, &d.ProjectHint, &auto, &d.Error, &d.Attempts, &d.CreatedAt, &d.UpdatedAt, &d.SentAt, &d.AskItem, &d.AskTo)
 	d.AutoSend = auto != 0
 	return d, err
 }
@@ -76,8 +77,8 @@ func (s *Store) AddDictation(d Dictation) error {
 	if d.CreatedAt == 0 {
 		d.CreatedAt = t
 	}
-	_, err := s.DB.Exec(`INSERT INTO dictations(`+dictCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.CreatedAt, t, d.SentAt)
+	_, err := s.DB.Exec(`INSERT INTO dictations(`+dictCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.CreatedAt, t, d.SentAt, d.AskItem, d.AskTo)
 	if err == nil {
 		s.bumpIdeas()
 	}
@@ -114,8 +115,8 @@ func (s *Store) EditDictation(id string, fn func(*Dictation) error) (Dictation, 
 	}
 	d.UpdatedAt = now()
 	if _, err := tx.Exec(`UPDATE dictations SET login=?, source=?, status=?, audio_sha=?, audio_ms=?, next_seq=?, transcript=?, text=?, project_hint=?,
-		auto_send=?, error=?, attempts=?, updated_at=?, sent_at=? WHERE id=?`,
-		d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.UpdatedAt, d.SentAt, d.ID); err != nil {
+		auto_send=?, error=?, attempts=?, updated_at=?, sent_at=?, ask_to=? WHERE id=?`,
+		d.Login, d.Source, d.Status, d.AudioSHA, d.AudioMS, d.NextSeq, d.Transcript, d.Text, d.ProjectHint, boolInt(d.AutoSend), d.Error, d.Attempts, d.UpdatedAt, d.SentAt, d.AskTo, d.ID); err != nil {
 		return d, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -243,6 +244,18 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 		return Idea{}, err
 	}
 	defer tx.Rollback()
+	i, err := editIdea(tx, id, fn)
+	if err != nil {
+		return i, err
+	}
+	if err := tx.Commit(); err != nil {
+		return i, err
+	}
+	s.bumpIdeas()
+	return i, nil
+}
+
+func editIdea(tx *sql.Tx, id string, fn func(*Idea) error) (Idea, error) {
 	i, err := scanIdea(tx.QueryRow(`SELECT `+ideaCols+` FROM ideas WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Idea{}, errors.New("no such idea")
@@ -271,10 +284,6 @@ func (s *Store) EditIdea(id string, fn func(*Idea) error) (Idea, error) {
 		i.SessionID, i.ItemID, i.Note, i.Error, i.Attempts, i.UpdatedAt, i.StartedAt, i.EndedAt, i.StoppedAt, i.ResetAt, i.Want, i.Blocked, i.ID); err != nil {
 		return i, err
 	}
-	if err := tx.Commit(); err != nil {
-		return i, err
-	}
-	s.bumpIdeas()
 	return i, nil
 }
 
@@ -353,11 +362,29 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 		return false, nil
 	}
 	i, ok, err := s.GetIdea(ideaID)
-	if err != nil || !ok || i.SessionID == sessionID || i.SessionID != "" {
+	if err != nil || !ok {
 		return false, err
+	}
+	if run == "" && i.FromEmail() { // an older client doesn't say: it's the one that was current when it first reported in
+		s.DB.QueryRow(`SELECT run FROM sessions WHERE id=? AND idea=?`, sessionID, ideaID).Scan(&run)
+		if run == "" && i.SessionName != "" && machine == i.Machine {
+			run = i.SessionName
+			if _, err := s.DB.Exec(`UPDATE sessions SET run=? WHERE id=? AND idea=?`, run, sessionID, ideaID); err != nil {
+				return false, err
+			}
+		}
+	}
+	if i.SessionID != "" {
+		return false, nil
 	}
 	if run != "" && i.SessionName != "" && run != i.SessionName {
 		return false, nil // an earlier run of this idea; the current one is another session
+	}
+	if i.SessionName != "" && i.Machine != "" && machine != i.Machine {
+		return false, nil // not where docket started it
+	}
+	if s.CalledOff(Session{ID: sessionID, Idea: ideaID, Run: run}) {
+		return false, nil // it can't take up what was called off
 	}
 	_, err = s.EditIdea(ideaID, func(i *Idea) error {
 		if i.SessionID != "" {
@@ -384,6 +411,19 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	return err == nil, err
 }
 
+// EmailIdeaMark starts the Reason of an idea docket filed from an email.
+const EmailIdeaMark = "email:"
+
+// FromEmail reports an idea docket filed from an email (never a dictated
+// one: those always have a dictation).
+func (i Idea) FromEmail() bool {
+	return i.DictationID == "" && strings.HasPrefix(i.Reason, EmailIdeaMark)
+}
+
+// EmailProposal, with an item's id, marks a proposal for an idea filed from
+// an email, for good (the idea moves on to its next one).
+const EmailProposal = "email-proposal:"
+
 func (s *Store) bumpIdeas() {
 	s.DB.Exec(`INSERT INTO kv(k, v) VALUES ('ideas:version', '1') ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT)`)
 }
@@ -391,7 +431,7 @@ func (s *Store) bumpIdeas() {
 // Version changes whenever the queue or the ideas do: the web pages poll it
 // to refresh in place.
 func (s *Store) Version() string {
-	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.progressDigest()
+	return s.QueueDigest() + "." + s.Get("ideas:version") + "." + s.Get("email:bump") + "." + s.talkDigest() + "." + s.progressDigest()
 }
 
 // ---- where a project's code lives -----------------------------------------
@@ -539,6 +579,14 @@ func (s *Store) StartSent(id string) bool {
 	return n > 0
 }
 
+// StartPending reports a start of this name that a machine was handed in
+// the last half hour and hasn't said how it went.
+func (s *Store) StartPending(machine, name string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM starts WHERE machine=? AND name=? AND op='start' AND status='sent' AND sent_at>?`, machine, name, now()-30*60).Scan(&n)
+	return n > 0
+}
+
 // ExpireStart withdraws a start no machine has picked up yet. It reports
 // whether it did (a start already handed out can't be withdrawn).
 func (s *Store) ExpireStart(id string) bool {
@@ -567,6 +615,14 @@ func (s *Store) StartResult(id string, ok bool, msg string) (Start, bool, error)
 		return Start{}, false, nil
 	}
 	return st, n > 0, err
+}
+
+// StopAsked reports that a machine has been told to stop this run lately,
+// and hasn't said how it went.
+func (s *Store) StopAsked(machine, name string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM starts WHERE machine=? AND name=? AND op='stop' AND (status='pending' OR status='sent' AND sent_at>?)`, machine, name, now()-10*60).Scan(&n)
+	return n > 0
 }
 
 func placeholders(n int) string {

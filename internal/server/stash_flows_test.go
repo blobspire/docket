@@ -251,7 +251,7 @@ func TestDigestSeesStashDeliveryAndAgent(t *testing.T) {
 		}
 	}
 	ds, _ := st.ItemDeliveries("dk-sf000013")
-	step("a stuck delivery", func() { st.DeliveryFailed(ds[0].ID, "machine box isn't reachable") })
+	step("a stuck delivery", func() { st.DeliveryFailed(ds[0].ID, "machine box isn't reachable", false) })
 	st.DB.Exec(`INSERT INTO sessions(id, machine, state) VALUES ('s','box','idle')`)
 	step("the agent starting on the answer", func() { st.DB.Exec(`UPDATE sessions SET state='busy' WHERE id='s'`) })
 	e.s.Decide("dk-sf000014", Action{Kind: "done"}) // closed: only the stash puts it in view

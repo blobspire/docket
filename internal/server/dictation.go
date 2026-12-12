@@ -78,7 +78,15 @@ func (s *Server) dictationNew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := store.Dictation{ID: id, Login: r.Header.Get("Tailscale-User-Login"), Source: "text",
-		Text: text, ProjectHint: store.Slug(r.PostFormValue("project")), AutoSend: r.PostFormValue("auto_send") != "0"}
+		Text: text, ProjectHint: store.Slug(r.PostFormValue("project")), AutoSend: r.PostFormValue("auto_send") != "0",
+		AskItem: r.PostFormValue("ask"), AskTo: r.PostFormValue("to")}
+	if d.AskItem != "" {
+		if _, ok, _ := s.st.ResolveItem(d.AskItem); !ok {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "that item is gone"})
+			return
+		}
+		d.ProjectHint = ""
+	}
 	switch {
 	case voice:
 		if s.cfg.Transcribe.URL == "" {
@@ -183,6 +191,15 @@ func (s *Server) dictationFinish(w http.ResponseWriter, r *http.Request) {
 	if v := r.PostFormValue("auto_send"); v != "" {
 		b := v != "0"
 		auto = &b
+	}
+	if to := r.PostFormValue("to"); to != "" { // who it's for may have changed while it was recorded
+		s.st.EditDictation(id, func(d *store.Dictation) error {
+			if d.AskItem == "" || d.Status != store.DictRecording {
+				return errors.New("not a question being recorded")
+			}
+			d.AskTo = to
+			return nil
+		})
 	}
 	d, err := s.finishDictation(id, auto, r.PostFormValue("project"), r.PostFormValue("text"), false)
 	if errors.Is(err, errGone) {
@@ -384,6 +401,9 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 			}
 			if p := r.PostFormValue("project"); p != "" {
 				d.ProjectHint = store.Slug(p)
+			}
+			if to := r.PostFormValue("to"); to != "" && d.AskItem != "" {
+				d.AskTo = to
 			}
 			d.Status, d.Error, d.SentAt, d.Attempts = store.DictSent, "", time.Now().Unix(), 0
 		case "retry":

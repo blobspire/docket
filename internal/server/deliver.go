@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mailbox"
@@ -32,7 +31,7 @@ const undoHold = 6 * time.Second
 
 // Action is a decision the human made on an item in the queue.
 type Action struct {
-	Kind    string // approve | decline | choose | answer | handoff | done | dismiss | noise | snooze | stash | unstash | reopen | reclassify | undo
+	Kind    string // approve | decline | choose | answer | handoff | done | dismiss | noise | snooze | stash | unstash | reopen | reclassify | undo | ask | ask-retry
 	Text    string // optional comment / free-form answer / the human's "not worth it" note
 	Option  int    // for choose: index into item.Options
 	Label   string // for choose: the option as the page showed it ("" skips the check)
@@ -40,6 +39,8 @@ type Action struct {
 	Until   time.Time
 	Project string // for reclassify
 	Urgency string // for reclassify
+	To      string // for ask: which agent (askTarget.Via; "" for the default). For ask-retry: the question
+	ID      string // for ask: the sender's name for this send, so sending it again asks once
 	// For undo: only if this is still the latest decision (0: whatever is).
 	Decision int64
 }
@@ -59,8 +60,12 @@ func (s *Server) Decide(id string, a Action) error {
 	before, _, _ := s.st.GetItem(id)
 	err := s.decide(id, a)
 	if err == nil && before.ID != "" {
-		s.ideaDecided(before, a)  // a proposal's idea follows what was decided
-		s.emailDecided(before, a) // and an email reply's thread does too
+		err = s.ideaDecided(before, a) // a proposal's idea follows what was decided
+		s.emailDecided(before, a)      // and an email reply's thread does too
+		if err != nil {
+			s.log.Printf("item %s: %s: its idea: %v", before.ID, a.Kind, err)
+			err = fmt.Errorf("that's recorded, but docket couldn't update its idea, so a build could still be running (%w). Undo or reopen this, then do it again", err)
+		}
 	}
 	return err
 }
@@ -74,11 +79,13 @@ func (s *Server) decide(id string, a Action) error {
 		return errors.New("no such item")
 	}
 	defer s.st.Bump()
-	// A question about something the human already dealt with (a result they
-	// marked done, a progress entry) goes to the agent that filed it and
+	// A question, or something the human wants done, goes to an agent and
 	// leaves the item where it is.
-	if a.Kind == "ask" {
-		return s.askAgent(it, a.Text)
+	switch a.Kind {
+	case "ask":
+		return s.Ask(it, a.ID, a.Text, a.To, false)
+	case "ask-retry":
+		return s.RetryAsk(it.ID, a.To)
 	}
 	// A progress entry needs nothing from the human: they can ask about it,
 	// or say it wasn't worth posting.
@@ -385,7 +392,11 @@ func (s *Server) reopen(it store.Item) error {
 	}
 	// The agent closed it; the human says it still needs something.
 	if it.Status == "done" && it.Source == ingest.SrcCLI && it.SessionID != "" {
-		return s.notifyQuietly(it, fmt.Sprintf("%s reopened %q, which you closed: it still needs something. It's open again.", s.cfg.Person, it.Title), "note")
+		who := "you"
+		if s.st.Get(store.ClosedBy+it.ID) != "" {
+			who = "another agent"
+		}
+		return s.notifyQuietly(it, fmt.Sprintf("%s reopened %q, which %s closed: it still needs something. It's open again.", s.cfg.Person, it.Title, who), "note")
 	}
 	return nil
 }
@@ -462,63 +473,6 @@ func (s *Server) noise(it store.Item, note string) error {
 		msg += ". It's closed; don't re-file it. File fewer items like this: keep docket for what really needs " + s.cfg.Person + ", and mention smaller things in chat instead."
 	}
 	return s.notifyQuietly(it, msg, "noise")
-}
-
-// askable reports whether the human can ask the filing agent about an item
-// from its sheet: one they've dealt with (closed, or a progress entry) that
-// came from an agent's session. Open items have Reply instead.
-func askable(it store.Item) bool {
-	if it.SessionID == "" || it.Source != ingest.SrcCLI || it.Kind == "rule" || it.Kind == "email" {
-		return false
-	}
-	switch it.Status {
-	case "done", "dismissed", "expired", "delivered", store.StatusLogged:
-		return true
-	}
-	return false
-}
-
-// maxQuestion bounds what the human types into Ask the agent.
-const maxQuestion = 4000
-
-// askAgent sends the human's question about an item to the session that
-// filed it (waking or resuming it like an answer), without reopening the
-// item. The agent answers onto the item with docket add, where the human
-// is reading.
-func (s *Server) askAgent(it store.Item, q string) error {
-	q = strings.TrimSpace(q)
-	switch {
-	case q == "":
-		return errors.New("type your question first")
-	case utf8.RuneCountInString(q) > maxQuestion:
-		return fmt.Errorf("keep the question under %d characters", maxQuestion)
-	case it.Status == "answered":
-		return errors.New("your answer is still on its way to the agent: ask once it has arrived")
-	case it.Status == "open" || it.Status == "snoozed" || it.Status == "maybe":
-		return errors.New("it's still on your docket: reply to it instead")
-	case !askable(it):
-		return errors.New("no agent session filed this item, so there's no one to ask")
-	}
-	when := time.Unix(it.CreatedAt, 0).In(s.cfg.loc).Format("Jan 2")
-	about := fmt.Sprintf("your docket item %q (filed %s; it's off their docket, so don't reopen or re-file it)", it.Title, when)
-	switch {
-	case it.Kind == store.KindProgress:
-		about = fmt.Sprintf("your progress entry %q (posted %s)", it.Title, when)
-	case it.Status == "delivered":
-		about = fmt.Sprintf("your docket item %q (filed %s; you have their answer to it, and it's yours to close when it's done)", it.Title, when)
-	}
-	msg := fmt.Sprintf("%s asks about %s:\n\n%s\n\nAnswer onto the item, where they'll read it: docket add %s --why \"<your answer>\"",
-		s.cfg.Person, about, q, it.ID)
-	if it.Record != "" {
-		msg += ". Its record (where the full version lives): " + it.Record
-	}
-	msg += "."
-	nonce := randomNonce()
-	if a := s.st.LatestAlias(it.ID, it.SessionID); a != "" {
-		msg = "(this is the item you filed as " + a + ") " + msg
-	}
-	return s.add(store.Delivery{ID: ulid.New(time.Now()), ItemID: it.ID, Machine: it.Machine, SessionID: it.SessionID, Nonce: nonce,
-		Text: fmt.Sprintf("[docket %s #%s] %s", it.ID, nonce, msg), Kind: "ask", Question: q})
 }
 
 // notifyQuietly tells the session that filed an item something it should
@@ -601,10 +555,14 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 			s.st.DeliveryDropped(d.ID, "machine "+d.Machine+" isn't in the config")
 			return
 		}
-		s.st.DeliveryFailed(d.ID, "machine "+d.Machine+" isn't in the config")
+		s.st.DeliveryFailed(d.ID, "machine "+d.Machine+" isn't in the config", true)
 		return
 	}
 	sess, _, _ := s.st.GetSession(d.SessionID)
+	if why := s.movedOn(sess); why != "" {
+		s.st.DeliveryDropped(d.ID, why)
+		return
+	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}
@@ -634,19 +592,25 @@ func (s *Server) mailbox(ctx context.Context, m Machine, d store.Delivery) {
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}
+	if !s.st.DeliveryTrying(d.ID) {
+		return // withdrawn, or it got there
+	}
 	body, _ := json.Marshal(mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet})
 	if _, err := s.remote(ctx, m, strings.NewReader(string(body)), "mailbox", "put"); err != nil {
-		s.st.DeliveryFailed(d.ID, err.Error())
+		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
 		return
 	}
 	s.st.DeliverySent(d.ID, "mailbox")
 }
 
 func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
+	if !s.st.DeliveryTrying(d.ID) {
+		return
+	}
 	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), "session", "send", "--pane", sess.Tmux); err != nil {
 		// Unsafe right now (someone attached, text in the input line, a
 		// dialog open): leave it and try again on the next pass.
-		s.st.DeliveryFailed(d.ID, err.Error())
+		s.st.DeliveryFailed(d.ID, err.Error(), false)
 		return
 	}
 	s.st.DeliverySent(d.ID, "tmux")
@@ -654,11 +618,20 @@ func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d sto
 
 // resume restarts a finished session in tmux with the answer as its prompt.
 // resumeName is the tmux name an ended session is resumed under, and the
-// idea it keeps: an idea's session keeps its idea, and the name docket stops
-// it by.
+// idea (or helper) it keeps: one docket started keeps what it's for, and the
+// name docket stops it by.
 func (s *Server) resumeName(sess store.Session) (name, idea string) {
+	run := sess.Idea
+	if strings.HasPrefix(sess.Run, sess.Idea+"-") { // (its id changes: /clear gives it a new one)
+		run = sess.Run
+	}
+	if store.IsHelper(sess.Idea) {
+		if h, ok, _ := s.st.GetHelper(sess.Idea); ok && h.SessionID == sess.ID && h.Run != "" {
+			run = h.Run
+		}
+		return run, sess.Idea
+	}
 	if sess.Idea != "" {
-		run := sess.Idea
 		if i, ok, _ := s.st.GetIdea(sess.Idea); ok && i.SessionID == sess.ID && i.SessionName != "" {
 			run = i.SessionName
 		}
@@ -670,24 +643,75 @@ func (s *Server) resumeName(sess store.Session) (name, idea string) {
 	return "docket-" + short(sess.ID), ""
 }
 
+// refused reports that a machine answered, and said it can't do it.
+func refused(m Machine, err error) bool {
+	var r *remoteError
+	return m.Mode == "local" || errors.As(err, &r) && r.refused
+}
+
+// movedOn says why a session docket started gets nothing more (it might
+// otherwise be resumed for it), or "": a helper that has another session
+// now, or work an email led to that the human called off.
+func (s *Server) movedOn(sess store.Session) string {
+	if sess.Idea == "" {
+		return ""
+	}
+	if !store.IsHelper(sess.Idea) {
+		if s.st.CalledOff(sess) {
+			return "that work was called off"
+		}
+		return ""
+	}
+	h, ok, err := s.st.GetHelper(sess.Idea)
+	if err != nil || ok && (h.SessionID == sess.ID || h.Run != "" && h.Run == sess.Run) {
+		return ""
+	}
+	was := s.st.RunsOfSession(sess.ID)
+	if run, ok := s.st.GetRun(sess.Run); ok {
+		was = append(was, run)
+	}
+	for _, run := range was {
+		if run.HelperID == sess.Idea {
+			return "docket has moved on from that session"
+		}
+	}
+	return ""
+}
+
 func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
 	if sess.Kind != "" && sess.Kind != "interactive" && sess.Kind != "bg" {
-		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")")
+		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")", true)
 		return
 	}
 	if sess.Cwd == "" {
-		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown")
+		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown", true)
 		return
 	}
 	name, idea := s.resumeName(sess)
 	args := []string{"session", "resume", "--id", d.SessionID, "--cwd", sess.Cwd, "--name", name}
-	if idea != "" {
-		args = append(args, "--idea", idea)
+	if idea != "" { // one docket started keeps the model and permissions it started with
+		args = append(append(args, "--idea", idea, "--"), s.ideaClaudeArgs()...)
 	}
-	if _, err := s.remote(ctx, m, strings.NewReader(d.Text), args...); err != nil {
-		s.st.DeliveryFailed(d.ID, err.Error())
+	if store.IsHelper(idea) && !s.st.RaiseRun(name) { // (or never started it)
+		s.st.DeliveryDropped(d.ID, "docket has moved on from that session")
 		return
 	}
+	if !s.st.DeliveryTrying(d.ID) {
+		if store.IsHelper(idea) {
+			s.st.RaiseOver(name)
+		}
+		return
+	}
+	_, err := s.remote(ctx, m, strings.NewReader(d.Text), args...)
+	if store.IsHelper(idea) && (err == nil || neverStarted(m, err)) {
+		s.st.RaiseOver(name)
+	}
+	if err != nil && !(store.IsHelper(idea) && d.Attempts > d.Refused && refused(m, err) && strings.Contains(err.Error(), "is already running")) {
+		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
+		return
+	}
+	// (A helper's run that's already up, after a try whose result got lost,
+	// not one its machine refused: that one worked.)
 	s.st.DeliverySent(d.ID, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }

@@ -357,8 +357,7 @@ const (
 )
 
 // inViews runs a test on an item opened over the list, and on its own page.
-// The item has options, and a question its agent hasn't answered, which
-// keeps an open page looking for changes.
+// The item has options, and a question its agent hasn't answered.
 func inViews(t *testing.T, status string, f func(t *testing.T, b *browser, id string, open func())) {
 	for _, view := range []string{"overlay", "page"} {
 		t.Run(view, func(t *testing.T) {
@@ -379,13 +378,20 @@ func inViews(t *testing.T, status string, f func(t *testing.T, b *browser, id st
 	}
 }
 
+// pendingQuestion is one its agent has and hasn't answered.
 func pendingQuestion(t *testing.T, e *env, id, sid string) {
 	t.Helper()
 	now := time.Now().Unix()
-	if _, err := e.s.st.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, sent_at, confirmed_at, kind, question)
-		VALUES (?,?,'box',?,'q',?,'confirmed',?,?,?,'ask','Which run was best?')`, "dl-"+id, id, sid, "n-"+id, now, now, now); err != nil {
+	if err := e.s.st.AddTalk(store.Talk{ID: "ask-" + id, ItemID: id, Who: "you", Via: store.ViaOwn, Text: "Which run was best?", SessionID: sid, Machine: "box",
+		Had: " " + sid + " ", Status: store.AskSent, CreatedAt: now, SentAt: now, GotAt: now}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// still leaves nothing pending, so the item's page isn't looking for changes.
+func (b *browser) still() {
+	b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+	b.e.s.st.DB.Exec(`DELETE FROM talk`)
 }
 
 // Every piece updates, and only the ones that changed are touched.
@@ -432,9 +438,8 @@ func TestPageUpdatesEachPiece(t *testing.T) {
 func TestPageKeepsYourSelection(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
-		// The selection runs on into the questions, whose own stamp then
-		// can't be the one that's compared.
-		b.js(`(() => { const r = document.createRange(); r.setStart(document.querySelector('.sheet [data-part="body"] p').firstChild, 0); r.setEndAfter(document.querySelector('.sheet [data-part="asks"] .ask-q')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
+		// The selection runs on into the conversation, which waits too.
+		b.js(`(() => { const r = document.createRange(); r.setStart(document.querySelector('.sheet [data-part="body"] p').firstChild, 0); r.setEndAfter(document.querySelector('.sheet [data-part="talk"] .tk-t')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`)
 		b.change(id, `title='New title', body='Changed.', options='["Later"]'`)
 		b.until("the title updates", `document.querySelector(".sheet .sh-t").textContent === "New title"`)
 		b.settle()
@@ -446,10 +451,10 @@ func TestPageKeepsYourSelection(t *testing.T) {
 		if b.js(`getSelection().toString().includes("Pick one.")`) != "true" || b.js(optionsText) != "Keep them,Delete them" {
 			t.Errorf("selected %q, options %s: the text held, so the buttons should wait for it", b.js(`getSelection().toString()`), b.js(optionsText))
 		}
-		// It closes: the old choices wait too, under the box for a question.
+		// It closes: the old buttons wait too.
 		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
 		b.until("it says it closed", stateText+`.includes("Closed")`)
-		if got := b.js(dockOrder); got != "dk-ask,dk-options,dk-actions" {
+		if got := b.js(dockOrder); got != "dk-options,dk-actions" {
 			t.Errorf("the dock is in this order: %s", got)
 		}
 		b.change(id, `status='open', resolution='', resolved_at=NULL`)
@@ -481,8 +486,11 @@ func TestPageShowsNewOptionsWhileYouType(t *testing.T) {
 		if got := b.js(replyBox + `.value`); got != "only this week" {
 			t.Fatalf("your words: %q", got)
 		}
-		b.click(`.sheet [data-option="1"]`)
-		b.until("it's sent", `document.body.innerText.includes("Sent “Keep them”")`)
+		b.again("it's sent, once you've had time to look", `document.body.innerText.includes("Sent “Keep them”")`, func() {
+			if b.js(`!!document.querySelector('.sheet:not(.busy) [data-option="1"]')`) == "true" {
+				b.click(`.sheet [data-option="1"]`)
+			}
+		})
 		if it, _, _ := b.e.s.st.GetItem(id); !strings.Contains(it.Answer, "Keep them") || !strings.Contains(it.Answer, "only this week") {
 			t.Fatalf("sent %q", it.Answer)
 		}
@@ -589,63 +597,6 @@ func TestPageKeepsWordsYouPutAway(t *testing.T) {
 	})
 }
 
-// A question you're typing about a closed item, which opens again: it stays
-// where it is, beside the reply, whatever becomes of sending it. A choice
-// never takes it along, and each box keeps its own words.
-func TestPageKeepsAQuestionBesideTheReply(t *testing.T) {
-	const askBox = `document.querySelector('.sheet [data-part="dk-ask"] textarea')`
-	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		open()
-		b.click(".sheet [data-reply-open]")
-		b.typeText("my long answer")
-		b.click(".sheet [data-reply-x]")
-		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
-		b.until("it closes", askBox+` && !`+replyBox)
-		b.click(`.sheet [data-part="dk-ask"] textarea`)
-		b.typeText("why though")
-		b.deny.Store(true)
-		b.enter() // it doesn't get there
-		b.until("it says so", `document.body.innerText.includes("Couldn't")`)
-		b.deny.Store(false)
-		b.change(id, `status='open', resolution='', resolved_at=NULL`)
-		b.until("the reply is back, beside it", replyBox+` && document.querySelector(".sheet [data-reply-open]")`)
-		if got := b.js(dockOrder); got != "dk-ask,dk-answer,dk-options,dk-actions" {
-			t.Fatalf("the dock is in this order: %s", got)
-		}
-		b.enter() // and now it's refused
-		b.until("it says to reply instead", `document.body.innerText.includes("reply to it instead")`)
-		b.settle()
-		b.click(".sheet [data-reply-open]")
-		if got := b.js(askBox + `.value + " | " + ` + replyBox + `.value + " | " + (document.activeElement === ` + replyBox + `)`); got != "why though | my long answer | true" {
-			t.Errorf("question | reply | in the reply: %s", got)
-		}
-		b.click(".sheet [data-reply-x]")
-		b.click(`.sheet [data-option="0"]`)
-		b.until("the choice is sent", `document.body.innerText.includes("Sent “Keep them”")`)
-		if it, _, _ := b.e.s.st.GetItem(id); strings.Contains(it.Answer, "why") || strings.Contains(it.Answer, "my long answer") {
-			t.Fatalf("what you hadn't sent went with the choice: %q", it.Answer)
-		}
-	})
-}
-
-// Once it's sent, a question is forgotten.
-func TestPageForgetsASentQuestion(t *testing.T) {
-	inViews(t, "done", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
-		open()
-		b.click(`.sheet [data-part="dk-ask"] textarea`)
-		b.typeText("why though")
-		if b.js(`sessionStorage.getItem("docket.words.`+id+`.dk-ask")?.includes("why though")`) != "true" {
-			t.Fatal("it isn't kept as you type")
-		}
-		b.enter()
-		b.until("it's asked", `document.body.innerText.includes("You asked")`)
-		if got := b.js(`(sessionStorage.getItem("docket.words.` + id + `.dk-ask") || "") + (document.querySelector('.sheet [data-part="dk-ask"] textarea')?.value || "")`); got != "" {
-			t.Errorf("sent, but still there: %s", got)
-		}
-	})
-}
-
 // An answer you were typing, when the item is answered elsewhere: it isn't
 // a follow-up to that.
 func TestPageDoesntTurnAnAnswerIntoAFollowUp(t *testing.T) {
@@ -748,7 +699,7 @@ func TestPageWordsGoToTheirQuestion(t *testing.T) {
 			b.settle()
 		},
 		"not looking for changes": func(b *browser, id string, open func()) {
-			b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+			b.still()
 			open()
 			b.change(id, newQuestion)
 			b.settle()
@@ -797,7 +748,7 @@ func TestPageWordsGoToAllOfTheirQuestion(t *testing.T) {
 // load. Pressing on after that sends your words.
 func TestPageADoublePressSendsNothing(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`) // it isn't looking for changes
+		b.still()
 		open()
 		b.click(".sheet [data-reply-open]")
 		b.typeText(someWords)
@@ -835,10 +786,16 @@ func TestPageADoublePressSendsNothing(t *testing.T) {
 // Nor is the second half of a double click, on what's now another option.
 func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+		b.still()
 		open()
+		// The first press is on the old options: the page doesn't get the
+		// change until that press has been refused, however slow it is.
+		b.slowly("/act", 300)
+		b.fail.Store(true)
 		b.change(id, `options='["Delete them","Keep them"]'`)
 		b.click(`.sheet [data-option="0"]`)
+		b.until("it's refused", `window.came`)
+		b.fail.Store(false)
 		b.until("the options change, under the pointer", optionsText+` === "Delete them,Keep them"`)
 		b.js(`document.querySelector('.sheet [data-option="0"]').click()`)
 		b.until("it says to look", `document.body.innerText.includes("This just changed")`)
@@ -860,7 +817,7 @@ func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 func TestPageShowsTheChangeAtOnce(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		b.realTime()
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
+		b.still()
 		open()
 		b.click(".sheet [data-reply-open]")
 		b.typeText(someWords)
@@ -1075,6 +1032,8 @@ func TestPageWordsTypedBesideTheOldQuestion(t *testing.T) {
 func TestPageFollowUpsGoToTheirQuestion(t *testing.T) {
 	const box = `.sheet [data-part="dk-followup"] textarea`
 	inViews(t, "delivered", func(t *testing.T, b *browser, id string, open func()) {
+		messages := func() int { ds, _ := b.e.s.st.ItemDeliveries(id); return len(ds) }
+		before := messages()
 		open()
 		b.click(box)
 		b.typeText("also check run 8")
@@ -1083,13 +1042,13 @@ func TestPageFollowUpsGoToTheirQuestion(t *testing.T) {
 		b.js(`document.querySelector('` + box + `').focus()`)
 		b.enter()
 		b.until("it's refused", saysChanged)
-		if ds, _ := b.e.s.st.ItemDeliveries(id); len(ds) != 1 {
-			t.Fatalf("%d messages to the agent, and one is the question", len(ds))
+		if n := messages() - before; n != 0 {
+			t.Fatalf("refused, and the agent gets %d messages", n)
 		}
 		b.settle()
 		b.again("it's sent", `!(sessionStorage.getItem("docket.words.`+id+`.dk-followup"))`, b.enter)
-		if ds, _ := b.e.s.st.ItemDeliveries(id); len(ds) != 2 {
-			t.Fatalf("sent, and there are %d messages to the agent", len(ds))
+		if n := messages() - before; n != 1 {
+			t.Fatalf("sent, and the agent gets %d messages", n)
 		}
 	})
 }
@@ -1367,30 +1326,6 @@ func TestPageForgetsOnlyWhatWasSent(t *testing.T) {
 	})
 }
 
-// Escape closes the box it's pressed in.
-func TestPageEscapeClosesItsOwnBox(t *testing.T) {
-	inViews(t, "done", func(t *testing.T, b *browser, id string, open func()) {
-		const askBox = `document.querySelector('.sheet [data-part="dk-ask"] textarea')`
-		open()
-		b.click(`.sheet [data-part="dk-ask"] textarea`)
-		b.typeText("why though")
-		b.change(id, `status='open', resolution='', resolved_at=NULL`)
-		b.until("the reply is beside it", replyBox+` && document.querySelector(".sheet [data-reply-open]")`)
-		b.click(".sheet [data-reply-open]")
-		b.typeText("half an answer")
-		b.js(askBox + `.focus()`)
-		b.key("Escape")
-		if got := b.js(askBox + `.value + "|" + ` + replyBox + `.form.hidden + "|" + ` + replyBox + `.value`); got != "why though|false|half an answer" {
-			t.Fatalf("Escape in the question: %s", got)
-		}
-		b.js(replyBox + `.focus()`)
-		b.key("Escape")
-		if got := b.js(askBox + `.value + "|" + ` + replyBox + `.form.hidden`); got != "why though|true" {
-			t.Fatalf("Escape in the reply: %s", got)
-		}
-	})
-}
-
 // Nothing comes between two pieces you're using, or leaves.
 func TestPageKeepsTwoPiecesTogether(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
@@ -1626,11 +1561,10 @@ func TestPageKeepsYourPlace(t *testing.T) {
 // Updates asked for while a slow one runs share the next one.
 func TestPageUpdatesDontPileUp(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		b.e.s.st.DB.Exec(`DELETE FROM deliveries`)
 		open()
-		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
 		b.slow.Store(int64(2 * time.Second))
 		before := b.gets.Load()
+		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
 		for range 5 { // each is refused, and asks for an update
 			b.js(`document.querySelector('.sheet [data-option="0"]').click()`)
 			b.until("it's refused", `!document.querySelector(".sheet").classList.contains("busy")`)
@@ -1643,20 +1577,13 @@ func TestPageUpdatesDontPileUp(t *testing.T) {
 	})
 }
 
-// A failed update is tried again, even when nothing else is due.
+// A failed update is tried again until it works, and then no more.
 func TestPageRetriesAFailedUpdate(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
-		st := b.e.s.st
-		st.DB.Exec(`DELETE FROM deliveries`) // nothing for an open page to wait for
 		open()
-		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
-		b.settle()
-		if b.js(stateText) != "" {
-			t.Fatal("setup: it wasn't meant to be looking")
-		}
 		b.fail.Store(true)
 		before := b.gets.Load()
-		b.click(`.sheet [data-option="0"]`) // refused: it's closed
+		b.change(id, `status='done', resolution='x', resolved_at=?`, time.Now().Unix())
 		for end := time.Now().Add(15 * time.Second); b.gets.Load() < before+2 && time.Now().Before(end); {
 			time.Sleep(30 * time.Millisecond)
 		}
@@ -1694,9 +1621,11 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			// refused, and the new one shows, with your words kept.
 			b.click(".sheet [data-email-revise-open]")
 			b.typeText("shorter please")
+			b.fail.Store(true) // as before the page next looks, up to 5 s later
 			write()
 			b.click(`.sheet [data-part="dk-revise"] .send`)
 			b.until("it's refused", `document.body.innerText.includes("look it over, then ask")`)
+			b.fail.Store(false)
 			b.until("the new version shows", shown+` === "2"`)
 			if got := b.js(changes + `.value`); got != "shorter please" {
 				t.Fatalf("your words: %q", got)
@@ -1723,8 +1652,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			b.until("Send is back on", `!document.querySelector('.sheet [data-email-do="send"]').disabled`)
 
 			// The draft changes and its buttons haven't: Send does nothing.
-			b.js(`document.querySelector('.sheet [data-email-do="send"]').dataset.version = "1"`)
-			b.click(`.sheet [data-email-do="send"]`)
+			b.js(`(() => { const send = document.querySelector('.sheet [data-email-do="send"]'); send.dataset.version = "1"; send.click(); })()`)
 			b.until("Send is refused", `document.body.innerText.includes("The draft just changed")`)
 			if _, ok := e.s.st.PendingSend(th.ID); ok || len(smtp.Messages()) > 0 {
 				t.Fatal("it was sent")
@@ -1755,6 +1683,173 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ---- asking ---------------------------------------------------------------------
+
+// answer adds an agent's answer to an item's conversation.
+func (b *browser) answer(id, talkID, text string) {
+	b.t.Helper()
+	if err := b.e.s.st.Answer(store.Talk{ID: talkID, ItemID: id, Via: store.ViaOwn, Text: text, SessionID: "s-brow0001", Machine: "box"}, nil); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *browser) unseen(id string) int { return b.e.s.st.TalkStates()[id].Unseen }
+
+// Try again updates the conversation and nothing else: what you're typing
+// stays.
+func TestPageTryAgainKeepsWhatYouType(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.AddTalk(store.Talk{ID: "ask-failed00001", ItemID: id, Who: "you", Via: "help-aaaaaaaa", Text: "Why?", Status: store.AskFailed, Error: "it stopped", SentAt: 1})
+		st.DB.Exec(`INSERT INTO helpers(id, item_id, status, created_at, updated_at) VALUES ('help-aaaaaaaa', ?, 'failed', 1, 1)`, id)
+		open()
+		b.js(`window.same = true`)
+		b.click(".sheet [data-reply-open]")
+		b.typeText("half a thought")
+		b.click(".sheet [data-ask-retry]")
+		b.until("it's tried again", `!document.querySelector(".sheet [data-ask-retry]")`)
+		if got := b.js(replyBox + `.value + " " + window.same + " " + (` + replyBox + `.form.hidden)`); got != "half a thought true false" {
+			t.Errorf("your reply, the same page, hidden: %s", got)
+		}
+		if q, _ := st.GetTalk("ask-failed00001"); q.Status == store.AskFailed && q.Error == "it stopped" {
+			t.Errorf("it wasn't tried again: %+v", q)
+		}
+	})
+}
+
+const (
+	popText  = `document.querySelector("#ds-text")`
+	popTitle = `(document.querySelector("#ds-title").textContent + (document.querySelector("#ds-text").closest("[hidden]") ? " (closed)" : ""))`
+)
+
+// A slow send leaves alone whatever you've opened since. A resend asks once,
+// whatever you asked elsewhere meanwhile.
+func TestPageSlowSendLeavesTheNextPopUpAlone(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		open()
+		b.js(`(() => { const real = window.fetch; window.slow = 1200; window.drop = false;
+			window.fetch = async (u, o) => {
+				const ask = o && o.method === "POST" && String(u).endsWith("/act");
+				const res = await real(u, o);
+				if (ask && window.drop) { window.drop = false; throw new TypeError("dropped"); }
+				if (ask) await new Promise((r) => setTimeout(r, window.slow));
+				return res;
+			}; })()`)
+		b.js(`document.activeElement.blur(); document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.until("the pop-up opens", popTitle+` === "Ask an agent"`)
+		b.js(popText + `.focus()`)
+		b.typeText("What's the status?")
+		b.js(`document.querySelector("#ds-send").click()`)
+		time.Sleep(150 * time.Millisecond)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.js(`document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.js(`(() => { const t = ` + popText + `; t.focus(); t.value = ""; })()`)
+		b.typeText("Something else entirely")
+		b.until("the first is sent", `document.body.innerText.includes("Asked. The answer")`)
+		b.settle()
+		if got := b.js(popTitle + ` + ": " + ` + popText + `.value + " " + document.querySelector("#ds-send").disabled`); got != "Ask an agent: Something else entirely false" {
+			t.Errorf("the next pop-up: %s", got)
+		}
+
+		// This one's reply is lost. Ask about another item, then send it again.
+		b.js(`window.slow = 0; window.drop = true; document.querySelector("#ds-send").click()`)
+		b.until("it says docket isn't reachable", `document.querySelector("#ds-err").textContent.includes("reachable")`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		b.e.s.st.UpsertItem(store.Item{ID: "dk-brow0002", Kind: "issue", Source: "cli", Title: "Other", Project: "demo", SessionID: "s-brow0001", Machine: "box"})
+		b.js(`window.docketDictate.ask({ id: "dk-brow0002", title: "Other", targets: [{ via: "new", label: "A new agent", detail: "" }] })`)
+		b.js(popText + `.focus()`)
+		b.typeText("About the other")
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("the other is sent", popTitle+`.includes("closed")`)
+		b.js(`document.querySelector(".sheet .sh-h [data-ask-agent]").click()`)
+		b.until("its words are there", popText+`.value === "Something else entirely"`)
+		b.js(`document.querySelector("#ds-send").click()`)
+		b.until("it's sent", popTitle+`.includes("closed")`)
+		talk, _ := b.e.s.st.TalkOn(id)
+		n := 0
+		for _, m := range talk {
+			if m.Text == "Something else entirely" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("asked %d times", n)
+		}
+	})
+}
+
+// Closing the pop-up gives the keyboard back to the item.
+func TestPageScrollsAfterThePopUpCloses(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		if strings.HasSuffix(t.Name(), "/page") {
+			t.Skip("its own page scrolls from anywhere")
+		}
+		open()
+		b.click(".sheet .sh-h [data-ask-agent]")
+		b.until("the pop-up opens", popTitle+` === "Ask an agent"`)
+		b.js(`document.querySelector("[data-ds-close]").click()`)
+		if got := b.js(`document.activeElement.className`); got != "sh-b" {
+			t.Errorf("the keyboard is with %q", got)
+		}
+	})
+}
+
+// A new answer doesn't move what you're reading below it, and counts as seen
+// only once its start has been on screen, even after you ask something else.
+// If docket doesn't hear that, it's told again.
+func TestPageAnswersAreSeenFromTheirStart(t *testing.T) {
+	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
+		st := b.e.s.st
+		st.DB.Exec(`UPDATE talk SET status='answered'`)
+		for _, k := range []string{"b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s"} {
+			sha := strings.Repeat(k, 64)
+			st.AddEvidence(store.Evidence{SHA256: sha, ItemID: id, Name: k + ".bin", Mime: "application/octet-stream"})
+			st.DB.Exec(`UPDATE evidence SET fetched=1 WHERE sha256=?`, sha)
+		}
+		open()
+		b.js(`(() => { const s = document.createElement("style"); s.textContent = "* { overflow-anchor: none !important }"; document.head.append(s); })()`)
+		const box = `(document.querySelector(".sheet-page") ? document.scrollingElement : document.querySelector(".sheet .sh-b"))`
+		const line = `document.querySelector(".sheet .sh-h").getBoundingClientRect().bottom`
+		// Only the last 40 px of the conversation shows.
+		b.js(box + `.scrollTop += document.querySelector('.sheet [data-part="talk"]').getBoundingClientRect().bottom - ` + line + ` - 40`)
+		b.settle()
+		const file = `Math.round(document.querySelector('.sheet [data-part^="file-c"]').getBoundingClientRect().top)`
+		before := b.js(file)
+		long := strings.Repeat("A long answer, one paragraph of many.\n\n", 60)
+		b.answer(id, "ans-00000000001", long)
+		b.until("the answer is there", `document.querySelector(".sheet .tk-ag.new")`)
+		b.settle()
+		if after := b.js(file); after != before {
+			t.Errorf("what you're reading moved from %s to %s", before, after)
+		}
+		// Its end is on screen, and then its middle: not read from the start.
+		b.js(box + `.scrollTop -= 300`)
+		time.Sleep(1500 * time.Millisecond)
+		if b.unseen(id) != 1 {
+			t.Fatal("seen, though its start was never on screen")
+		}
+		// You ask something else: the answer still has to be seen itself.
+		st.AddTalk(store.Talk{ID: "ask-later000001", ItemID: id, Who: "you", Via: store.ViaOwn, Text: "And?", Status: store.AskAnswered})
+		b.until("your question is there", `document.querySelector('.sheet [data-part="talk"]').innerText.includes("And?")`)
+		b.js(`[...document.querySelectorAll(".sheet .tk")].pop().scrollIntoView({ block: "center" })`)
+		time.Sleep(1500 * time.Millisecond)
+		if b.unseen(id) != 1 {
+			t.Fatal("seen, though only your own question was on screen")
+		}
+		// docket doesn't hear the first time.
+		b.js(`(() => { const real = window.fetch; let drop = true; window.told = 0;
+			window.fetch = async (u, o) => { if (String(u).endsWith("/seen")) { window.told++; if (drop) { drop = false; throw new TypeError("offline"); } } return real(u, o); };
+			document.querySelector(".sheet .tk-ag.new .tk-h").scrollIntoView({ block: "center" }); })()`)
+		b.until("docket is told", `window.told >= 1`)
+		for end := time.Now().Add(12 * time.Second); b.unseen(id) > 0 && time.Now().Before(end); {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if b.unseen(id) != 0 {
+			t.Errorf("still unseen, told %s times", b.js(`window.told`))
+		}
+	})
 }
 
 // The changes you asked for are forgotten once they're sent. A reply's

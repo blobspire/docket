@@ -2,11 +2,34 @@ package store
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 )
+
+// A database is opened at its path, whatever is in it.
+func TestOpenTakesAnyPath(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"plain", "a#b", "a?b", "a%41b", "a b"} {
+		p := filepath.Join(dir, name, "docket.db")
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		s, err := Open(p)
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		s.Set("who", name)
+		s.Close()
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%q isn't where it was opened: %v", name, err)
+		}
+		if s, err = Open(p); err != nil || s.Get("who") != name {
+			t.Errorf("%q: opened again, it's %q (%v)", name, s.Get("who"), err)
+		}
+		s.Close()
+	}
+}
 
 func open(t *testing.T) *Store {
 	t.Helper()

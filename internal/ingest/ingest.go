@@ -32,6 +32,7 @@ const (
 	SrcNotification = "notification"
 	SrcFailure      = "stop_failure"
 	SrcWatchdog     = "watchdog"
+	SrcEmail        = "email" // docket wrote it from an email
 )
 
 // Critical health errors: the session can't continue until the human acts.
@@ -52,6 +53,9 @@ type Options struct {
 	LeadProject func(lead string) string
 	// SystemProject is where docket's own health items go (logins, machines).
 	SystemProject string
+	// HelperClosed hears that an agent docket started to answer a question
+	// closed an item (the agent that filed it doesn't know).
+	HelperClosed func(it store.Item, note string)
 }
 
 func (o Options) system() string {
@@ -156,14 +160,23 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			patch.Tmux = store.Str(pane)
 		}
 		idea := r.Env["DOCKET_IDEA"]
-		if idea != "" {
-			patch.Idea = store.Str(idea)
+		help := r.Env["DOCKET_HELP"]
+		if by := firstNonEmpty(idea, help); by != "" {
+			patch.Idea = store.Str(by)
+			if run := r.Env["DOCKET_RUN"]; run != "" {
+				patch.Run = store.Str(run)
+			}
 		}
 		if err := s.PatchSession(sid, patch); err != nil {
 			return err
 		}
 		if idea != "" {
 			if _, err := s.IdeaSessionSeen(idea, sid, r.Machine, r.Env["DOCKET_RUN"]); err != nil {
+				return err
+			}
+		}
+		if help != "" {
+			if err := s.RunSeen(help, sid, r.Machine, r.Env["DOCKET_RUN"]); err != nil {
 				return err
 			}
 		}
@@ -187,7 +200,8 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok {
 			return nil
 		}
-		if rec := recordLine(a.Record); rec != "" {
+		// (An agent that's only answering questions leaves another's as it is.)
+		if rec := recordLine(a.Record); rec != "" && (sid != "" && it.SessionID == sid || helperFrom(s, sid, r) == "") {
 			if err := s.SetRecord(it.ID, rec); err != nil {
 				return err
 			}
@@ -197,7 +211,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		// Last: once the question is answered, an open page has all of it.
 		if a.Text != "" {
-			return addAnswer(s, it.ID, clip(a.Text, 20000))
+			text := clip(a.Text, 20000)
+			answered, _, err := answer(s, it, e.ID, sid, r, text)
+			if err == nil && !answered {
+				err = s.AppendToItem(it.ID, text)
+			}
+			return err
 		}
 		return nil
 
@@ -211,6 +230,8 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		switch {
 		case d.ItemID != "":
 			it, ok, _ = s.ResolveItem(d.ItemID)
+		case d.Key != "" && helperFrom(s, sid, r) != "":
+			it, ok = s.CurrentByKey(helperKey(helperFrom(s, sid, r), sid, d.Key)) // only what it filed itself
 		case d.Key != "":
 			k := keyNorm(d.Key)
 			if p := store.Slug(d.Project); p != "" {
@@ -248,10 +269,18 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
-		if ok && d.Note != "" && hasReceivedAsk(s, it.ID) {
-			if err := addAnswer(s, it.ID, clip(d.Note, 20000)); err != nil {
+		byHelper := ""
+		if ok {
+			if _, _, err := answer(s, it, e.ID, sid, r, clip(d.Note, 20000)); err != nil {
 				return err
 			}
+			byHelper = helperFrom(s, sid, r)
+		}
+		// docket closes its own alerts, once what they're about is fixed, and
+		// only the human decides on a rule or an email. A helper asked about
+		// one (or any other item) can say it's done, but not close these.
+		if byHelper != "" && !helperMayClose(it) {
+			return nil
 		}
 		// Only an item that still needs someone (or one whose answer the
 		// agent has, waiting for it to close the loop): an agent's "done"
@@ -259,7 +288,20 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok || !(active(it.Status) || it.Status == "delivered") {
 			return nil
 		}
-		return s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), "")
+		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
+			return err
+		}
+		by := byHelper
+		if it.SessionID == sid {
+			by = "" // its own
+		}
+		if by != "" || s.Get(store.ClosedBy+it.ID) != "" {
+			s.Set(store.ClosedBy+it.ID, by)
+		}
+		if by != "" && o.HelperClosed != nil {
+			o.HelperClosed(it, d.Note)
+		}
+		return nil
 
 	case "SessionStart":
 		return s.PatchSession(sid, store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)})
@@ -268,7 +310,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if err := s.PatchSession(sid, store.SessionPatch{State: store.Str("busy"), WaitingFor: store.Str(""), WaitingSince: store.Int(0)}); err != nil {
 			return err
 		}
-		if err := confirmReceipts(s, p.Prompt); err != nil {
+		if err := confirmReceipts(s, p.Prompt, sid); err != nil {
 			return err
 		}
 		if pr := strings.TrimSpace(p.Prompt); pr != "" && !strings.HasPrefix(pr, "[docket") && correctionRe.MatchString(pr) {
@@ -324,7 +366,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if err := s.PatchSession(sid, patch); err != nil {
 			return err
 		}
-		if err := confirmReceipts(s, p.LastMessage); err != nil {
+		if err := confirmReceipts(s, p.LastMessage, sid); err != nil {
 			return err
 		}
 		// A turn that finished means any earlier failure (an expired login, a
@@ -358,7 +400,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		_ = json.Unmarshal(r.Payload, &rc)
 		if rc.Nonce != "" {
-			_, err := s.ConfirmDelivery(rc.Nonce)
+			_, err := s.ConfirmDeliveryBy(rc.Nonce, sid)
 			return err
 		}
 		return nil
@@ -368,6 +410,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 
 	case "session.started":
 		return sessionStarted(s, r)
+
+	case "session.stopped":
+		return sessionStopped(s, r)
 
 	case "session.trusted":
 		return sessionTrusted(s, r)
@@ -441,7 +486,17 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if it.Project == "" {
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
-	if in.Key != "" && !progress {
+	// What a helper files is its own: its keys are apart from other agents',
+	// so it can't change, take over, move or close anything of theirs by
+	// filing it again.
+	if helper := helperFrom(s, it.SessionID, r); helper != "" {
+		if was, ok, err := s.ResolveItem(it.ID); err != nil || ok && (was.SessionID != it.SessionID || was.SessionID == "") {
+			return err
+		}
+		if in.Key != "" && !progress {
+			it.DedupeKey = helperKey(helper, it.SessionID, in.Key)
+		}
+	} else if in.Key != "" && !progress {
 		k := keyNorm(in.Key)
 		it.DedupeKey = "key:" + it.Project + ":" + k
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
@@ -460,6 +515,8 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 				s.AdoptLegacyKey(k, base.Machine, it.SessionID, firstNonEmpty(in.Root, base.Cwd), it.Project, it.DedupeKey)
 			}
 		}
+	}
+	if it.DedupeKey != "" {
 		// The human said items like this aren't worth their time: a re-file
 		// within the week is kept for the record but stays out of the queue.
 		if when, ok := s.RecentlyNoised(it.DedupeKey, time.Now().Add(-7*24*time.Hour).Unix()); ok {
@@ -490,7 +547,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
 	if in.Idea != "" && !progress {
-		if err := linkProposal(s, in.Idea, id, it.SessionID, base.Machine); err != nil {
+		if err := linkProposal(s, r, in.Idea, id, it.SessionID, base.Machine); err != nil {
 			return err
 		}
 	}
@@ -503,6 +560,18 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		}
 	}
 	return nil
+}
+
+// unknownHelper is a session that says it's a helper, but that docket didn't
+// start.
+const unknownHelper = "help-unknown"
+
+// helperKey is the key of something a helper filed.
+func helperKey(helper, sid, key string) string {
+	if helper == unknownHelper { // each is its own
+		helper += ":" + sid
+	}
+	return "help:" + helper + ":" + keyNorm(key)
 }
 
 // projectFor picks a project for an item that didn't name one (older
@@ -603,9 +672,9 @@ func upsertHealth(s *store.Store, it store.Item) error {
 
 // confirmReceipts marks deliveries confirmed when their nonce shows up in a
 // prompt or message the session saw.
-func confirmReceipts(s *store.Store, text string) error {
+func confirmReceipts(s *store.Store, text, sid string) error {
 	for _, m := range nonceRe.FindAllStringSubmatch(text, -1) {
-		if _, err := s.ConfirmDelivery(m[2]); err != nil {
+		if _, err := s.ConfirmDeliveryBy(m[2], sid); err != nil {
 			return err
 		}
 	}
@@ -650,37 +719,103 @@ func parseTS(ts string) int64 {
 	return time.Now().Unix()
 }
 
-// addAnswer adds an agent's text to an item. Text added while a question the
-// human asked (and the agent received) waits is its answer: it goes under
-// the question, so the item reads as a conversation. A question that never
-// reached the agent isn't answered by text it hadn't seen.
-func addAnswer(s *store.Store, id, text string) error {
-	asks, _ := s.UnansweredAsks(id)
-	var ids []string
-	var q strings.Builder
-	for _, d := range asks {
-		if d.Status != "confirmed" {
+// lateAnswer is how long after the filing agent got a question that docket
+// gave up on it can still answer it: what it adds later is news.
+const lateAnswer = 3 * 24 * time.Hour
+
+// answer puts what an agent wrote about an item into the item's
+// conversation, under the questions it answers, when that's where it goes:
+//   - a helper on this item (an agent docket started to answer questions
+//     about it) always writes there;
+//   - the agent that filed it does when it was asked something and hasn't
+//     answered yet.
+//
+// An agent only answers questions it's known to have received: what it wrote
+// before that, or what another agent wrote, isn't the answer. It reports
+// whether the text went there, and the helper that wrote it, if one did.
+// Otherwise what the agent wrote is news about the item, for its text.
+func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text string) (bool, string, error) {
+	helper := helperFrom(s, sid, r)
+	if h, ok, _ := s.GetHelper(helper); !ok || h.ItemID != it.ID {
+		helper = "" // on another item: here it's like any other agent
+	}
+	if text == "" {
+		return false, helper, nil
+	}
+	if a, ok := s.GetTalk(id); ok && a.ItemID == it.ID {
+		return true, helper, nil // this record was applied before
+	}
+	talk, err := s.TalkOn(it.ID)
+	if err != nil {
+		return false, helper, err
+	}
+	// Who this is: its session, its run, and what each is known to have been.
+	keys := []string{sid}
+	for _, run := range s.RunsOfSession(sid) {
+		keys = append(keys, run.Name)
+	}
+	if run, ok := ownRun(s, r); ok {
+		keys = append(keys, run.Name, run.SessionID)
+	}
+	via := firstNonEmpty(helper, store.ViaOwn)
+	var open, late []store.Talk
+	for _, q := range talk {
+		if q.Who != "you" || q.Via != via || q.Status == store.AskAnswered {
 			continue
 		}
-		ids = append(ids, d.ID)
-		q.WriteString("**You asked:** " + clip(oneLine(d.Question, 1000), 1000) + "\n\n")
-	}
-	if err := s.AppendToItem(id, q.String()+text); err != nil {
-		return err
-	}
-	return s.AnswerAsks(ids)
-}
-
-// hasReceivedAsk reports a question about the item the agent received and
-// hasn't answered.
-func hasReceivedAsk(s *store.Store, id string) bool {
-	asks, _ := s.UnansweredAsks(id)
-	for _, d := range asks {
-		if d.Status == "confirmed" {
-			return true
+		// An agent that doesn't give its session (another CLI) is taken to be
+		// the one asked, if it's on that machine.
+		unnamed := helper == "" && sid == "" && q.Had != "" && q.Machine == r.Machine
+		switch {
+		case !q.EverHadBy(keys...) && !unnamed:
+		case q.Status != store.AskFailed:
+			open = append(open, q)
+		case time.Since(time.Unix(max(q.SentAt, q.GotAt), 0)) < lateAnswer:
+			late = append(late, q)
 		}
 	}
-	return false
+	// What it's being asked now comes first. With nothing open, it's the
+	// late answer to what docket gave up on.
+	qs := open
+	if len(qs) == 0 {
+		qs = late
+	}
+	if helper == "" && len(qs) == 0 {
+		return false, "", nil
+	}
+	return true, helper, s.Answer(store.Talk{ID: id, ItemID: it.ID, Via: via, Text: text, SessionID: sid, Machine: r.Machine}, qs)
+}
+
+// ownRun is the run a record says it's from, if docket did start it on that
+// machine (any session can set DOCKET_RUN).
+func ownRun(s *store.Store, r record.Record) (store.Run, bool) {
+	run, ok := s.GetRun(r.Env["DOCKET_RUN"])
+	return run, ok && run.Machine == r.Machine && run.HelperID == r.Env["DOCKET_HELP"]
+}
+
+// helperFrom is the helper a session is, or "": by the run docket started it
+// as, or (resumed by hand, without that) by its session.
+func helperFrom(s *store.Store, sid string, r record.Record) string {
+	if run, ok := ownRun(s, r); ok {
+		return run.HelperID
+	}
+	for _, run := range s.RunsOfSession(sid) {
+		return run.HelperID
+	}
+	// It says it's one, but docket didn't start it: it can't answer as one,
+	// and it can't close anything a helper can't either.
+	if store.IsHelper(r.Env["DOCKET_HELP"]) {
+		return unknownHelper
+	}
+	return ""
+}
+
+// helperMayClose reports whether a helper can close an item. docket closes
+// its own alerts, once what they're about is fixed, and only the human
+// decides on a rule, or on anything an email wrote (a reply, or work it led
+// docket to propose).
+func helperMayClose(it store.Item) bool {
+	return it.Source != SrcWatchdog && it.Source != SrcFailure && it.Source != SrcEmail && it.Kind != "rule" && it.Kind != "email"
 }
 
 // recordLine is where an item's full version lives, kept as the agent wrote

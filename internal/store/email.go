@@ -773,6 +773,25 @@ func (s *Store) lastPass(and string) (EmailPass, bool) {
 	return p, err == nil
 }
 
+// RecentPasses lists the latest finished passes, newest first.
+func (s *Store) RecentPasses(n int) ([]EmailPass, error) {
+	rows, err := s.DB.Query(`SELECT id, trigger, started_at, ended_at, read, triaged, reply, digest, skip, answered, cost, error FROM email_passes
+		WHERE ended_at>0 ORDER BY started_at DESC, id DESC LIMIT ?`, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EmailPass
+	for rows.Next() {
+		var p EmailPass
+		if err := rows.Scan(&p.ID, &p.Trigger, &p.StartedAt, &p.EndedAt, &p.Read, &p.Triaged, &p.Reply, &p.Digest, &p.Skip, &p.Answered, &p.Cost, &p.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // LastCheck is the most recent finished pass that read mail (not a retry,
 // which only sorts).
 func (s *Store) LastCheck() (EmailPass, bool) { return s.lastPass(`AND trigger<>'retry'`) }
@@ -959,10 +978,6 @@ func (s *Store) ThreadsWithIdeas() (map[string][2]string, error) {
 
 // EmailIdeasProposed lists ideas filed from email that wait on their
 // proposal.
-func (s *Store) EmailIdeasProposed(mark string) ([]Idea, error) {
-	return s.ideaList(`WHERE status=? AND dictation_id='' AND reason LIKE ? ORDER BY created_at`, IdeaProposed, mark+"%")
-}
-
 // OpenReplyThreads lists threads whose reply item is still open.
 func (s *Store) OpenReplyThreads() ([]EmailThread, error) {
 	return s.threads(`item_id<>'' AND EXISTS (SELECT 1 FROM items i WHERE i.id=email_threads.item_id AND i.status IN ('open','snoozed','answered'))`)

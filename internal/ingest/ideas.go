@@ -3,6 +3,7 @@ package ingest
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/sessions"
@@ -21,7 +22,7 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	if p.ID == "" {
 		return nil
 	}
-	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok {
+	if _, ok, err := s.GetIdea(p.ID); err != nil || !ok || !mayWorkOn(s, p.ID, sid, r) {
 		return err
 	}
 	why := clip(strings.TrimSpace(p.Why), 4000)
@@ -66,14 +67,31 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	return nil
 }
 
+// mayWorkOn reports whether a session can work on an idea, propose a plan
+// for it or settle it. One answering questions can't, and nor can one whose
+// work on it the human called off.
+func mayWorkOn(s *store.Store, ideaID, sid string, r record.Record) bool {
+	return helperFrom(s, sid, r) == "" && !s.CalledOff(store.Session{ID: sid, Idea: ideaID, Run: r.Env["DOCKET_RUN"]})
+}
+
 // linkProposal ties a `docket propose` item to its idea: the idea now waits
 // on the human. A newer proposal replaces the old one.
-func linkProposal(s *store.Store, ideaID, itemID, sid, machine string) error {
-	if _, ok, err := s.GetIdea(ideaID); err != nil || !ok {
+func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine string) error {
+	idea, ok, err := s.GetIdea(ideaID)
+	if err != nil || !ok {
 		return err
 	}
+	// It's a plan for the idea whoever filed it, linked or not.
+	if idea.FromEmail() {
+		if err := s.Set(store.EmailProposal+itemID, "1"); err != nil {
+			return err
+		}
+	}
+	if !mayWorkOn(s, ideaID, sid, r) {
+		return nil
+	}
 	old := ""
-	_, err := s.EditIdea(ideaID, func(i *store.Idea) error {
+	_, err = s.EditIdea(ideaID, func(i *store.Idea) error {
 		old = i.ItemID
 		i.ItemID = itemID
 		if i.Status != store.IdeaBuilt {
@@ -92,6 +110,11 @@ func linkProposal(s *store.Store, ideaID, itemID, sid, machine string) error {
 		return err
 	}
 	if old != "" && old != itemID {
+		if idea.FromEmail() { // it may be from before docket marked them
+			if err := s.Set(store.EmailProposal+old, "1"); err != nil {
+				return err
+			}
+		}
 		return closeItem(s, old, "replaced by a newer proposal")
 	}
 	return nil
@@ -113,6 +136,9 @@ func sessionStarted(s *store.Store, r record.Record) error {
 	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "start" {
 		return err
 	}
+	if store.IsHelper(st.IdeaID) {
+		return nil // not an idea: the server sees the failed start and places the helper again
+	}
 	// It didn't start there: back in the queue, where placement skips this
 	// machine for it.
 	_, err = s.EditIdea(st.IdeaID, func(i *store.Idea) error {
@@ -123,6 +149,39 @@ func sessionStarted(s *store.Store, r record.Record) error {
 		return nil
 	})
 	return err
+}
+
+// sessionStopped applies a push machine's report on a session docket asked
+// it to stop: a helper's, or a build the human called off. (An idea's other
+// sessions aren't tracked.)
+func sessionStopped(s *store.Store, r record.Record) error {
+	var p struct {
+		StartID string `json:"start_id"`
+		OK      bool   `json:"ok"`
+		Busy    bool   `json:"busy"`
+		Error   string `json:"error"`
+	}
+	_ = json.Unmarshal(r.Payload, &p)
+	if p.StartID == "" {
+		return nil
+	}
+	st, changed, err := s.StartResult(p.StartID, p.OK || p.Busy, clip(p.Error, 500))
+	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine {
+		return err
+	}
+	run, _ := s.GetRun(st.Name)
+	switch {
+	case p.OK:
+		s.StopTried(run, store.StopDone)
+		if run, ok := s.GetRun(st.Name); ok && run.State == store.RunStopped && run.SessionID != "" {
+			return s.PatchSession(run.SessionID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
+		}
+	case p.Busy:
+		s.StopTried(run, store.StopBusy)
+	default:
+		s.StopTried(run, store.StopFailed)
+	}
+	return nil
 }
 
 // sessionTrusted applies a push machine's report on answering Claude's
@@ -162,6 +221,9 @@ func closeItem(s *store.Store, id, note string) error {
 	}
 	if !active(it.Status) && it.Status != "delivered" {
 		return nil
+	}
+	if s.Get(store.ClosedBy+id) != "" { // another agent closed it before; this is its own
+		s.Set(store.ClosedBy+id, "")
 	}
 	return s.SetStatus(id, "done", note, "")
 }

@@ -90,6 +90,10 @@ func (s *Server) routeOne(ctx context.Context, d store.Dictation) {
 	if err != nil {
 		return
 	}
+	if d.AskItem != "" { // a question about an item: it goes to an agent as it is
+		s.askDictation(d)
+		return
+	}
 	out, err := s.route(ctx, d)
 	if err == nil && len(out.Ideas) == 0 {
 		err = errors.New("the router found no idea in it")
@@ -265,7 +269,7 @@ func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	// meanwhile wins, and once it's starting the page won't take one.
 	old := i
 	run := ""
-	claimed, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+	claimed, err := s.st.ClaimIdea(i.ID, func(x *store.Idea) error {
 		if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 			return errors.New("no longer queued")
 		}
@@ -345,21 +349,34 @@ func (s *Server) localMachine() (Machine, bool) {
 // An idea that has to run on one machine (i.Want) only looks there, and
 // fails if it can't run there.
 func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, err error) {
-	avoid := map[string]string{} // machines a start for this idea failed on since the last fresh try, and why
-	if starts, _ := s.st.StartsForIdea(i.ID); len(starts) > 0 {
-		for _, st := range starts {
-			if st.Op == "start" && st.Status == "failed" && st.CreatedAt > i.ResetAt {
-				if _, seen := avoid[st.Machine]; !seen {
-					avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
-				}
+	return s.placeProject(ctx, i.Project, s.failedStarts(i.ID, i.ResetAt), s.tiedTo(i), "")
+}
+
+// failedStarts is the laptops a start for an idea (or a helper) failed on
+// since the last fresh try, and why.
+func (s *Server) failedStarts(id string, since int64) map[string]string {
+	avoid := map[string]string{}
+	starts, _ := s.st.StartsForIdea(id)
+	for _, st := range starts {
+		if st.Op == "start" && st.Status == "failed" && st.CreatedAt > since {
+			if _, seen := avoid[st.Machine]; !seen {
+				avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
 			}
 		}
 	}
-	want := s.tiedTo(i)
-	homes, _ := s.st.ProjectHomes(i.Project)
+	return avoid
+}
+
+// placeProject is place for any session of a project. It skips the machines
+// in avoid, which says why each can't take it, and only looks on want, if
+// it's given. A folder of the project on prefer comes first, if that machine
+// is always on. When it says to wait, sp.away is the laptop to wait for, if
+// there is one.
+func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, want, prefer string) (sp spot, wait bool, err error) {
+	homes, _ := s.st.ProjectHomes(project)
 	var known []spot // the project's folders, its leads' first
 	for _, l := range s.cfg.Leads {
-		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == i.Project && l.On() {
+		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == project && l.On() {
 			known = append(known, spot{m: m, dir: l.Dir, kind: "home"})
 		}
 	}
@@ -370,14 +387,18 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	}
 	allowed := func(m Machine) bool { return want == "" || m.Name == want }
 
-	for _, k := range known {
-		if _, bad := avoid[k.m.Name]; k.m.Mode != "push" && allowed(k.m) && !bad {
-			return k, false, nil
+	for _, only := range []string{prefer, ""} {
+		for _, k := range known {
+			if _, bad := avoid[k.m.Name]; k.m.Mode != "push" && allowed(k.m) && !bad && (only == "" || k.m.Name == only) {
+				return k, false, nil
+			}
 		}
 	}
 
 	local, hasLocal := s.localMachine()
-	hasLocal = hasLocal && allowed(local)
+	if _, bad := avoid[local.Name]; bad || !allowed(local) {
+		hasLocal = false
+	}
 	remote := ""
 	for _, h := range homes {
 		if cloneableHere(h.Remote) {
@@ -386,7 +407,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 	}
 	if remote != "" && hasLocal {
-		dir, err := s.ensureClone(ctx, local, i.Project, remote)
+		dir, err := s.ensureClone(ctx, local, project, remote)
 		if err != nil {
 			return sp, false, err
 		}
@@ -401,7 +422,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	}
 
 	awake := s.awakeMachines()
-	asleep, failed := false, ""
+	away, failed := "", ""
 	for _, k := range known {
 		if k.m.Mode != "push" || !allowed(k.m) {
 			continue
@@ -413,20 +434,20 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		if awake[k.m.Name] {
 			return k, false, nil
 		}
-		asleep = true
+		away = firstNonEmptyStr(away, k.m.Name+":"+k.dir)
 	}
 	switch {
-	case asleep:
-		return sp, true, nil
+	case away != "":
+		return spot{away: away}, true, nil
 	case failed != "" && want != "":
 		return sp, false, fmt.Errorf("%s, where this has to run; fix that, then Try again, or choose Run anywhere", failed)
 	case failed != "":
 		// Waiting only helps if the machine with its code can take it.
 		return sp, false, fmt.Errorf("%s, and there's no repository to clone; fix that, then Try again", failed)
 	case want != "" && (!hasLocal || len(homes) > 0 || len(known) > 0):
-		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(i.Project, store.Unsorted))
-		if i.Project != "" && i.Project != store.Unsorted {
-			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, i.Project)
+		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(project, store.Unsorted))
+		if project != "" && project != store.Unsorted {
+			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, project)
 		}
 		return sp, false, errors.New(why)
 	case len(homes) > 0:
@@ -435,11 +456,17 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	if !hasLocal {
 		return sp, false, errors.New("no folder for this project, and no local machine to make one on")
 	}
-	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(i.Project), store.Unsorted))
+	sp, err = s.scratch(local, project)
+	return sp, false, err
+}
+
+// scratch is a folder on the server for work with no code of its own.
+func (s *Server) scratch(local Machine, name string) (spot, error) {
+	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(name), store.Unsorted))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return sp, false, err
+		return spot{}, err
 	}
-	return spot{m: local, dir: dir, kind: "workspace"}, false, nil
+	return spot{m: local, dir: dir, kind: "workspace"}, nil
 }
 
 // cloneMark is set in the git config of every clone docket makes. Nothing
@@ -461,6 +488,12 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 	name := strings.TrimSuffix(filepath.Base(strings.TrimRight(remote, "/")), ".git")
 	if name == "" || name == "." || name == "/" || strings.HasPrefix(name, "-") {
 		return "", fmt.Errorf("can't tell a folder name from %s", remote)
+	}
+	select { // one at a time: ideas and helpers can need the same one at once
+	case s.cloning <- struct{}{}:
+		defer func() { <-s.cloning }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 	root := expand(s.cfg.Ideas.CloneDir)
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -768,10 +801,10 @@ func (s *Server) stopRun(ctx context.Context, machine, name, ideaID string) {
 // ---- the human's decisions ------------------------------------------------------
 
 // ideaDecided keeps an idea in step with what the human did to its proposal.
-func (s *Server) ideaDecided(before store.Item, a Action) {
+func (s *Server) ideaDecided(before store.Item, a Action) error {
 	i, ok := s.st.IdeaByItem(before.ID)
 	if !ok {
-		return
+		return nil
 	}
 	after, _, _ := s.st.GetItem(before.ID)
 	next := ""
@@ -798,39 +831,56 @@ func (s *Server) ideaDecided(before store.Item, a Action) {
 			next = store.IdeaProposed
 		}
 	}
-	if next == "" || next == i.Status || i.Status == store.IdeaBuilt {
-		return
+	if next == "" || next == i.Status {
+		return nil
+	}
+	// What shipped stays that way. But an agent can say so and go on working,
+	// so taking back the go-ahead for work from an email still stops it.
+	if i.Status == store.IdeaBuilt && !(emailProposal(before, i) && next == store.IdeaProposed) {
+		return nil
 	}
 	if emailProposal(before, i) {
-		s.emailIdeaDecided(i, next)
-		return
+		return s.emailIdeaDecided(i, next)
 	}
-	s.st.EditIdea(i.ID, func(x *store.Idea) error {
+	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
 		x.Status = next
 		if next == store.IdeaBuilding {
 			x.Error = ""
 		}
 		return nil
 	})
+	return err
 }
 
 // emailIdeaDecided follows a decision on a proposal docket filed from an
 // email. No session wrote it, so nothing is delivered: Build it is started
-// by startEmailBuilds once the Undo window has passed, and Save for later,
-// Dismiss or an Undo after the build started stop that build session.
-func (s *Server) emailIdeaDecided(i store.Idea, next string) {
+// by startEmailBuilds once the Undo window has passed, and anything else
+// takes that go-ahead back. What shipped stays that way.
+func (s *Server) emailIdeaDecided(i store.Idea, next string) error {
 	if next == store.IdeaBuilding {
-		return // startEmailBuilds starts it after the Undo window
+		return nil // startEmailBuilds starts it after the Undo window
 	}
-	switch i.Status {
-	case store.IdeaQueued, store.IdeaWaiting, store.IdeaStarting, store.IdeaResearching, store.IdeaBuilding:
-		sess, _, _ := s.st.GetSession(i.SessionID)
-		s.stopIdeaSession(context.Background(), i, sess)
-	}
-	s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		x.Status, x.SessionID = next, ""
+	return s.callOff(i, func(x *store.Idea) error {
+		if x.Status != store.IdeaBuilt {
+			x.Status, x.SessionID = next, ""
+		}
 		return nil
 	})
+}
+
+// callOff takes back the human's go-ahead for i's proposal, which docket
+// filed from an email, and changes the idea. From here on nothing reaches a
+// build docket started on it, so nothing resumes it (movedOn). It's stopped
+// now, and again until its machine says it's gone (stopRuns): it may be out
+// of reach, or only just starting.
+func (s *Server) callOff(i store.Idea, edit func(*store.Idea) error) error {
+	off, err := s.st.CallOff(i.ID, i.ItemID, "that work was called off", edit)
+	if err != nil || len(off) == 0 {
+		return err
+	}
+	s.stopRun(context.Background(), off[0].Machine, off[0].Name, i.ID)
+	s.kickHelpers()
+	return nil
 }
 
 // ---- the Ideas page's buttons ---------------------------------------------------
@@ -861,16 +911,15 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		s.kickIdeas()
 		return err
 	case "save":
-		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		return s.putAway(i, func(x *store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it")
 			}
 			x.Status, x.Error = store.IdeaSaved, ""
 			return nil
 		})
-		return err
 	case "dismiss":
-		if _, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		if err := s.putAway(i, func(x *store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it; dismiss its proposal when it comes")
 			}
@@ -932,6 +981,21 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		return err
 	}
 	return errors.New("unknown action")
+}
+
+// putAway saves or dismisses an idea from the Ideas page. On a proposal
+// docket filed from an email, that takes back its go-ahead too: a build of
+// it may only look as if it failed.
+func (s *Server) putAway(i store.Idea, edit func(*store.Idea) error) error {
+	it, ok, err := s.st.GetItem(i.ItemID)
+	if err != nil {
+		return err
+	}
+	if ok && emailProposal(it, i) {
+		return s.callOff(i, edit)
+	}
+	_, err = s.st.EditIdea(i.ID, edit)
+	return err
 }
 
 // tiedTo is the one machine an idea has to run on. It's empty if there
