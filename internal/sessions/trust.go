@@ -165,14 +165,17 @@ func waitPastTrust(target string) error {
 }
 
 // trustScreen reports whether a captured pane shows Claude Code's folder
-// trust question, and the folder it asks about.
+// trust question, and the folder it asks about. The wording is matched
+// without regard to case: Claude Code 2.1.341 lowercased "Enter to confirm".
 func trustScreen(screen string) (string, bool) {
-	if !strings.Contains(screen, trustYes) || !strings.Contains(screen, trustNo) || !strings.Contains(screen, trustConfirm) {
+	low := strings.ToLower(screen)
+	if !strings.Contains(low, strings.ToLower(trustYes)) || !strings.Contains(low, strings.ToLower(trustNo)) ||
+		!strings.Contains(low, strings.ToLower(trustConfirm)) {
 		return "", false
 	}
 	lines := strings.Split(screen, "\n")
 	for i, l := range lines {
-		if !strings.Contains(l, trustAsk) {
+		if !strings.Contains(strings.ToLower(l), strings.ToLower(trustAsk)) {
 			continue
 		}
 		for _, next := range lines[i+1:] {
@@ -191,10 +194,10 @@ func trustChoice(screen string) string {
 		if !strings.HasPrefix(t, "❯") {
 			continue
 		}
-		switch strings.TrimSpace(strings.TrimPrefix(t, "❯")) {
-		case trustYes:
+		switch c := strings.TrimSpace(strings.TrimPrefix(t, "❯")); {
+		case strings.EqualFold(c, trustYes):
 			return trustYes
-		case trustNo:
+		case strings.EqualFold(c, trustNo):
 			return trustNo
 		}
 	}

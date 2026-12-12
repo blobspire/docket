@@ -258,6 +258,19 @@ func (b *browser) realTime() {
 	b.call("Page.removeScriptToEvaluateOnNewDocument", map[string]any{"identifier": "1"})
 }
 
+// stopClock stops the open page's clock: from here only tick moves it, until
+// startClock. A slow machine can take longer between two moves of the pointer
+// than docket waits for one that's resting, and this way that doesn't count.
+func (b *browser) stopClock() {
+	b.js(`(() => { const now = performance.now; let at = now(); performance.now = () => at;
+		window.tick = (ms) => { at += ms; };
+		window.startClock = () => { const ahead = at - now(); performance.now = () => now() + ahead; }; })()`)
+}
+
+func (b *browser) tick(d time.Duration) { b.js(fmt.Sprintf(`tick(%d)`, d.Milliseconds())) }
+
+func (b *browser) startClock() { b.js(`startClock()`) }
+
 // openOver opens an item over the page that's there.
 func openOver(id string) string {
 	return `(() => { const a = document.createElement("a"); a.href = "/item/` + id + `"; a.dataset.open = "` + id + `"; document.querySelector("main").append(a); a.click(); a.remove(); })()`
@@ -995,10 +1008,12 @@ func TestPageWordsTypedBesideTheOldQuestion(t *testing.T) {
 			open()
 			b.click(".sheet [data-reply-open]")
 			x, y := b.at(`.sheet [data-part="dk-answer"] textarea`)
+			b.stopClock()
 			b.pointer("mouseMoved", x, y, 0) // on the dock before anything changes
 			b.change(id, `options='["Delete them","Keep them"]'`)
 			for i := range 12 { // the pointer moves over the dock
-				b.pointer("mouseMoved", x+float64(i%3), y, 0)
+				b.tick(time.Second)
+				b.pointer("mouseMoved", x+float64(1+i%3), y, 0)
 				time.Sleep(60 * time.Millisecond)
 			}
 			b.typeText(someWords)
@@ -1006,6 +1021,7 @@ func TestPageWordsTypedBesideTheOldQuestion(t *testing.T) {
 				t.Fatalf("typed beside %q", got)
 			}
 			b.pointer("mouseMoved", 2, 2, 0)
+			b.startClock()
 			b.until("they change", optionsText+` === "Delete them,Keep them"`)
 			refusedThenSent(t, b, id)
 		})
@@ -1485,10 +1501,12 @@ func TestPageHoldsButtonsUnderThePointer(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		open()
 		x, y := b.at(`.sheet [data-option="0"]`)
+		b.stopClock()
 		b.pointer("mouseMoved", x, y, 0)
 		b.change(id, `title='New title', options='["Delete them","Keep them"]'`)
 		for i, seen := 0, 0; seen < 12 && i < 300; i++ {
-			b.pointer("mouseMoved", x+float64(i%2), y, 0)
+			b.tick(time.Second)
+			b.pointer("mouseMoved", x+float64(1-i%2), y, 0)
 			if b.js(optionsText) != "Keep them,Delete them" {
 				t.Fatal("the buttons changed under the pointer")
 			}
@@ -1500,6 +1518,7 @@ func TestPageHoldsButtonsUnderThePointer(t *testing.T) {
 		if b.js(`document.querySelector(".sheet .sh-t").textContent`) != "New title" {
 			t.Fatal("the rest didn't update")
 		}
+		b.startClock()
 		b.until("the buttons catch up once it rests", optionsText+` === "Delete them,Keep them"`)
 	})
 }

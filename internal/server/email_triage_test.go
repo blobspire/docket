@@ -264,6 +264,10 @@ func TestNotWorthItNotesStayWithTriage(t *testing.T) {
 	if !strings.Contains(body, `data-thread="`+ladr+`"`) || !strings.Contains(body, `data-email-act="noise"`) || !strings.Contains(body, `data-email="Optional: why didn`) {
 		t.Fatalf("digest line or note popup missing:\n%s", body)
 	}
+	// Read sits where Done does on an item's row: first, then "Not worth it".
+	if !regexp.MustCompile(`(?s)aria-label="Digest actions">\s*<button[^>]* data-email-act="read".*?data-email-act="noise".*?data-email-act="reply"`).MatchString(body) {
+		t.Fatalf("a digest line's buttons should run Read, Not worth it, Needs a reply:\n%s", body)
+	}
 	annT, _ := e.s.st.Thread(ann)
 	if !regexp.MustCompile(`<div class="row[^"]*" data-id="` + annT.ItemID + `"[^>]* data-email>`).MatchString(body) {
 		t.Fatalf("the email reply's row should say it's email:\n%s", body)
@@ -311,6 +315,32 @@ func TestNotWorthItNotesStayWithTriage(t *testing.T) {
 	}
 	if !strings.Contains(p, "These notes are Cole's own words, not an email's") {
 		t.Fatalf("the notes need their framing:\n%s", p)
+	}
+}
+
+// Every line's text starts in the same place, however long its account's
+// label is: where an action row's does, or on a phone, beside the label.
+func TestPageDigestLinesUp(t *testing.T) {
+	e, addr, f := triageEnv(t)
+	mailtest.Append(t, addr, "INBOX", msg("d1@x", "Registrar <reg@vt.edu>", "me@example.com", "Course requests", "Course requests open Monday.", dated(at(3*time.Hour))), at(3*time.Hour))
+	mailtest.Append(t, addr, "INBOX", msg("d2@x", "News <news@x.org>", "me@example.com", "Weekly news", "Stuff.", dated(at(2*time.Hour))), at(2*time.Hour))
+	mailtest.Append(t, addr, "INBOX", msg("d3@x", "Nancy <nancy@example.org>", "me@example.com", "Undo?", "Can we undo it?", dated(at(time.Hour))), at(time.Hour))
+	f.answer(`{"structured_output":{"threads":[{"key":"T1","verdict":"digest","line":"Course requests open Monday; today is the last day to see your advisor before they do","why":"deadline","project":"","work":""},
+		{"key":"T2","verdict":"digest","line":"Weekly news","why":"news","project":"","work":""},
+		{"key":"T3","verdict":"reply","line":"Reply to Nancy: can it be undone?","why":"She asked.","project":"","work":""}]}}`)
+	e.s.emailPass(e.ctx, "test")
+	b := newBrowser(t, e)
+	for width, of := range map[int]string{1200: ".dig .dg-t, .dig .dg-m, #email .row .t", 390: ".dig .dg-t, .dig .dg-m"} {
+		b.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 800, "deviceScaleFactor": 1, "mobile": false})
+		b.call("Page.navigate", map[string]any{"url": b.url + "/"})
+		b.until("the email shows", `document.readyState === "complete" && document.querySelectorAll(".dig .dg").length === 2 && document.querySelectorAll("#email .row").length === 1`)
+		if got := b.js(`(() => { document.querySelectorAll(".dig .dg-a").forEach((a, i) => { a.textContent = ["VT", "Gmail"][i]; });
+			return [...new Set([...document.querySelectorAll("` + of + `")].map((e) => Math.round(e.getBoundingClientRect().left)))].join(); })()`); got == "" || strings.Contains(got, ",") {
+			t.Errorf("%d wide: the text of %s starts at %s", width, of, got)
+		}
+		if got := b.js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`); got != "0" {
+			t.Errorf("%d wide: the page is %s too wide", width, got)
+		}
 	}
 }
 

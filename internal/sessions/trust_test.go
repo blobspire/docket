@@ -41,6 +41,11 @@ func TestTrustScreenIsRecognised(t *testing.T) {
 	if c := trustChoice(moved); c != trustYes {
 		t.Fatalf("choice after Down = %q", c)
 	}
+	// Claude Code 2.1.341 writes the hint in lowercase.
+	lower := strings.Replace(realTrustScreen, "Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel", 1)
+	if dir, ok := trustScreen(lower); !ok || dir != "/home/cole/code/git/docket" || trustChoice(lower) != trustNo {
+		t.Fatalf("2.1.341's screen: %q, %v", dir, ok)
+	}
 	for _, s := range []string{
 		"❯ \n  ⏵⏵ auto mode on",                       // a running session
 		"I'll check whether Yes, I trust this folder", // words in a conversation
@@ -204,5 +209,37 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 	}
 	if err := TrustRun(other, folder, home); err == nil {
 		t.Fatal("answering a gone session should say it's gone")
+	}
+}
+
+// CheckTmux reads tmux's answer outside tmux and without a UTF-8 locale, as
+// `docket sync` runs under launchd: tmux then printed a tab in a format as
+// "_", which made every check fail on a Mac.
+func TestCheckTmuxReadsThePane(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("LC_CTYPE", "C")
+	t.Setenv("LANG", "C")
+	t.Setenv("TMUX", "")
+	os.Unsetenv("TMUX") // even an empty TMUX makes tmux assume UTF-8
+	sock, err := os.MkdirTemp("/tmp", "dkt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMUX_TMPDIR", sock)
+	name := fmt.Sprintf("idea-c%07d-1", os.Getpid()%10000000)
+	t.Cleanup(func() { exec.Command(Tmux(), "kill-session", "-t", "="+name).Run(); os.RemoveAll(sock) })
+	if out, err := exec.Command(Tmux(), "new-session", "-d", "-s", name, "sleep", "60").CombinedOutput(); err != nil {
+		t.Fatalf("tmux: %v %s", err, out)
+	}
+	pane, err := tmux("display-message", "-p", "-t", "="+name+":", "#{pane_id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = CheckTmux(strings.TrimSpace(pane))
+	if err == nil || !strings.Contains(err.Error(), "isn't running Claude Code") {
+		t.Fatalf("CheckTmux on a pane running sleep = %v", err)
 	}
 }
