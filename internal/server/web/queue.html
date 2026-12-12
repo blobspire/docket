@@ -115,9 +115,9 @@
 <li class="dg" data-thread="{{.ID}}">
   <a class="dg-l" href="/email/{{.ID}}"><span class="dg-a">{{.Label}}</span><span class="dg-t">{{.Line}}</span><span class="dg-m">{{.From.Display}} · {{.When}}</span></a>
   <div class="dg-q" role="group" aria-label="Digest actions">
-    <button type="button" class="qb" data-email-act="reply" title="It needs a reply: draft one">{{template "i" "pen"}}<span>Needs a reply</span></button>
-    <button type="button" class="qb" data-email-act="noise" title="Not worth my time: triage learns from it">{{template "i" "thumb"}}<span>Not worth it</span></button>
     <button type="button" class="qb q-done" data-email-act="read" title="Read: take it off the digest">{{template "i" "check"}}<span>Read</span></button>
+    <button type="button" class="qb" data-email-act="noise" title="Not worth my time: triage learns from it">{{template "i" "thumb"}}<span>Not worth it</span></button>
+    <button type="button" class="qb" data-email-act="reply" title="It needs a reply: draft one">{{template "i" "pen"}}<span>Needs a reply</span></button>
   </div>
 </li>
 {{end}}
