@@ -145,7 +145,7 @@ func TestCleanEscapesTextAndLinks(t *testing.T) {
 
 func TestBuildReCleansAndRefusesBadHeaders(t *testing.T) {
 	a := Account{Name: "x", Address: "me@example.com"}
-	b, err := a.Build(Outgoing{To: []Addr{{Email: "nancy@example.org"}}, Subject: "Re: hi​\r\nBcc: evil@evil.test =?utf-8?q?=E2=80=AE?=",
+	b, err := a.Build(Outgoing{To: []Addr{{Email: "dana@example.org"}}, Subject: "Re: hi​\r\nBcc: evil@evil.test =?utf-8?q?=E2=80=AE?=",
 		HTML: "<script>alert(1)</script><title>t</title><p style=\"color:#fff\">hi​</p>"}, Signature{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +164,8 @@ func TestBuildReCleansAndRefusesBadHeaders(t *testing.T) {
 	if err != nil || msg.Header.Get("Bcc") != "" || strings.ContainsAny(subj, "\r\n\u200b\u202e") || !strings.HasPrefix(subj, "Re: hi Bcc: evil@evil.test") {
 		t.Fatalf("subject: %q (%v), headers %q", subj, err, msg.Header)
 	}
-	for _, bad := range []Addr{{Email: "nancy@example.org\nX-Evil: 1"}, {Email: "evil@evil.test> <nancy@example.org"},
-		{Email: "nancy@example.org, evil@evil.test"}, {Email: "evil"}, {Email: "Nancy <nancy@example.org>"}} {
+	for _, bad := range []Addr{{Email: "dana@example.org\nX-Evil: 1"}, {Email: "evil@evil.test> <dana@example.org"},
+		{Email: "dana@example.org, evil@evil.test"}, {Email: "evil"}, {Email: "Dana <dana@example.org>"}} {
 		if _, err := a.Build(Outgoing{To: []Addr{bad}, Subject: "s", HTML: "<p>x</p>"}, Signature{}, time.Now()); err == nil {
 			t.Errorf("address %q must be refused", bad.Email)
 		}
@@ -198,7 +198,7 @@ func TestBuildReCleansAndRefusesBadHeaders(t *testing.T) {
 func TestEnvelopeIncludesCcAndOnlyValidatedAddresses(t *testing.T) {
 	f := mailtest.NewSMTP(t)
 	a := testAccount(t, "127.0.0.1:1", f.Addr)
-	b, err := a.Build(Outgoing{To: []Addr{{Email: "Nancy@Example.org"}}, Cc: []Addr{{Name: "Sam\r\nBcc: x@y", Email: "sam@example.org"}}, Subject: "s", HTML: "<p>x</p>"}, Signature{}, time.Now())
+	b, err := a.Build(Outgoing{To: []Addr{{Email: "Dana@Example.org"}}, Cc: []Addr{{Name: "Sam\r\nBcc: x@y", Email: "sam@example.org"}}, Subject: "s", HTML: "<p>x</p>"}, Signature{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestEnvelopeIncludesCcAndOnlyValidatedAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.Messages()
-	if len(got) != 1 || strings.Join(got[0].To, ",") != "nancy@example.org,sam@example.org" {
+	if len(got) != 1 || strings.Join(got[0].To, ",") != "dana@example.org,sam@example.org" {
 		t.Fatalf("envelope: %+v", got)
 	}
 	if strings.Contains(got[0].Data, "\r\nBcc:") {
@@ -303,7 +303,7 @@ func TestNoFalseRemovalNotes(t *testing.T) {
 		strings.Repeat("<table><tr><td><div>x</div></td></tr></table>", 3),
 		"<ul>" + strings.Repeat("<li><div>a</div></li>", 3) + "</ul>",
 		"<table><tr><th>a</th></tr><tr><td></td></tr><tr><td>b</td></tr></table>",
-		"<p>Hi Nancy,</p><p>Yes.</p><p>Thanks,<br>Cole</p>",
+		"<p>Hi Dana,</p><p>Yes.</p><p>Thanks,<br>Cole</p>",
 	} {
 		if _, notes := Clean(in); len(notes) != 0 {
 			t.Errorf("%s: unexpected notes %v", in, notes)

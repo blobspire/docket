@@ -182,12 +182,12 @@ func TestPatchSession(t *testing.T) {
 
 func TestSearch(t *testing.T) {
 	s := open(t)
-	s.UpsertItem(Item{ID: "a", Kind: "ask", Title: "Re-fine-tune sept7 checkpoint?", Body: "the old run diverged"})
+	s.UpsertItem(Item{ID: "a", Kind: "ask", Title: "Re-fine-tune run7 checkpoint?", Body: "the old run diverged"})
 	s.UpsertItem(Item{ID: "b", Kind: "review", Title: "Basket knock-over demo", Body: "t3 demo video"})
-	s.SetAnswer("a", "No, reuse the existing sept7 weights", "answer")
-	got, err := s.Search("sept7", 10)
+	s.SetAnswer("a", "No, reuse the existing run7 weights", "answer")
+	got, err := s.Search("run7", 10)
 	if err != nil || len(got) != 1 || got[0].ID != "a" {
-		t.Fatalf("search sept7: %+v %v", got, err)
+		t.Fatalf("search run7: %+v %v", got, err)
 	}
 	got, _ = s.Search("reuse weights", 10) // matches the answer
 	if len(got) != 1 || got[0].ID != "a" {

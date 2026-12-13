@@ -56,7 +56,7 @@ project, and say where with --record. Neither you nor later agents can read dock
 
   Flags for ask, task, review and issue:
     --project <name>           which project (see docket projects); --new-project "<description>" to start one
-    --component <name>         part of the project, e.g. "FR5 hardware", "billing"
+    --component <name>         part of the project, e.g. "hardware", "billing"
     --place <name>             where they must be to do it in person, e.g. lab, home
     --urgency now|soon|normal  now = act immediately (pushes their phone); default normal
     --due <date>               a real deadline (YYYY-MM-DD, today, tomorrow)

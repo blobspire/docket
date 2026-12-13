@@ -568,7 +568,7 @@ func TestABuildIsStoppedWhoeverHasTheIdea(t *testing.T) {
 				st := e.s.st
 				if reported {
 					ev("SessionStart", record.Record{})
-					ev("cli.file", record.Record{Item: &record.Item{ID: "dk-oldbuild", Kind: "ask", Title: "Which login?", Project: "windward", Options: []string{"a", "b"}}})
+					ev("cli.file", record.Record{Item: &record.Item{ID: "dk-oldbuild", Kind: "ask", Title: "Which login?", Project: "woodside", Options: []string{"a", "b"}}})
 				}
 				st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.Error = store.IdeaFailed, "it looked that way"; return nil })
 				e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: "sid-ordinary1", Cwd: "/w"})
@@ -621,7 +621,7 @@ func researched(t *testing.T) (e *env, live, idea, sid string) {
 	live, _ = fakeBins(t)
 	e, _, th := workEnv(t, true)
 	dir := t.TempDir()
-	e.s.st.SetDir("box", dir, "windward")
+	e.s.st.SetDir("box", dir, "woodside")
 	e.s.hold = 0
 	idea, _ = e.s.st.ThreadIdea(th.ID)
 	if err := e.s.Decide(theIdea(t, e, idea).ItemID, Action{Kind: "choose", Option: 1}); err != nil {
@@ -635,8 +635,8 @@ func researched(t *testing.T) (e *env, live, idea, sid string) {
 	env := map[string]string{"DOCKET_IDEA": idea, "DOCKET_RUN": theIdea(t, e, idea).SessionName}
 	send := func(r record.Record) { r.SessionID, r.Cwd, r.Env = sid, dir, env; e.sendFrom(t, "box", r) }
 	send(record.Record{Event: "SessionStart"})
-	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
-	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "windward", Options: []string{"a", "b"}}})
+	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+	send(record.Record{Event: "cli.file", Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "woodside", Options: []string{"a", "b"}}})
 	if i := theIdea(t, e, idea); i.ItemID != "dk-itsplan1" || i.SessionID != sid || i.Status != store.IdeaProposed || len(liveSessions(live)) != 1 {
 		t.Fatalf("setup: %+v, live %v", i, liveSessions(live))
 	}
@@ -687,7 +687,7 @@ func TestResearchIsntCalledOff(t *testing.T) {
 		t.Run("a build's own plan/"+c[0]+"-"+c[1], func(t *testing.T) {
 			e, live, _, idea, _, ev := emailBuild(t, "box")
 			ev("SessionStart", record.Record{})
-			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "Its plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
 			if i := theIdea(t, e, idea); i.ItemID != "dk-itsplan1" || i.Status != store.IdeaProposed {
 				t.Fatalf("setup: %+v", i)
 			}
@@ -1003,7 +1003,7 @@ func TestAnEmailsPlanFromBeforeStaysWithItsAgent(t *testing.T) {
 	idea, _ := st.ThreadIdea(th.ID)
 	const sid, id = "s-before0001", "dk-before001"
 	e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w"})
-	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: "A plan", Project: "windward", Options: []string{ProposeBuild, ProposeSave}})
+	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: "A plan", Project: "woodside", Options: []string{ProposeBuild, ProposeSave}})
 	st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = sid, id; return nil })
 	if st.Get(store.EmailProposal+id) != "" {
 		t.Fatal("setup: it's marked")
@@ -1038,11 +1038,11 @@ func TestAnEmailsPlanStaysWithItsAgentLinkedOrNot(t *testing.T) {
 		t.Run("called-off-"+how, func(t *testing.T) {
 			e, _, _, idea, item, ev := emailBuild(t, "box")
 			ev("SessionStart", record.Record{})
-			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "windward"}})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsask01", Kind: "ask", Title: "Which login?", Project: "woodside"}})
 			if err := e.s.Decide(item, Action{Kind: how}); err != nil {
 				t.Fatal(err)
 			}
-			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
 			if theIdea(t, e, idea).ItemID == "dk-itsplan1" {
 				t.Fatal("setup: it's linked")
 			}
@@ -1064,7 +1064,7 @@ func TestAnEmailsPlanStaysWithItsAgentLinkedOrNot(t *testing.T) {
 		idea, _ := st.ThreadIdea(th.ID)
 		h := siteHelper(t, e, "dk-planhelp", "sid-planhelp")
 		e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-planhelp", Env: map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run},
-			Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			Item: &record.Item{ID: "dk-itsplan1", Kind: "ask", Title: "A plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
 		refused(t, e, "dk-itsplan1")
 	})
 	t.Run("replaced", func(t *testing.T) {
@@ -1072,7 +1072,7 @@ func TestAnEmailsPlanStaysWithItsAgentLinkedOrNot(t *testing.T) {
 		e.s.st.DB.Exec(`DELETE FROM kv WHERE k LIKE 'email-proposal:%'`) // it's from before
 		e.s.st.Set(store.ClosedBy+"dk-itsplan1", "help-aaaaaaaa")        // another agent closed it once
 		e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-another01", Cwd: "/w",
-			Item: &record.Item{ID: "dk-itsplan2", Kind: "ask", Title: "Another plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
+			Item: &record.Item{ID: "dk-itsplan2", Kind: "ask", Title: "Another plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}})
 		if it := mustItem(t, e, "dk-itsplan1"); it.Status != "done" || theIdea(t, e, idea).ItemID != "dk-itsplan2" {
 			t.Fatalf("setup: %s", it.Status)
 		}

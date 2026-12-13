@@ -21,7 +21,7 @@ func fileTask(t *testing.T, e *env) (string, func(string) string) {
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1"})
 	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/robot","source":"startup"}`), io.Discard, io.Discard, agent)
 	var out bytes.Buffer
-	if err := cli.File("task", []string{"Fix the collision guard at folded-elbow poses", "--project", "robot"}, &out, agent); err != nil {
+	if err := cli.File("task", []string{"Fix the retry loop in the upload path", "--project", "robot"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	hook.Run("Stop", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)

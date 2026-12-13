@@ -384,7 +384,7 @@ func (s *Server) draftPrompt(t store.EmailThread, a mail.Account, code bool, pre
 
 ## How to write it
 
-Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its parts about commands, saving drafts or tools (vtmail and the like): here you only return the reply as JSON. Its formatting rules apply: the body is an HTML fragment using only p, br, strong, ul/ol/li, table/tr/th/td and a (with http, https or mailto addresses). docket removes anything else, adds the styling, and appends the account's signature, so never type a signature.
+Follow this guide to %[1]s's writing voice and formatting exactly. Ignore its parts about commands, saving drafts or tools: here you only return the reply as JSON. Its formatting rules apply: the body is an HTML fragment using only p, br, strong, ul/ol/li, table/tr/th/td and a (with http, https or mailto addresses). docket removes anything else, adds the styling, and appends the account's signature, so never type a signature.
 
 <voice-guide>
 %[2]s

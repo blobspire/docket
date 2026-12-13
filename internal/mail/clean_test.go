@@ -7,8 +7,8 @@ import (
 
 // The draft-email skill's own example must pass through untouched.
 func TestCleanKeepsTheSkillsFormatting(t *testing.T) {
-	in := `<p>Hi Simon,</p>
-<p>Here's a quick overview (<a href="https://ladrworkshop.com">ladrworkshop.com</a>).</p>
+	in := `<p>Hi Alex,</p>
+<p>Here's a quick overview (<a href="https://journal.example">journal.example</a>).</p>
 <p><strong>Website Stack</strong></p>
 <table>
   <tr><th>Purpose</th><th>Tool</th></tr>
@@ -21,7 +21,7 @@ func TestCleanKeepsTheSkillsFormatting(t *testing.T) {
 	if len(notes) != 0 {
 		t.Fatalf("notes on a clean draft: %v", notes)
 	}
-	for _, want := range []string{"<p>Hi Simon,</p>", `<a href="https://ladrworkshop.com">ladrworkshop.com</a>`,
+	for _, want := range []string{"<p>Hi Alex,</p>", `<a href="https://journal.example">journal.example</a>`,
 		"<p><strong>Website Stack</strong></p>", "<th>Purpose</th>", "<td>Cloudflare</td>",
 		"<li><strong>Harvest:</strong> done</li>", "<ol><li>one</li>", "Thanks,<br>Cole"} {
 		if !strings.Contains(out, want) {
@@ -176,19 +176,19 @@ func TestStyleAddsOutlookSafeStylesAndLabels(t *testing.T) {
 
 func TestDocumentIsASCIIWithSignatureAndQuote(t *testing.T) {
 	clean, _ := Clean("<p>Café — naïve ✓</p>")
-	doc := Document(clean, `<p>Cole Wendrowski</p>`, "", &Quote{From: "Nancy <n@x.org>", Sent: "Tuesday", To: "Cole", Subject: "Undo", Text: "Can we undo a removal?"})
+	doc := Document(clean, `<p>Cole Wendrowski</p>`, "", &Quote{From: "Dana <n@x.org>", Sent: "Tuesday", To: "Cole", Subject: "Undo", Text: "Can we undo a removal?"})
 	for _, r := range doc {
 		if r > 0x7f {
 			t.Fatalf("non-ASCII %q in document", r)
 		}
 	}
-	for _, want := range []string{"Caf&#233;", "&#8212;", "&#10003;", "<p>Cole Wendrowski</p>", "From: Nancy &lt;n@x.org&gt;", "Can we undo a removal?"} {
+	for _, want := range []string{"Caf&#233;", "&#8212;", "&#10003;", "<p>Cole Wendrowski</p>", "From: Dana &lt;n@x.org&gt;", "Can we undo a removal?"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("missing %s", want)
 		}
 	}
-	plain := PlainDocument(clean, "Cole Wendrowski", &Quote{From: "Nancy", Subject: "Undo", Text: "orig"})
-	if !strings.HasPrefix(plain, "Café — naïve ✓\n\nCole Wendrowski\n\n________________________________\nFrom: Nancy") {
+	plain := PlainDocument(clean, "Cole Wendrowski", &Quote{From: "Dana", Subject: "Undo", Text: "orig"})
+	if !strings.HasPrefix(plain, "Café — naïve ✓\n\nCole Wendrowski\n\n________________________________\nFrom: Dana") {
 		t.Errorf("plain: %q", plain)
 	}
 }

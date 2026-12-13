@@ -14,7 +14,7 @@ import (
 const realTrustScreen = `────────────────────────────────────────────────────────────────────────────────
  Accessing workspace:
 
- /home/cole/code/git/docket
+ /home/sam/code/git/docket
 
  Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this
  folder first.
@@ -31,7 +31,7 @@ const realTrustScreen = `──────────────────�
 
 func TestTrustScreenIsRecognised(t *testing.T) {
 	dir, ok := trustScreen(realTrustScreen)
-	if !ok || dir != "/home/cole/code/git/docket" {
+	if !ok || dir != "/home/sam/code/git/docket" {
 		t.Fatalf("trustScreen = %q, %v", dir, ok)
 	}
 	if c := trustChoice(realTrustScreen); c != trustNo {
@@ -43,7 +43,7 @@ func TestTrustScreenIsRecognised(t *testing.T) {
 	}
 	// Claude Code 2.1.341 writes the hint in lowercase.
 	lower := strings.Replace(realTrustScreen, "Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel", 1)
-	if dir, ok := trustScreen(lower); !ok || dir != "/home/cole/code/git/docket" || trustChoice(lower) != trustNo {
+	if dir, ok := trustScreen(lower); !ok || dir != "/home/sam/code/git/docket" || trustChoice(lower) != trustNo {
 		t.Fatalf("2.1.341's screen: %q, %v", dir, ok)
 	}
 	for _, s := range []string{

@@ -19,9 +19,9 @@ import (
 func TestHandOffReachesTheAgentAndItClosesTheItem(t *testing.T) {
 	e := newEnv(t, "")
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1"})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/cwant","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/clok","source":"startup"}`), io.Discard, io.Discard, agent)
 	var out bytes.Buffer
-	if err := cli.File("task", []string{"Remove the hourly wake-up schedule in docket", "--project", "cwant", "--new-project", "trading"}, &out, agent); err != nil {
+	if err := cli.File("task", []string{"Remove the hourly wake-up schedule in docket", "--project", "clok", "--new-project", "timekeeping"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	hook.Run("Stop", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)

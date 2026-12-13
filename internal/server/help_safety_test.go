@@ -121,10 +121,10 @@ func TestEmailWorkCanBeAskedAboutAfterItsResearched(t *testing.T) {
 	if err := e.s.doIdeaAct(e.ctx, saved, "research"); err != nil {
 		t.Fatal(err)
 	}
-	f.answer(`{"structured_output":{"answer":"Nancy did."}}`)
+	f.answer(`{"structured_output":{"answer":"Dana did."}}`)
 	mustAsk(t, e, i.ItemID, "Who asked?", "")
 	e.s.emailAskTick(e.ctx)
-	if a := lastTalk(t, e, i.ItemID); a.Text != "Nancy did." {
+	if a := lastTalk(t, e, i.ItemID); a.Text != "Dana did." {
 		t.Fatalf("answer: %+v", a)
 	}
 }

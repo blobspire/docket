@@ -16,7 +16,7 @@ mic or text ─▶ docket keeps the audio, transcribes it (whisper.cpp on your s
 
 - **Capture.** The page records 16 kHz mono audio and uploads it in 3-second chunks while you talk. Every chunk waits in the browser's storage until the server has it, so a reload, a locked screen or a dead signal never loses what you said: whatever is left goes up on the next page load, and a recording the page stopped sending is finished on the server after 10 minutes.
 - **Send when I stop** (on by default, remembered per device) sends the transcript straight to the router. Turn it off to check the transcript before sending; a draft you walk away from waits on the Ideas page.
-- **Transcription** uses a self-hosted [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server. Each request carries a glossary: your name, your projects, the components and places in use, your leads and `[transcribe] vocabulary`. That's what gets names like DAgger or vlm-teacher right, which generic dictation mangles. The audio is kept for `keep_audio` (90 days by default) so it can be replayed; transcripts stay.
+- **Transcription** uses a self-hosted [whisper.cpp](https://github.com/ggml-org/whisper.cpp) server. Each request carries a glossary: your name, your projects, the components and places in use, your leads and `[transcribe] vocabulary`. That's what gets names like Kubernetes or clok right, which generic dictation mangles. The audio is kept for `keep_audio` (90 days by default) so it can be replayed; transcripts stay.
 - **Routing.** One headless `claude -p` call per dictation, with no tools, reads the transcript, your projects (with where their code lives), the sessions running in the last two days and the ideas already in docket, then returns one entry per separate idea. docket checks what comes back: an unknown project falls back to the page you recorded on, and a "send" to a session that isn't running becomes research.
 - **Research sessions.** Each idea that needs work gets its own session (tmux, Remote Control on, auto mode, `[ideas] model`), at most `max_running` at once. Its first message holds the idea, the full dictation, and what to do: research and critique it, then file `docket propose` and wait. Its items and answers work like any other session's.
 - **Where it runs.** On a machine that's always on if possible, because closing a laptop stops its agents. First match wins:
@@ -53,8 +53,8 @@ Run it as a user service with [deploy/systemd/whisper.service](../deploy/systemd
 ```toml
 [transcribe]
 url = "http://127.0.0.1:8178/inference"
-vocabulary = ["DAgger", "FR5"]   # extra words to spell right
-said_as = { cwant = "quant" }    # names speech-to-text can't spell: how they sound
+vocabulary = ["Kubernetes", "gRPC"] # extra words to spell right
+said_as = { clok = "clock" }         # names speech-to-text can't spell: how they sound
 # keep_audio = "90d"
 
 [ideas]

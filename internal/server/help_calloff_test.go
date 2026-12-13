@@ -36,7 +36,7 @@ func emailBuild(t *testing.T, machine string) (e *env, live, ctl, idea, item str
 	if machine == "mac" {
 		wake(e, "mac")
 	}
-	st.SetDir(machine, dir, "windward")
+	st.SetDir(machine, dir, "woodside")
 	idea, _ = st.ThreadIdea(th.ID)
 	i, _, _ := st.GetIdea(idea)
 	item = i.ItemID
@@ -71,7 +71,7 @@ func TestACalledOffBuildNeverComesBack(t *testing.T) {
 			e, live, _, idea, item, ev := emailBuild(t, "box")
 			st := e.s.st
 			ev("SessionStart", record.Record{})
-			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-calledof", Kind: "ask", Title: "Which login?", Project: "windward", Options: []string{"a", "b"}}})
+			ev("cli.file", record.Record{Item: &record.Item{ID: "dk-calledof", Kind: "ask", Title: "Which login?", Project: "woodside", Options: []string{"a", "b"}}})
 			before, _, _ := st.GetIdea(idea)
 			if before.SessionID != "sid-emailbuild" || before.Status != store.IdeaBuilding {
 				t.Fatalf("setup: %+v", before)
@@ -85,7 +85,7 @@ func TestACalledOffBuildNeverComesBack(t *testing.T) {
 			}
 			for what, r := range map[string]record.Record{
 				"Stop": {}, "SessionEnd": {}, "Notification": {}, "SessionStart": {},
-				"cli.file": {Item: &record.Item{ID: "dk-calledo2", Kind: "ask", Title: "Plan", Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}},
+				"cli.file": {Item: &record.Item{ID: "dk-calledo2", Kind: "ask", Title: "Plan", Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}}},
 			} {
 				ev(what, r)
 			}
@@ -263,7 +263,7 @@ func TestAHelperCantReplaceAProposal(t *testing.T) {
 	h := siteHelper(t, e, "dk-replace1", "sid-replace1")
 	env := map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run}
 	e.sendFrom(t, "box", record.Record{Event: "cli.file", SessionID: "sid-replace1", Env: env,
-		Item: &record.Item{ID: "dk-replace2", Kind: "ask", Title: "A better plan", Project: "windward", Idea: idea, Key: "idea:" + idea, Options: []string{ProposeBuild, ProposeSave}}})
+		Item: &record.Item{ID: "dk-replace2", Kind: "ask", Title: "A better plan", Project: "woodside", Idea: idea, Key: "idea:" + idea, Options: []string{ProposeBuild, ProposeSave}}})
 	now, _, _ := st.GetIdea(idea)
 	if it := mustItem(t, e, i.ItemID); it.Status != "open" || now.ItemID != i.ItemID || now.SessionID != "" || now.Status != i.Status {
 		t.Fatalf("the proposal is %s, and the idea is %+v", it.Status, now)
@@ -276,7 +276,7 @@ func TestAHelperCantReplaceAProposal(t *testing.T) {
 func TestAnEmailsPlanStaysWithItsAgent(t *testing.T) {
 	e, _, th := workEnv(t, true)
 	st, got := e.s.st, e.captureStarts()
-	st.SetDir("box", t.TempDir(), "windward")
+	st.SetDir("box", t.TempDir(), "woodside")
 	idea, _ := st.ThreadIdea(th.ID)
 	i, _, _ := st.GetIdea(idea)
 	e.s.hold = 0
@@ -286,7 +286,7 @@ func TestAnEmailsPlanStaysWithItsAgent(t *testing.T) {
 	r := ideaCmd("take", idea)
 	r.Event, r.SessionID = "cli.idea", sid
 	e.sendFrom(t, "box", r)
-	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: i.Title, Body: i.Body, Project: "windward", Idea: idea, Options: []string{ProposeBuild, ProposeSave}})
+	e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: i.Title, Body: i.Body, Project: "woodside", Idea: idea, Options: []string{ProposeBuild, ProposeSave}})
 	for n, moved := range []func(){func() {}, func() {
 		st.EditIdea(idea, func(x *store.Idea) error { x.SessionID, x.ItemID = "", "dk-another1"; return nil })
 		st.PatchSession(sid, store.SessionPatch{State: store.Str("ended")})
@@ -313,7 +313,7 @@ func TestAnEmailsPlanStaysWithItsAgent(t *testing.T) {
 		}
 	}
 	// Whatever else it writes is its own, like any agent's.
-	e.file(t, sid, record.Item{ID: "dk-taker003", Kind: "review", Title: "x", Project: "windward"})
+	e.file(t, sid, record.Item{ID: "dk-taker003", Kind: "review", Title: "x", Project: "woodside"})
 	offered := ""
 	for _, x := range e.s.askTargets(mustItem(t, e, "dk-taker003")) {
 		offered += x.Via + " "

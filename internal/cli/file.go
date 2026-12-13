@@ -139,7 +139,7 @@ func File(cmd string, args []string, stdout io.Writer, getenv func(string) strin
 		return fmt.Errorf("the title is %d characters; keep it to %d at most so %s can scan it. Say the decision or action in plain words, no paths, hashes or ids, and put the details in --why", n, maxTitle, person)
 	}
 	if k := flags["key"]; utf8.RuneCountInString(k) > 120 || len(k) > 200 || (k != "" && strings.TrimSpace(k) == "") {
-		return errors.New("--key is a short stable id (at most 120 characters), like arc-auth or nightly-report")
+		return errors.New("--key is a short stable id (at most 120 characters), like cluster-auth or nightly-report")
 	}
 	if flags["new-project"] != "" && flags["project"] == "" {
 		return errors.New("--new-project describes a project you're creating: give its name with --project <short-name>")

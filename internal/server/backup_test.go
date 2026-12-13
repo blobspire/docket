@@ -18,7 +18,7 @@ import (
 // opens as a docket store; it runs once a day after 4:00 and keeps a week.
 func TestNightlyBackup(t *testing.T) {
 	e := newEnv(t, "")
-	e.s.st.UpsertItem(store.Item{ID: "dk-backup01", Kind: "review", Title: "LIBERO-plus results", Machine: "box"})
+	e.s.st.UpsertItem(store.Item{ID: "dk-backup01", Kind: "review", Title: "Checkout test results", Machine: "box"})
 	dir := e.s.backupDir()
 	day := func(d, h int) time.Time { return time.Date(2026, 11, d, h, 30, 0, 0, time.Local) }
 
@@ -64,7 +64,7 @@ func TestNightlyBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if it, ok, _ := st.GetItem("dk-backup01"); !ok || it.Title != "LIBERO-plus results" {
+	if it, ok, _ := st.GetItem("dk-backup01"); !ok || it.Title != "Checkout test results" {
 		t.Fatalf("restored backup lacks the item: %+v %v", it, ok)
 	}
 	// Restored, it doesn't think today's backup is done.

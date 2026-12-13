@@ -721,7 +721,7 @@ func (s *Server) triagePrompt(batch []triageThread) string {
 
 ## What to write
 
-- **line**: for reply, "Reply to <first name>: <what they need>", at most 90 characters (for example "Reply to Nancy: can a removed resident be restored?"). For digest, the fact itself, so %[1]s doesn't have to open the email: "Lab meeting moved Thu → Fri 2pm", never "Email from Prof. Lee about lab". For skip, a few words saying what it is.
+- **line**: for reply, "Reply to <first name>: <what they need>", at most 90 characters (for example "Reply to Dana: can a removed resident be restored?"). For digest, the fact itself, so %[1]s doesn't have to open the email: "Lab meeting moved Thu → Fri 2pm", never "Email from Prof. Lee about lab". For skip, a few words saying what it is.
 - **why**: one short sentence: why it needs %[1]s, or why it doesn't.
 - **project**: if the thread is about one of %[1]s's projects below, its exact name; otherwise "".
 - **work**: if answering it well needs work done in that project first (a feature, a fix, an investigation), that work in one sentence; otherwise "".

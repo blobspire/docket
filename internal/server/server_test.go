@@ -177,16 +177,16 @@ mode = "local"
 	st := e.s.st
 	st.PatchSession("idle", store.SessionPatch{State: store.Str("idle")})
 	// Only "act now" pushes, and only once the grace period has passed.
-	st.UpsertItem(store.Item{ID: "dk-00000001", Kind: "issue", Title: "ARC login expired: training stopped", Project: "vlm-teacher", Urgency: "now", UrgentSince: old, Body: "## What\n- every job fails at auth", SessionID: "idle", CreatedAt: old})
+	st.UpsertItem(store.Item{ID: "dk-00000001", Kind: "issue", Title: "Cluster login expired: training stopped", Project: "vision-model", Urgency: "now", UrgentSince: old, Body: "## What\n- every job fails at auth", SessionID: "idle", CreatedAt: old})
 	st.UpsertItem(store.Item{ID: "dk-00000002", Kind: "approval", Title: "an old-style approval", SessionID: "idle", CreatedAt: old})
-	st.UpsertItem(store.Item{ID: "dk-00000003", Kind: "review", Title: "Model A results", Urgency: "soon", SessionID: "idle", CreatedAt: old})
+	st.UpsertItem(store.Item{ID: "dk-00000003", Kind: "review", Title: "Variant B results", Urgency: "soon", SessionID: "idle", CreatedAt: old})
 	st.UpsertItem(store.Item{ID: "dk-00000004", Kind: "issue", Title: "too fresh", Urgency: "now", SessionID: "idle"})
 	st.UpsertItem(store.Item{ID: "dk-00000005", Kind: "health", Title: "a watchdog alert that keeps being re-checked", Urgency: "now", UrgentSince: old, DedupeKey: "watchdog:x", CreatedAt: old})
 	st.MarkPushed([]string{"dk-00000005"})
 	e.s.pushes(e.ctx)
 	mu.Lock()
-	if len(got) != 1 || got[0]["title"] != "ARC login expired: training stopped" || got[0]["click"] != "https://docket.example/item/dk-00000001" ||
-		got[0]["message"] != "vlm-teacher · Problem\nWhat" {
+	if len(got) != 1 || got[0]["title"] != "Cluster login expired: training stopped" || got[0]["click"] != "https://docket.example/item/dk-00000001" ||
+		got[0]["message"] != "vision-model · Problem\nWhat" {
 		t.Fatalf("pushes = %+v", got)
 	}
 	mu.Unlock()
@@ -330,7 +330,7 @@ name = "box"
 mode = "local"
 
 [[lead]]
-name = "trading"
+name = "nightly"
 machine = "box"
 dir = "/tmp"
 wake_on = ["job_stale", "job_done"]
@@ -342,19 +342,19 @@ dir = "/tmp"
 enabled = false
 `)
 	st := e.s.st
-	st.PatchSession("old", store.SessionPatch{Machine: store.Str("box"), Lead: store.Str("trading"), State: store.Str("ended"), LastEventAt: store.Int(100)})
-	st.PatchSession("live", store.SessionPatch{Machine: store.Str("box"), Lead: store.Str("trading"), State: store.Str("idle"), LastEventAt: store.Int(50), HasPlugin: store.Bool(true)})
-	l, _ := e.s.cfg.Lead("trading")
+	st.PatchSession("old", store.SessionPatch{Machine: store.Str("box"), Lead: store.Str("nightly"), State: store.Str("ended"), LastEventAt: store.Int(100)})
+	st.PatchSession("live", store.SessionPatch{Machine: store.Str("box"), Lead: store.Str("nightly"), State: store.Str("idle"), LastEventAt: store.Int(50), HasPlugin: store.Bool(true)})
+	l, _ := e.s.cfg.Lead("nightly")
 	if sess, ok := e.s.leadSession(l); !ok || sess.ID != "live" {
 		t.Fatalf("leadSession = %+v %v (should prefer the live session)", sess, ok)
 	}
 
 	// A job that stopped beating: health item + the lead is woken.
 	past := time.Now().Add(-time.Hour).Unix()
-	st.JobRegister(store.Job{Scope: "trading", Name: "backtest", Machine: "box", Lead: "trading", Every: 60}, past)
+	st.JobRegister(store.Job{Scope: "nightly", Name: "rebuild", Machine: "box", Lead: "nightly", Every: 60}, past)
 	e.s.watchJobs(e.ctx)
 	items, _ := st.Items("open")
-	if len(items) != 1 || items[0].Kind != "health" || !strings.Contains(items[0].Title, "backtest") {
+	if len(items) != 1 || items[0].Kind != "health" || !strings.Contains(items[0].Title, "rebuild") {
 		t.Fatalf("items = %+v", items)
 	}
 	ds, _ := st.Deliveries("pending")
@@ -362,17 +362,17 @@ enabled = false
 		t.Fatalf("wake deliveries = %+v", ds)
 	}
 	// It beats again: the health item closes.
-	st.JobBeat("trading", "backtest", "epoch 3", time.Now().Unix())
+	st.JobBeat("nightly", "rebuild", "epoch 3", time.Now().Unix())
 	e.s.watchJobs(e.ctx)
 	if items, _ := st.Items("open"); len(items) != 0 {
 		t.Fatalf("stale item not closed: %+v", items)
 	}
 	// It finishes: the lead hears about it once.
-	st.JobDone("trading", "backtest", "sharpe 1.4", false, time.Now().Unix())
+	st.JobDone("nightly", "rebuild", "score 1.4", false, time.Now().Unix())
 	e.s.watchJobs(e.ctx)
 	e.s.watchJobs(e.ctx)
 	ds, _ = st.Deliveries("pending")
-	if len(ds) != 2 || !strings.Contains(ds[1].Text, `Job "backtest" finished: done. sharpe 1.4`) {
+	if len(ds) != 2 || !strings.Contains(ds[1].Text, `Job "rebuild" finished: done. score 1.4`) {
 		t.Fatalf("done deliveries = %+v", ds)
 	}
 
@@ -383,24 +383,24 @@ enabled = false
 	h := e.s.Handler()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/leads", nil))
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "trading") || !strings.Contains(rec.Body.String(), "backtest") {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "nightly") || !strings.Contains(rec.Body.String(), "rebuild") {
 		t.Fatalf("GET /leads = %d", rec.Code)
 	}
 }
 
 func TestLeadOwnership(t *testing.T) {
-	l := Lead{Name: "cwant", Session: "cwant-orchestrator", Dir: "~/code/git/cwant"}
+	l := Lead{Name: "clok", Session: "clok-orchestrator", Dir: "~/code/git/clok"}
 	md := Lead{Name: "site", Session: "site", Dir: "~/code/git/site", MatchDir: true}
 	cases := []struct {
 		lead Lead
 		s    store.Session
 		want bool
 	}{
-		{l, store.Session{Name: "cwant-orchestrator-aurora"}, true},
-		{l, store.Session{Name: "cwant-orchestrator"}, true},
-		{l, store.Session{Name: "cwant-orchestratorX"}, false},
-		{l, store.Session{Lead: "other", Name: "cwant-orchestrator"}, false},
-		{l, store.Session{Cwd: "/home/c/code/git/cwant"}, false}, // no match_dir
+		{l, store.Session{Name: "clok-orchestrator-server"}, true},
+		{l, store.Session{Name: "clok-orchestrator"}, true},
+		{l, store.Session{Name: "clok-orchestratorX"}, false},
+		{l, store.Session{Lead: "other", Name: "clok-orchestrator"}, false},
+		{l, store.Session{Cwd: "/home/c/code/git/clok"}, false}, // no match_dir
 		{md, store.Session{Cwd: "/Users/c/code/git/site"}, true},
 		{md, store.Session{Cwd: "/Users/c/code/git/site/src"}, true},
 		{md, store.Session{Cwd: "/Users/c/code/git/site-old"}, false},
@@ -486,7 +486,7 @@ func TestBrainRules(t *testing.T) {
 	os.WriteFile(fake, []byte(`#!/bin/sh
 for a in "$@"; do last="$a"; done
 case "$last" in
-  *"working preferences"*) echo '{"is_error":false,"total_cost_usd":0.01,"structured_output":{"rules":[{"text":"Never re-fine-tune a checkpoint that already exists","scope":"robotics","evidence":["why are we re-fine-tuning sept7?","no, reuse it"]},{"text":"weak rule","scope":"all","evidence":["only one"]}]}}' ;;
+  *"working preferences"*) echo '{"is_error":false,"total_cost_usd":0.01,"structured_output":{"rules":[{"text":"Never re-fine-tune a checkpoint that already exists","scope":"robotics","evidence":["why are we re-fine-tuning run7?","no, reuse it"]},{"text":"weak rule","scope":"all","evidence":["only one"]}]}}' ;;
   *) echo '{"is_error":false,"total_cost_usd":0.002,"structured_output":{"note":"Deciding whether to ship.","confidence":0.2,"missing":"the test results"}}' ;;
 esac
 `), 0o755)
@@ -498,8 +498,8 @@ name = "box"
 mode = "local"
 `)
 	st := e.s.st
-	for _, c := range []string{"why are we re-fine-tuning sept7?", "no, reuse it", "don't rebuild the dataset"} {
-		st.AddCorrection(time.Now().Unix(), c, "mcp_control")
+	for _, c := range []string{"why are we re-fine-tuning run7?", "no, reuse it", "don't rebuild the dataset"} {
+		st.AddCorrection(time.Now().Unix(), c, "robot")
 	}
 	n, err := e.s.ProposeRules(e.ctx)
 	if err != nil || n != 1 {

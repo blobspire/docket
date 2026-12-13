@@ -113,7 +113,7 @@ func TestAttachmentDetails(t *testing.T) {
 // docket closes its own watchdog items when they clear: they can't be stashed.
 func TestWatchdogItemsCantBeStashed(t *testing.T) {
 	e := newEnv(t, "")
-	e.s.st.UpsertItem(store.Item{ID: "dk-r3w00001", Kind: "health", Title: "lead cwant is down", Project: "admin", Source: ingest.SrcWatchdog})
+	e.s.st.UpsertItem(store.Item{ID: "dk-r3w00001", Kind: "health", Title: "lead clok is down", Project: "admin", Source: ingest.SrcWatchdog})
 	if err := e.s.Decide("dk-r3w00001", Action{Kind: "stash"}); err == nil {
 		t.Fatal("a watchdog item was stashed")
 	}

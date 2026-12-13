@@ -750,7 +750,7 @@ func TestPageKeepsWordsAddedInANewBox(t *testing.T) {
 		for _, view := range []string{"overlay", "page"} {
 			t.Run(view, func(t *testing.T) {
 				e, f, _, th := replyEnv(t)
-				f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+				f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 				if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 					t.Fatal(err)
 				}
@@ -969,7 +969,7 @@ func TestPageTypingOnAfterAskingForChanges(t *testing.T) {
 	for _, view := range []string{"overlay", "page"} {
 		t.Run(view, func(t *testing.T) {
 			e, f, _, th := replyEnv(t)
-			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 				t.Fatal(err)
 			}
@@ -1322,7 +1322,7 @@ func TestPageChangesSentAfterTheirBoxHasGone(t *testing.T) {
 	for _, view := range []string{"overlay", "page"} {
 		t.Run(view, func(t *testing.T) {
 			e, f, _, th := replyEnv(t)
-			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 				t.Fatal(err)
 			}

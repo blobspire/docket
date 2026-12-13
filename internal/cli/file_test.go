@@ -57,7 +57,7 @@ func TestAskWithFlagsAnywhere(t *testing.T) {
 
 func TestTaskBlocksImpliesBlocking(t *testing.T) {
 	getenv := env(t)
-	if err := File("task", []string{"Re-authenticate WARP", "--blocks", "lab SSH"}, &bytes.Buffer{}, getenv); err != nil {
+	if err := File("task", []string{"Re-authenticate the VPN", "--blocks", "lab SSH"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Fatal(err)
 	}
 	it := last(t).Item

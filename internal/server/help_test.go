@@ -316,8 +316,8 @@ func TestEmailQuestionsStayWithTheLockedDownAgent(t *testing.T) {
 func TestProposedEmailWorkIsLockedUntilItsBuildRuns(t *testing.T) {
 	e, _, _ := triageEnv(t)
 	st := e.s.st
-	st.AddIdea(store.Idea{ID: "idea-mailwork", Project: "windward", Title: "Add a map", Body: "plan", Route: "build", Status: store.IdeaProposed, Reason: emailIdeaMark + "et-1", ItemID: "dk-mailwork"})
-	st.UpsertItem(store.Item{ID: "dk-mailwork", Kind: "ask", Source: SrcEmail, Title: "Add a map", Project: "windward", Options: []string{ProposeBuild, ProposeSave}})
+	st.AddIdea(store.Idea{ID: "idea-mailwork", Project: "woodside", Title: "Add a map", Body: "plan", Route: "build", Status: store.IdeaProposed, Reason: emailIdeaMark + "et-1", ItemID: "dk-mailwork"})
+	st.UpsertItem(store.Item{ID: "dk-mailwork", Kind: "ask", Source: SrcEmail, Title: "Add a map", Project: "woodside", Options: []string{ProposeBuild, ProposeSave}})
 	via := func() string {
 		it, _, _ := st.GetItem("dk-mailwork")
 		ts := e.s.askTargets(it)
@@ -720,7 +720,7 @@ func mustItem(t *testing.T, e *env, id string) store.Item {
 // A dictated question goes to its item's agent, never the ideas router, and
 // the agent hears it was dictated.
 func TestADictatedQuestionIsAskedNotRouted(t *testing.T) {
-	e := newEnv(t, askCfg+"[transcribe]\nurl = \"http://127.0.0.1:1/inference\"\nsaid_as = { cwant = \"quant\" }\n")
+	e := newEnv(t, askCfg+"[transcribe]\nurl = \"http://127.0.0.1:1/inference\"\nsaid_as = { clok = \"clock\" }\n")
 	st, got := e.s.st, e.captureStarts()
 	e.s.cfg.Chief.Claude = "/nonexistent" // the router would fail
 	st.SetDir("box", "/srv/site", "site")
@@ -734,7 +734,7 @@ func TestADictatedQuestionIsAskedNotRouted(t *testing.T) {
 	post(e, "/dictation/dict-vvvvvvvv/audio?seq=0", "application/octet-stream", strings.NewReader("abab"))
 	form(e, "/dictation/dict-vvvvvvvv/finish", "auto_send", "1", "to", askNew)
 	st.EditDictation("dict-vvvvvvvv", func(d *store.Dictation) error {
-		d.Status, d.Text = store.DictSent, "is the quant site down"
+		d.Status, d.Text = store.DictSent, "is the clock site down"
 		return nil
 	})
 	e.s.ideasTick(e.ctx)
@@ -746,7 +746,7 @@ func TestADictatedQuestionIsAskedNotRouted(t *testing.T) {
 		t.Fatalf("a question became an idea: %+v", ideas)
 	}
 	e.s.helpTick(e.ctx)
-	if len(*got) != 1 || !strings.Contains((*got)[0].prompt, "is the quant site down\n\n(It came from speech-to-text") || !strings.Contains((*got)[0].prompt, `"quant" usually means cwant`) {
+	if len(*got) != 1 || !strings.Contains((*got)[0].prompt, "is the clock site down\n\n(It came from speech-to-text") || !strings.Contains((*got)[0].prompt, `"clock" usually means clok`) {
 		t.Fatalf("starts: %+v", *got)
 	}
 }
