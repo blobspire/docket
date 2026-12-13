@@ -36,6 +36,8 @@ type queueView struct {
 	Email    *emailSection // the bottom of the All view, when email is set up
 	Progress *progressFold // what agents finished lately, folded under the action items
 
+	FirstRun bool // nothing has ever been filed: the empty page says how
+
 	ProjectInfo *store.Project // project view: for the edit form
 	Projects    []string       // every project name, for "move to"
 }
@@ -581,6 +583,7 @@ func (s *Server) buildQueue(query url.Values) (*queueView, error) {
 	switch q.Mode {
 	case "all":
 		q.Heading = "All"
+		q.FirstRun = q.Need == 0 && !s.st.AnyFiled()
 	case "now":
 		q.Heading = "Act now"
 	case "project":

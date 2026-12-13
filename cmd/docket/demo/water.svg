@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-label="At this rate, the pump stops in two days">
+<style>
+:root { --bg:#fff; --ink:#1d1b18; --sub:#6b655d; --grid:#ece8e1; --base:#c9c2b7; --ctx:#a39c91; --a:#257de0; --b:#f47230; --c:#00b894 }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1c1a18; --ink:#ece8e1; --sub:#9d968b; --grid:#2d2a26; --base:#4a453f; --ctx:#857e74; --a:#338ced; --b:#e76624; --c:#00a888 }
+}
+text { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--sub); font-size: 23px }
+.h { fill: var(--ink); font-size: 35px; font-weight: 650; letter-spacing: -.4px }
+.v { fill: var(--ink); font-size: 27px; font-weight: 650 }
+.n { fill: var(--ink) }
+.s { font-size: 19px }
+.g { stroke: var(--grid) } .base { stroke: var(--base) }
+.ref { stroke: var(--sub); stroke-width: 2.5; stroke-dasharray: 10 7 }
+.ring { stroke: var(--bg); stroke-width: 3 }
+</style>
+<rect width="1200" height="750" fill="var(--bg)"/>
+<text x="40.0" y="58.0" class="h" text-anchor="start">At this rate, the pump stops in two days</text>
+<text x="40.0" y="94.0" class="" text-anchor="start">Greenhouse water tank, with the forecast dotted</text>
+<line x1="96.0" y1="640.0" x2="1140.0" y2="640.0" class="base"/>
+<text x="82.0" y="648.0" class="" text-anchor="end">0%</text>
+<line x1="96.0" y1="517.5" x2="1140.0" y2="517.5" class="g"/>
+<text x="82.0" y="525.5" class="" text-anchor="end">25%</text>
+<line x1="96.0" y1="395.0" x2="1140.0" y2="395.0" class="g"/>
+<text x="82.0" y="403.0" class="" text-anchor="end">50%</text>
+<line x1="96.0" y1="272.5" x2="1140.0" y2="272.5" class="g"/>
+<text x="82.0" y="280.5" class="" text-anchor="end">75%</text>
+<line x1="96.0" y1="150.0" x2="1140.0" y2="150.0" class="g"/>
+<text x="82.0" y="158.0" class="" text-anchor="end">100%</text>
+<path d="M96.0 189.2 L102.2 194.3 L108.4 199.2 L114.6 203.9 L120.9 208.0 L127.1 211.7 L133.3 214.7 L139.5 217.1 L145.7 218.8 L151.9 220.0 L158.1 220.8 L164.4 221.3 L170.6 221.5 L176.8 221.8 L183.0 222.3 L189.2 223.0 L195.4 224.3 L201.6 226.0 L207.9 228.4 L214.1 231.4 L220.3 235.0 L226.5 239.2 L232.7 243.8 L238.9 248.8 L245.1 253.9 L251.4 259.0 L257.6 263.9 L263.8 268.5 L270.0 272.7 L276.2 276.3 L282.4 279.4 L288.6 281.7 L294.9 283.5 L301.1 284.7 L307.3 285.5 L313.5 285.9 L319.7 286.2 L325.9 286.5 L332.1 287.0 L338.4 287.7 L344.6 288.9 L350.8 290.7 L357.0 293.1 L363.2 296.1 L369.4 299.7 L375.6 303.9 L381.9 308.5 L388.1 313.5 L394.3 318.6 L400.5 323.7 L406.7 328.6 L412.9 333.2 L419.1 337.4 L425.4 341.0 L431.6 344.0 L437.8 346.4 L444.0 348.2 L450.2 349.4 L456.4 350.2 L462.6 350.6 L468.9 350.9 L475.1 351.2 L481.3 351.6 L487.5 352.4 L493.7 353.6 L499.9 355.4 L506.1 357.8 L512.4 360.8 L518.6 364.4 L524.8 368.6 L531.0 373.2 L537.2 378.1 L543.4 383.2 L549.6 388.3 L555.9 393.3 L562.1 397.9 L568.3 402.1 L574.5 405.7 L580.7 408.7 L586.9 411.1 L593.1 412.9 L599.4 414.1 L605.6 414.8 L611.8 415.3 L618.0 415.6 L624.2 415.9 L630.4 416.3 L636.6 417.1 L642.9 418.3 L649.1 420.1 L655.3 422.4 L661.5 425.5 L667.7 429.1 L673.9 433.3 L680.1 437.9 L686.4 442.8 L692.6 447.9 L692.6 640.0 L96.0 640.0 Z" fill="var(--a)" opacity="0.16"/>
+<line x1="96.0" y1="566.5" x2="1140.0" y2="566.5" class="ref"/>
+<text x="106.0" y="552.5" class="n" text-anchor="start">Pump stops: 15%</text>
+<path d="M96.0 189.2 L102.2 194.3 L108.4 199.2 L114.6 203.9 L120.9 208.0 L127.1 211.7 L133.3 214.7 L139.5 217.1 L145.7 218.8 L151.9 220.0 L158.1 220.8 L164.4 221.3 L170.6 221.5 L176.8 221.8 L183.0 222.3 L189.2 223.0 L195.4 224.3 L201.6 226.0 L207.9 228.4 L214.1 231.4 L220.3 235.0 L226.5 239.2 L232.7 243.8 L238.9 248.8 L245.1 253.9 L251.4 259.0 L257.6 263.9 L263.8 268.5 L270.0 272.7 L276.2 276.3 L282.4 279.4 L288.6 281.7 L294.9 283.5 L301.1 284.7 L307.3 285.5 L313.5 285.9 L319.7 286.2 L325.9 286.5 L332.1 287.0 L338.4 287.7 L344.6 288.9 L350.8 290.7 L357.0 293.1 L363.2 296.1 L369.4 299.7 L375.6 303.9 L381.9 308.5 L388.1 313.5 L394.3 318.6 L400.5 323.7 L406.7 328.6 L412.9 333.2 L419.1 337.4 L425.4 341.0 L431.6 344.0 L437.8 346.4 L444.0 348.2 L450.2 349.4 L456.4 350.2 L462.6 350.6 L468.9 350.9 L475.1 351.2 L481.3 351.6 L487.5 352.4 L493.7 353.6 L499.9 355.4 L506.1 357.8 L512.4 360.8 L518.6 364.4 L524.8 368.6 L531.0 373.2 L537.2 378.1 L543.4 383.2 L549.6 388.3 L555.9 393.3 L562.1 397.9 L568.3 402.1 L574.5 405.7 L580.7 408.7 L586.9 411.1 L593.1 412.9 L599.4 414.1 L605.6 414.8 L611.8 415.3 L618.0 415.6 L624.2 415.9 L630.4 416.3 L636.6 417.1 L642.9 418.3 L649.1 420.1 L655.3 422.4 L661.5 425.5 L667.7 429.1 L673.9 433.3 L680.1 437.9 L686.4 442.8 L692.6 447.9" fill="none" stroke="var(--a)" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M692.6 447.9 L998.3 566.5 L1140.0 640.0" fill="none" stroke="var(--a)" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="2 13"/>
+<circle cx="692.6" cy="447.9" r="9" fill="var(--a)" class="ring"/>
+<text x="710.6" y="429.9" class="v" text-anchor="start">Now: 39%</text>
+<text x="96.0" y="676.0" class="" text-anchor="start">4 days ago</text>
+<text x="394.3" y="676.0" class="" text-anchor="middle">2 days ago</text>
+<text x="692.6" y="676.0" class="" text-anchor="middle">Now</text>
+<text x="990.9" y="676.0" class="" text-anchor="middle">In 2 days</text>
+<text x="1176.0" y="730.0" class="s" text-anchor="end">Made-up demo data</text>
+</svg>

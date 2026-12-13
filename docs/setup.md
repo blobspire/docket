@@ -1,10 +1,19 @@
 # Setting up docket
 
+**Only one computer?** The steps in the [README](../README.md#try-it) are all you need: the server and your agents run on the same machine, and you open `http://127.0.0.1:7788`. Come back here when you want it on your phone or on more machines.
+
 docket runs as a **server** on one always-on machine, plus a small **agent side** on every machine where Claude Code runs. The server can be one of those machines too.
 
 ```
 laptop (sleeps)  ──docket sync──▶  server (always on)  ◀──ssh──  lab box (can't reach the server)
 ```
+
+You need:
+- **Claude Code** on every machine with agents, 2.1.319 or later.
+- **tmux** on those machines, for restarting a session that ended when you answer it.
+- **Linux with systemd** for the server, if docket should install its own service. On a Mac, keep `docket serve` running yourself.
+- **[Tailscale](https://tailscale.com)** on the server, your phone and your computers, to reach docket privately over HTTPS. Your own network of devices is your *tailnet*.
+- **[ntfy](https://ntfy.sh)**, optional: a free app that receives docket's phone pushes.
 
 ## 1. Install the binary everywhere
 
@@ -12,7 +21,7 @@ laptop (sleeps)  ──docket sync──▶  server (always on)  ◀──ssh─
 curl -fsSL https://raw.githubusercontent.com/blobspire/docket/main/scripts/install.sh | sh
 ```
 
-This puts a static binary at `~/.local/bin/docket` (no sudo; Linux and macOS, amd64 and arm64). You can also build it from a clone with `make install` (Go 1.27+), or copy a `make dist` binary to machines that can't download.
+This puts a static binary at `~/.local/bin/docket` (no sudo; Linux and macOS, amd64 and arm64). If your shell can't find `docket`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. You can also build it from a clone with `make install` (Go 1.27+), or copy a `make dist` binary to machines that can't download.
 
 ## 2. On every machine with agents
 
@@ -53,6 +62,10 @@ Edit `~/.config/docket/docket.toml` to list your other machines. The fields are 
 | A laptop that sleeps or travels | `mode = "push"` | run `docket sync --server <server>` every 30 s (see `deploy/launchd/`) |
 
 Restart the service after editing the config: `systemctl --user restart docket`.
+
+**Sharing your tailnet with other people?** Anyone who can reach docket can answer for you. Set `allow_logins = ["you@example.com"]` (your Tailscale login) in the config. [SECURITY.md](../SECURITY.md) covers the rest.
+
+**Answers restart ended sessions**, in auto mode, which uses your Claude plan. `[resume]` in the config turns that off or picks another permission mode.
 
 ### Phone pushes
 

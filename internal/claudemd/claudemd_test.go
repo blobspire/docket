@@ -81,3 +81,23 @@ func TestBlockSaysDocketIsTheMessageNotTheRecord(t *testing.T) {
 		}
 	}
 }
+
+// A CLAUDE.md kept in a dotfiles repo and linked into ~/.claude stays a link.
+func TestInstallKeepsALinkedFileLinked(t *testing.T) {
+	dir, dots := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	real := filepath.Join(dots, "CLAUDE.md")
+	os.WriteFile(real, []byte("# Mine\n"), 0o644)
+	if err := os.Symlink(real, Path()); err != nil {
+		t.Skip(err)
+	}
+	if _, err := Install("Sam"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Lstat(Path()); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the link became a regular file")
+	}
+	if b, _ := os.ReadFile(real); !strings.HasPrefix(string(b), "# Mine\n") || !strings.Contains(string(b), begin) {
+		t.Fatalf("the linked file wasn't updated:\n%s", b)
+	}
+}

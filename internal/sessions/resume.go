@@ -206,22 +206,50 @@ func StopIdle(name, id string) (busy bool, err error) {
 	return false, Stop(name)
 }
 
-// Resume restarts a finished session with prompt as its first message.
-func Resume(id, cwd, name, prompt, home string) error {
-	return ResumeIdea(id, cwd, name, "", prompt, home, nil)
+// PermissionModes are the Claude Code permission modes docket starts a
+// resumed session with. bypassPermissions isn't one: docket never turns the
+// checks off.
+const PermissionModes = "auto, default, acceptEdits or plan"
+
+// PermissionModeOK reports whether m is one of PermissionModes.
+func PermissionModeOK(m string) bool {
+	return m == "auto" || m == "default" || m == "acceptEdits" || m == "plan"
 }
 
-// ResumeIdea is Resume for a session started for an idea or a question: it
-// keeps its DOCKET_IDEA or DOCKET_HELP, and the claude flags (args) it was
-// started with. Without any, it runs in auto mode.
-func ResumeIdea(id, cwd, name, idea, prompt, home string, args []string) error {
+// Resume restarts a finished session with prompt as its first message. idea
+// is what docket started it for (its DOCKET_IDEA or DOCKET_HELP), and args
+// are the claude flags it was started with; both are empty for a session
+// docket didn't start. mode is the permission mode it must run in, whatever
+// args says; "" leaves that to args, or is auto without any.
+func Resume(id, cwd, name, idea, mode, prompt, home string, args []string) error {
 	if !idOK.MatchString(id) {
 		return fmt.Errorf("bad session id %q", id)
 	}
-	if len(args) == 0 {
-		args = []string{"--permission-mode", "auto"}
+	if mode == "" && len(args) == 0 {
+		mode = "auto"
+	}
+	if mode != "" {
+		if !PermissionModeOK(mode) {
+			return fmt.Errorf("permission mode %q: use %s", mode, PermissionModes)
+		}
+		args = inMode(args, mode)
 	}
 	return Start(StartOpts{Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home, Args: args})
+}
+
+// inMode is claude's flags with their permission mode replaced by mode.
+func inMode(args []string, mode string) []string {
+	out := []string{"--permission-mode", mode}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--permission-mode":
+			i++ // and its value
+		case strings.HasPrefix(a, "--permission-mode="), strings.HasSuffix(strings.SplitN(a, "=", 2)[0], "dangerously-skip-permissions"):
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func cleanName(name string) string {

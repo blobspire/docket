@@ -232,12 +232,23 @@ func TestWhatNoHelperMayClose(t *testing.T) {
 	}
 }
 
-// A follow-up resumes a new agent with the permissions and model it was
-// started with.
+// A follow-up resumes a new agent with the model and permissions it was
+// started with. [resume] can pick another permission mode, for every session
+// docket resumes; turning resuming off is about sessions docket didn't start.
 func TestAResumedHelperKeepsItsPermissions(t *testing.T) {
+	for _, c := range []struct{ name, cfg, mode string }{
+		{"by default", "", "plan"},
+		{"resuming off", "[resume]\nended = false\n", "plan"},
+		{"another mode", "[resume]\npermission_mode = \"default\"\n", "default"},
+	} {
+		t.Run(c.name, func(t *testing.T) { resumedHelper(t, c.cfg, c.mode) })
+	}
+}
+
+func resumedHelper(t *testing.T, cfg, mode string) {
 	fakeBins(t)
 	home := os.Getenv("HOME")
-	e := newEnv(t, askCfg+"[ideas]\nclaude_args = [\"--permission-mode\", \"plan\"]\nmodel = \"claude-x\"\n")
+	e := newEnv(t, askCfg+cfg+"[ideas]\nclaude_args = [\"--permission-mode\", \"plan\"]\nmodel = \"claude-x\"\n")
 	st := e.s.st
 	work := t.TempDir()
 	st.SetDir("box", work, "site")
@@ -266,8 +277,60 @@ func TestAResumedHelperKeepsItsPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v; deliveries %+v; helper %+v", err, ds, onlyHelper(t, e, "dk-perm0001"))
 	}
-	if s := string(b); !strings.Contains(s, "--resume 'sid-perm0001'") || !strings.Contains(s, "'--permission-mode' 'plan' '--model' 'claude-x'") || !strings.Contains(s, "DOCKET_HELP='"+h.ID+"'") {
+	if s := string(b); !strings.Contains(s, "--resume 'sid-perm0001'") || !strings.Contains(s, "'--permission-mode' '"+mode+"' '--model' 'claude-x'") || strings.Count(s, "--permission-mode") != 1 || !strings.Contains(s, "DOCKET_HELP='"+h.ID+"'") {
 		t.Fatalf("resumed with:\n%s", s)
+	}
+}
+
+// With resuming off, a question to a session that has ended would only wait
+// there: a new agent is the default, and the pop-up says so. One without the
+// plugin would never get it, so it isn't offered.
+func TestAskingWhenResumingIsOff(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		cfg := askCfg
+		if off {
+			cfg += "[resume]\nended = false\n"
+		}
+		e := newEnv(t, cfg)
+		st := e.s.st
+		e.captureStarts()
+		work := t.TempDir()
+		st.SetDir("box", work, "site")
+		for sid, plugin := range map[string]bool{"sid-plugin01": true, "sid-bare0001": false} {
+			id := "dk-" + strings.TrimPrefix(sid, "sid-")
+			st.PatchSession(sid, store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(plugin), Cwd: store.Str(work)})
+			e.file(t, sid, record.Item{ID: id, Kind: "ask", Title: "Ship?", Project: "site"})
+			st.PatchSession(sid, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix()), HasPlugin: store.Bool(plugin)})
+			var got []string
+			for _, x := range e.s.askTargets(mustItem(t, e, id)) {
+				got = append(got, x.Via)
+				if x.Via == store.ViaOwn && strings.Contains(x.Detail, "docket resumes it") == off {
+					t.Errorf("off=%v, %s: %q", off, sid, x.Detail)
+				}
+			}
+			want := "own new"
+			switch {
+			case off && plugin:
+				want = "new own"
+			case off:
+				want = "new"
+			}
+			if strings.Join(got, " ") != want {
+				t.Errorf("off=%v, %s: offered %v, want %s", off, sid, got, want)
+			}
+		}
+		if !off {
+			continue
+		}
+		// Picked anyway, the question waits for the session to be reopened.
+		mustAsk(t, e, "dk-plugin01", "Why?", store.ViaOwn)
+		e.s.deliverAll(e.ctx)
+		if stage := stageOf(e, lastTalk(t, e, "dk-plugin01")); !strings.Contains(stage, "it gets this when it's resumed") {
+			t.Fatalf("the question: %q", stage)
+		}
+		if sess, _, _ := st.GetSession("sid-plugin01"); sess.State != "ended" {
+			t.Fatalf("docket resumed it: %s", sess.State)
+		}
 	}
 }
 

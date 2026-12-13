@@ -166,8 +166,8 @@ func (s *Server) ownSession(it store.Item) (store.Session, bool) {
 
 // ownTarget is the agent that filed an item. ready is false when a question
 // would only wait there: its machine is asleep or can't be reached, its
-// session ended on a laptop (where docket can't resume it), or docket hasn't
-// heard from it.
+// session ended and docket doesn't resume it (it's on a laptop, or [resume]
+// is off), or docket hasn't heard from it.
 func (s *Server) ownTarget(it store.Item) (t askTarget, ready, ok bool) {
 	sess, ok := s.ownSession(it)
 	if !ok {
@@ -186,7 +186,9 @@ func (s *Server) ownTarget(it store.Item) (t askTarget, ready, ok bool) {
 		on = sess.Name + " on " + m.Name
 	}
 	switch {
-	case sess.State == "ended" && m.Mode == "push":
+	case sess.State == "ended" && m.Mode != "push" && s.leftEnded(sess) && !sess.HasPlugin:
+		return t, false, false // reopening it wouldn't give it the question
+	case sess.State == "ended" && (m.Mode == "push" || s.leftEnded(sess)):
 		t.Detail = on + ". Its session ended, so it only gets this if you resume it."
 	case sess.State == "ended" && !resumable(m, sess):
 		return t, false, false
