@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,12 @@ func TestDemoAgentsAnswerAndBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := openDemo(dir, "127.0.0.1:0", exe)
+	post, err := openDemoPost(dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer post.Close()
+	s, err := openDemo(dir, "127.0.0.1:0", exe, post)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +47,7 @@ func TestDemoAgentsAnswerAndBuild(t *testing.T) {
 	ran := make(chan struct{})
 	go func() { s.Run(ctx); close(ran) }()
 	defer func() { cancel(); <-ran }()
-	go demoAgents(ctx, s, demoPace{work: 10 * time.Millisecond, research: 10 * time.Millisecond})
+	go demoAgents(ctx, s, post, demoPace{work: 10 * time.Millisecond, research: 10 * time.Millisecond})
 
 	until := func(what string, ok func() bool) {
 		t.Helper()
@@ -82,4 +88,60 @@ func TestDemoAgentsAnswerAndBuild(t *testing.T) {
 	if n, err := s.ProposeRules(ctx); n != 1 || err != nil {
 		t.Fatalf("proposed %d rules, %v", n, err)
 	}
+
+	// Mail is read, sorted and drafted through docket's own email code.
+	thread := func(addr string) store.EmailThread {
+		l, _ := st.OpenReplyThreads()
+		for _, x := range l {
+			if x.From.Email == addr {
+				return x
+			}
+		}
+		return store.EmailThread{}
+	}
+	draft := func(addr string) store.Draft { d, _ := st.LatestDraft(thread(addr).ID); return d }
+	want := map[string]int{}
+	for _, m := range demoMails {
+		want[m.verdict]++
+	}
+	until("the replies are drafted", func() bool {
+		l, _ := st.OpenReplyThreads()
+		n := 0
+		for _, x := range l {
+			if _, ok := st.LatestDraft(x.ID); ok {
+				n++
+			}
+		}
+		return n == want["reply"]
+	})
+	if p, _ := st.LastPass(); p.Reply != want["reply"] || p.Digest != want["digest"] || p.Skip != want["skip"] || p.Error != "" {
+		t.Fatalf("pass = %+v, want %v", p, want)
+	}
+
+	// A sent reply reaches the pretend mail server, and only that.
+	rosa := thread("rosa@hillstreet.example")
+	if _, err := s.QueueSend(rosa.ID, draft("rosa@hillstreet.example").Version, "reply"); err != nil {
+		t.Fatal(err)
+	}
+	until("the reply is sent", func() bool { it, _, _ := st.GetItem(rosa.ItemID); return it.Status == "done" })
+	if m := post.smtp.Messages(); len(m) != 1 || len(m[0].To) != 1 || m[0].To[0] != "rosa@hillstreet.example" {
+		t.Fatalf("sent %+v", m)
+	}
+
+	// An email that asks for work gets a plan; once it's built, the reply says so.
+	theo := func() string { id, _ := st.ThreadIdea(thread("theo@cornercafe.example").ID); return id }
+	until("the work it asks for is proposed", func() bool { return theo() != "" })
+	i, _, _ := st.GetIdea(theo())
+	if err := s.Decide(i.ItemID, server.Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	until("the reply says it's live", func() bool {
+		return strings.Contains(draft("theo@cornercafe.example").HTML, "live: your order page now shows")
+	})
+
+	if err := post.deliver(demoLateMail, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.CheckEmailNow()
+	until("new mail is found", func() bool { return draft(demoLateMail.addr).Version == 1 })
 }
