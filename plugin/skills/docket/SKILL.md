@@ -13,10 +13,10 @@ File it when it **needs them** and **would otherwise be missed**:
 
 | File it | Don't file it |
 |---|---|
-| Results they asked for or are waiting on: "LIBERO-plus results: Model A 65.5% vs control 78.6%" | Progress updates, "started X", "tests pass" (a major stage finished goes on the timeline with `docket progress`, below) |
+| Results they asked for or are waiting on: "Checkout test results: variant B 4.1% vs control 3.6%" | Progress updates, "started X", "tests pass" (a major stage finished goes on the timeline with `docket progress`, below) |
 | A decision you can't reasonably make yourself, that changes direction or costs money | A question with a sensible default: take the default, say so in your reply |
 | Only they can do it: a login, credentials, money, hardware, contacting a person, anything physical | "PR merged: review report" when no decision is needed |
-| Something is broken and needs them: "ARC login expired: all training jobs are failing" | Bugs you can fix, or track in the repo's issues |
+| Something is broken and needs them: "Cluster login expired: all training jobs are failing" | Bugs you can fix, or track in the repo's issues |
 | An action you're holding for their approval that you can't take yourself | Optional nice-to-haves ("optional speed-up: …") |
 
 **If they're in the conversation with you right now**, ask in chat; don't file a copy of a quick back-and-forth. File anyway when it would matter if they stepped away: it blocks work beyond this conversation, it's urgent, or it's results they'll want to come back to. When it gets settled in chat, close it yourself with `docket done <id>`.
@@ -30,12 +30,12 @@ Sessions run for days and they can't follow them 24/7: unless they're talking wi
 docket is how you reach them, not where the work is kept:
 - **The project keeps the record**, the way it already does: its repo, results folders, experiment database, notes. Don't change how a project keeps its records for docket's sake, and don't keep anything only in docket. You and later agents can't read docket back.
 - **A result you file is a summary written for them**: the headline numbers, the verdict, the caveats, what's next. Attach the report with `--evidence` so they can read it in docket.
-- **Say where the full version lives with `--record`**: a path in the project with a commit (`results/libero_plus/lp_v12_analysis @ 3f2a1c9`), or a URL (a pull request, a report page). If they come back to it months later, it's how they or an agent find the data. `docket add <id> --record …` sets it later.
+- **Say where the full version lives with `--record`**: a path in the project with a commit (`results/checkout_test/analysis @ 3f2a1c9`), or a URL (a pull request, a report page). If they come back to it months later, it's how they or an agent find the data. `docket add <id> --record …` sets it later.
 
 ## Filing
 
 ```sh
-docket ask "Raise the GitHub Actions spending limit so CI runs again?" --project windward \
+docket ask "Raise the GitHub Actions spending limit so CI runs again?" --project website \
   --options "raise to 10|slim CI only|wait for Dec 1" --recommend "raise to 10" \
   --why "$(cat <<'EOF'
 CI has been off since Nov 10: the free minutes ran out.
@@ -46,9 +46,9 @@ CI has been off since Nov 10: the free minutes ran out.
 EOF
 )"
 docket task "Plug the backup drive into the server" --project infra --place home --component backups
-docket review "LIBERO-plus results: Model A 65.5% vs control 78.6%" --project vlm-teacher --component "Model A" \
-  --evidence report.md --record "results/libero_plus/lp_v12_analysis @ 3f2a1c9"
-docket issue "ARC login expired: all training jobs are failing" --project vlm-teacher --urgency now --key arc-auth --why "..."
+docket review "Checkout test results: variant B 4.1% vs control 3.6%" --project shop --component checkout \
+  --evidence report.md --record "results/checkout_test/analysis @ 3f2a1c9"
+docket issue "Cluster login expired: all training jobs are failing" --project vision-model --urgency now --key cluster-auth --why "..."
 ```
 
 | Command | When |
@@ -66,8 +66,8 @@ At most ~80 characters (90 is a hard limit), one line, plain words. Say the deci
 
 | Bad | Good |
 |---|---|
-| Measure the modified tool on BOTH FR5 arms (F/T sensor + TSF-85 fingers): flange face to gripper mounting face; flange to fingertip, … | Measure the new FR5 tool on both arms |
-| 2026-11-14 PR #165 merged: the suite on the new-tool arm file (31 reds to 5), five real defects fixed | (don't file: no decision needed) |
+| Replace the failing drive in the backup server (bay 3, 4 TB, SMART reallocated sectors rising): power down, swap, resilver, … | Swap the failing drive in the backup server |
+| PR #12 merged: the suite on the new parser (9 reds to 0), two real defects fixed | (don't file: no decision needed) |
 | Auto mode refused: python3 -I -c " import json m=json.load(open('/home/… | Approve reading the camera calibration file? |
 
 ### Body (`--why`): markdown, short
@@ -77,19 +77,19 @@ Lead with what you need from them and why, in a sentence or two. Then at most ~5
 ### Project, component, place
 
 - `--project <name>`: run `docket projects` to see the projects, with descriptions. Reuse one when it fits. If nothing fits, start one: `--project <short-name> --new-project "<one-line description>"`. A project is a body of work, not a repo: several repos can share one. A repository's default project is the one named there most often recently; once it has one (`docket projects` tells you), you can leave `--project` out for work that belongs to it.
-- `--component <name>`: optional, the part of the project ("FR5 hardware", "billing", "CI"). Reuse names `docket projects` shows.
-- `--place <name>`: for things they must do in person, somewhere specific ("tealab", "home", "office"). This is how you say something needs them physically there; docket doesn't guess it from your words. Items are grouped by place so one trip covers them, because a missed in-person task can cost a trip back. Reuse existing place names.
+- `--component <name>`: optional, the part of the project ("hardware", "billing", "CI"). Reuse names `docket projects` shows.
+- `--place <name>`: for things they must do in person, somewhere specific ("lab", "home", "office"). This is how you say something needs them physically there; docket doesn't guess it from your words. Items are grouped by place so one trip covers them, because a missed in-person task can cost a trip back. Reuse existing place names.
 
 ### Urgency: `--urgency now|soon|normal` (default normal)
 
-- **now**: something is down or blocked, and every hour it waits costs real time or money until they act. Examples: a login expired and all training jobs are failing; production is down; a trading system is losing money. It goes in the red band and **pushes their phone at any hour**. Use it rarely and honestly.
+- **now**: something is down or blocked, and every hour it waits costs real time or money until they act. Examples: a login expired and all training jobs are failing; production is down; payments are failing. It goes in the red band and **pushes their phone at any hour**. Use it rarely and honestly.
 - **soon**: a real deadline or a person is waiting: a reply someone needs this week, a server shutting down Friday.
 - **normal**: everything else: results, reviews, decisions that don't block anything today. Most items are normal.
 
 ### Deadlines and expiry
 
 - `--due YYYY-MM-DD` (or `today`/`tomorrow`): a real deadline. They can sort by it.
-- `--expires <date | 6h | 3d>`: when the item stops mattering, so it closes on its own instead of rotting. Example: "Launch before Curry shuts down his server?" expires when the server is gone.
+- `--expires <date | 6h | 3d>`: when the item stops mattering, so it closes on its own instead of rotting. Example: "Launch before the old host shuts down?" expires when the server is gone.
 
 ### Other flags
 
@@ -102,8 +102,8 @@ Lead with what you need from them and why, in a sentence or two. Then at most ~5
 They can't read your session, so when you finish a **major stage**, say so in a sentence or two:
 
 ```sh
-docket progress "Second seed analysis done: camera carry-over confirmed (38.3% vs 33.5%)" \
-  --next "Writing the ablation plan" --project vlm-teacher
+docket progress "Second load test done: the cache fix holds (212 ms vs 340 ms)" \
+  --next "Writing the rollout plan" --project shop
 ```
 
 - **When:** a phase finished, a result in, a change of direction, starting the next phase. A few times a day at most. Not for routine steps, passing tests, merged PRs or "still working on it"; and not as a heartbeat (`docket job` is for that).
@@ -140,9 +140,9 @@ They can come back to a result or progress entry later (on a call, say) and ask 
 If you start something that runs for a long time (training, a backfill, a cluster job), register it so a stall gets noticed even while you're idle:
 
 ```sh
-docket job register nightly-backtest --every 10m --why "3h run on the cluster"
-docket job beat nightly-backtest --why "epoch 4/12"
-docket job done nightly-backtest --why "sharpe 1.4"     # add --failed if it failed
+docket job register nightly-training --every 10m --why "3h run on the cluster"
+docket job beat nightly-training --why "epoch 4/12"
+docket job done nightly-training --why "accuracy 91%"     # add --failed if it failed
 ```
 
 A job that misses two beats shows up on their docket, and its lead is woken to look. When it finishes, file the **results** with `docket review` if they're waiting on them.

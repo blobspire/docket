@@ -113,9 +113,9 @@ func TestAnIdeaFailsWhereItsMachineHasNoCode(t *testing.T) {
 	st := e.s.st
 	st.EnsureProject("garden", "")
 	wantIdea(t, e, "idea-none0001", "garden", "mac") // no folder anywhere
-	st.EnsureProject("windward", "")
-	st.LearnDir("mac", "/Users/c/windward", "windward", true) // no remote
-	wantIdea(t, e, "idea-none0002", "windward", "box")
+	st.EnsureProject("woodside", "")
+	st.LearnDir("mac", "/Users/c/woodside", "woodside", true) // no remote
+	wantIdea(t, e, "idea-none0002", "woodside", "box")
 	e.s.placeIdeas(e.ctx)
 	for id, machine := range map[string]string{"idea-none0001": "mac", "idea-none0002": "box"} {
 		if i, _, _ := st.GetIdea(id); i.Status != store.IdeaFailed || !strings.Contains(i.Error, "has to run on "+machine) {
@@ -212,10 +212,10 @@ func TestAKilledCloneLeavesNothingBehind(t *testing.T) {
 func TestALaptopThatCouldntStartItIsntTriedInAnotherFolder(t *testing.T) {
 	e, _, _, _ := placeEnv(t)
 	st := e.s.st
-	st.EnsureProject("windward", "")
-	st.LearnDir("mac", "/Users/c/windward", "windward", true) // no remote
-	st.LearnDir("mac", "/Users/c/windward-old", "windward", true)
-	addIdea(t, e, "idea-twodirs1", "windward", "research")
+	st.EnsureProject("woodside", "")
+	st.LearnDir("mac", "/Users/c/woodside", "woodside", true) // no remote
+	st.LearnDir("mac", "/Users/c/woodside-old", "woodside", true)
+	addIdea(t, e, "idea-twodirs1", "woodside", "research")
 	e.s.placeIdeas(e.ctx)
 	starts, _ := st.Starts("mac", "pending")
 	if len(starts) != 1 {

@@ -48,7 +48,7 @@ The first version tried to catch every ask: a regex over agents' messages, a tra
    - what doesn't belong,
    - to ask in chat when the human is right there and close the item when it's settled in chat.
 
-   The `docket` skill has the details: projects, urgency, titles, and examples from a real queue.
+   The `docket` skill has the details: projects, urgency, titles, and worked examples.
 2. **The CLI corrects at filing time.** A missing or unknown project gets an error listing the projects. A long or multi-line title gets an error that says where the details go.
 3. **Feedback.** "Not worth my time" (with an optional note) closes an item, tells the filing session without waking it, and joins the list of recent examples in `~/.docket/rules.md`, which every agent reads.
 4. **Hooks only for what an agent can't file:**

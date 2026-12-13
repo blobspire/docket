@@ -10,17 +10,17 @@ import (
 func TestClosedKeyOnlyHidesWhatItClosed(t *testing.T) {
 	now := time.Now().Unix()
 	c := Context{Open: []Item{
-		{ID: "dk-old", Key: "ci", Project: "windward", CreatedAt: now - 3600},
-		{ID: "dk-other", Key: "ci", Project: "cwant", CreatedAt: now - 3600},
-		{ID: "dk-new", Key: "ci", Project: "windward", CreatedAt: now + 5},
+		{ID: "dk-old", Key: "ci", Project: "woodside", CreatedAt: now - 3600},
+		{ID: "dk-other", Key: "ci", Project: "clok", CreatedAt: now - 3600},
+		{ID: "dk-new", Key: "ci", Project: "woodside", CreatedAt: now + 5},
 	}}
-	o := Overlay{Closed: []Closed{{Key: "ci", Project: "windward", At: now}}}
+	o := Overlay{Closed: []Closed{{Key: "ci", Project: "woodside", At: now}}}
 	got := map[string]bool{}
 	for _, it := range c.Merged(o).Open {
 		got[it.ID] = true
 	}
 	if got["dk-old"] || !got["dk-other"] || !got["dk-new"] {
-		t.Fatalf("open after done --key ci --project windward: %v (want only dk-other and the later re-file dk-new)", got)
+		t.Fatalf("open after done --key ci --project woodside: %v (want only dk-other and the later re-file dk-new)", got)
 	}
 }
 
@@ -79,11 +79,11 @@ func TestOldEntriesDontComeBackOnAQuietMachine(t *testing.T) {
 func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 	now := time.Now().Unix()
 	c := Context{Open: []Item{
-		{ID: "dk-win", Key: "ci", Project: "windward", SessionID: "s1", CreatedAt: now - 60},
-		{ID: "dk-cwa", Key: "ci", Project: "cwant", SessionID: "s2", CreatedAt: now - 30},
+		{ID: "dk-win", Key: "ci", Project: "woodside", SessionID: "s1", CreatedAt: now - 60},
+		{ID: "dk-cwa", Key: "ci", Project: "clok", SessionID: "s2", CreatedAt: now - 30},
 	}}
-	// Resolved from the folder (windward), not typed: the server closes windward's.
-	tgt, ok := c.KeyTarget("ci", "windward", false, "s9")
+	// Resolved from the folder (woodside), not typed: the server closes woodside's.
+	tgt, ok := c.KeyTarget("ci", "woodside", false, "s9")
 	if !ok || tgt.ID != "dk-win" {
 		t.Fatalf("target = %+v %v", tgt, ok)
 	}
@@ -97,7 +97,7 @@ func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 		t.Fatalf("after the server applied it, open = %+v", m.Open)
 	}
 	// An explicit project with no match there hides nothing elsewhere.
-	if _, ok := c.KeyTarget("ci", "ladr", true, "s1"); ok {
+	if _, ok := c.KeyTarget("ci", "journal", true, "s1"); ok {
 		t.Fatal("an explicit project fell back to another project's item")
 	}
 }
@@ -127,7 +127,7 @@ func TestRefileWithTheSameKeyIsListedOnce(t *testing.T) {
 	o := Overlay{Filed: []Item{
 		{ID: "dk-second1", Title: "New plan", Key: "idea-abcdefgh", Project: "docket", CreatedAt: now}, // no --urgency: "now" stands
 		{ID: "dk-alias01", Title: "Known by another id", Project: "docket", CreatedAt: now},
-		{ID: "dk-elsewhr", Title: "Same key, other project", Key: "idea-abcdefgh", Project: "cwant", CreatedAt: now},
+		{ID: "dk-elsewhr", Title: "Same key, other project", Key: "idea-abcdefgh", Project: "clok", CreatedAt: now},
 		// Two filings the server hasn't seen yet, with one key: one entry.
 		{ID: "dk-unseen1", Title: "Nightly report v1", Key: "nightly", Project: "docket", Urgency: "soon", CreatedAt: now},
 		{ID: "dk-unseen2", Title: "Nightly report v2", Key: "nightly", Project: "docket", CreatedAt: now + 1},

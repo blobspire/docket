@@ -44,7 +44,7 @@ func TestRecommendedOption(t *testing.T) {
 		opt, rec string
 		want     bool
 	}{
-		{"a: also run the base checkpoint on B200", "a", true},
+		{"a: also run the base checkpoint on the second GPU", "a", true},
 		{"deploy", "deploy", true},
 		{"Deploy now", "deploy now", true},
 		{"b: no extra run", "a", false},

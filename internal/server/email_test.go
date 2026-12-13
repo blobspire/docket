@@ -54,8 +54,8 @@ func dated(t time.Time) string { return "Date: " + t.Format(time.RFC1123Z) }
 func TestReadAccountStoresMailAndLearnsWhoYouWriteTo(t *testing.T) {
 	e, addr, _ := emailEnv(t, "")
 	now := time.Now()
-	mailtest.Append(t, addr, "Sent", msg("s1@x", "Cole <me@example.com>", "Nancy <nancy@example.org>", "Site", "hi"), now.AddDate(0, -2, 0))
-	mailtest.Append(t, addr, "INBOX", msg("n1@x", "Nancy <nancy@example.org>", "me@example.com", "Undo?", "Can we undo a removal?"), now)
+	mailtest.Append(t, addr, "Sent", msg("s1@x", "Cole <me@example.com>", "Dana <dana@example.org>", "Site", "hi"), now.AddDate(0, -2, 0))
+	mailtest.Append(t, addr, "INBOX", msg("n1@x", "Dana <dana@example.org>", "me@example.com", "Undo?", "Can we undo a removal?"), now)
 	a := e.s.cfg.Email.Accounts[0]
 	r, err := e.s.readAccount(e.ctx, a)
 	if err != nil {
@@ -70,8 +70,8 @@ func TestReadAccountStoresMailAndLearnsWhoYouWriteTo(t *testing.T) {
 	if inbox < 1 {
 		t.Fatalf("new: %+v", r.New)
 	}
-	if !e.s.st.Known("test", "nancy@example.org") {
-		t.Fatal("two-month-old Sent mail should make Nancy a known sender")
+	if !e.s.st.Known("test", "dana@example.org") {
+		t.Fatal("two-month-old Sent mail should make Dana a known sender")
 	}
 	if e.s.st.Known("test", "me@example.com") {
 		t.Fatal("you aren't your own contact")
@@ -85,7 +85,7 @@ func TestReadAccountStoresMailAndLearnsWhoYouWriteTo(t *testing.T) {
 	if err != nil || len(r2.New) != 0 {
 		t.Fatalf("second read: %d %v", len(r2.New), err)
 	}
-	mailtest.Append(t, addr, "INBOX", msg("n2@x", "Nancy <nancy@example.org>", "me@example.com", "Re: Undo?", "Also...", "In-Reply-To: <n1@x>", "References: <n1@x>"), now)
+	mailtest.Append(t, addr, "INBOX", msg("n2@x", "Dana <dana@example.org>", "me@example.com", "Re: Undo?", "Also...", "In-Reply-To: <n1@x>", "References: <n1@x>"), now)
 	r3, _ := e.s.readAccount(e.ctx, a)
 	if len(r3.New) != 1 || r3.New[0].Thread != "n1@x" {
 		t.Fatalf("third read: %+v", r3.New)
@@ -142,7 +142,7 @@ password_file = "/x"
 // One folder that can't be read doesn't stop the others.
 func TestAFailingFolderDoesntBlockTheOthers(t *testing.T) {
 	e, addr, _ := emailEnv(t, "")
-	mailtest.Append(t, addr, "INBOX", msg("n1@x", "Nancy <nancy@example.org>", "me@example.com", "Hi", "hi"), time.Now())
+	mailtest.Append(t, addr, "INBOX", msg("n1@x", "Dana <dana@example.org>", "me@example.com", "Hi", "hi"), time.Now())
 	a := e.s.cfg.Email.Accounts[0]
 	a.Folders = []string{"Missing", "INBOX"}
 	r, err := e.s.readAccount(e.ctx, a)

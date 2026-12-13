@@ -11,7 +11,7 @@ import (
 // done records its record id, so the overlay defers once the server applies it.
 func TestDoneKeepsItsRecordID(t *testing.T) {
 	getenv := env(t)
-	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "windward"}}})
+	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "woodside"}}})
 	if err := Done([]string{"dk-12345678"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Fatal(err)
 	}
@@ -33,11 +33,11 @@ func TestDoneBlankKey(t *testing.T) {
 func TestDoneByKeyHidesOneItem(t *testing.T) {
 	getenv := env(t)
 	now := time.Now().Unix()
-	writeContext(t, agentctx.Context{AsOf: now, Projects: []agentctx.Project{{Name: "windward"}, {Name: "cwant"}}, Open: []agentctx.Item{
-		{ID: "dk-aaaaaaaa", Title: "A", Project: "windward", Key: "ci", CreatedAt: now - 60},
-		{ID: "dk-bbbbbbbb", Title: "B", Project: "cwant", Key: "ci", CreatedAt: now - 30},
+	writeContext(t, agentctx.Context{AsOf: now, Projects: []agentctx.Project{{Name: "woodside"}, {Name: "clok"}}, Open: []agentctx.Item{
+		{ID: "dk-aaaaaaaa", Title: "A", Project: "woodside", Key: "ci", CreatedAt: now - 60},
+		{ID: "dk-bbbbbbbb", Title: "B", Project: "clok", Key: "ci", CreatedAt: now - 30},
 	}})
-	if err := Done([]string{"--key", "ci", "--project", "windward"}, &bytes.Buffer{}, getenv); err != nil {
+	if err := Done([]string{"--key", "ci", "--project", "woodside"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Fatal(err)
 	}
 	o := agentctx.LoadOverlay()

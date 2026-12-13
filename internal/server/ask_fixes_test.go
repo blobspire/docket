@@ -138,7 +138,7 @@ func TestRulesLabelNoisedProgress(t *testing.T) {
 func TestFirstLineKeepsBoldWords(t *testing.T) {
 	for in, want := range map[string]string{
 		"Summary: **3 of 5** seeds diverge.": "Summary: 3 of 5 seeds diverge.",
-		"*Model A* loses _13_ points":        "Model A loses 13 points",
+		"*Variant B* wins by _half_ a point": "Variant B wins by half a point",
 		"`results/x` is in":                  "results/x is in",
 	} {
 		if got := firstLine(in); got != want {

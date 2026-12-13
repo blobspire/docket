@@ -157,10 +157,10 @@ func TestRouterEdgeCases(t *testing.T) {
 func TestAFailedLaptopStartFailsVisiblyAndRetryGoesBack(t *testing.T) {
 	e := newEnv(t, "person = \"Cole\"\n[[machine]]\nname = \"box\"\nmode = \"local\"\n[[machine]]\nname = \"mac\"\nmode = \"push\"\n")
 	st := e.s.st
-	st.EnsureProject("windward", "")
-	st.LearnDir("mac", "/Users/c/windward", "windward", true) // no remote
+	st.EnsureProject("woodside", "")
+	st.LearnDir("mac", "/Users/c/woodside", "woodside", true) // no remote
 	st.MachineSeen("mac")
-	addIdea(t, e, "idea-push0001", "windward", "research")
+	addIdea(t, e, "idea-push0001", "woodside", "research")
 	e.s.placeIdeas(e.ctx)
 	starts, _ := st.Starts("mac", "pending")
 	st.StartResult(starts[0].ID, false, "tmux: not found")

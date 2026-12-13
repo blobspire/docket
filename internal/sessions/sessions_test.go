@@ -92,7 +92,7 @@ func TestClaudeInForeground(t *testing.T) {
 		t.Error("an unknown pane pid treated as Claude Code")
 	}
 	zsh := `   1957    1937    1957    1957 zsh
-   1965    1957    1957    1957 /home/cole/.local/bin/claude
+   1965    1957    1957    1957 /home/sam/.local/bin/claude
 `
 	if !claudeInForeground(zsh, 1957) {
 		t.Error("claude under a zsh start script not found")

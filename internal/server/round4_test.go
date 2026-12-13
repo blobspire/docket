@@ -201,7 +201,7 @@ func TestOpenClearsLeftoverStashTimes(t *testing.T) {
 // What a folder name may hold before the resume command is withheld.
 func TestPrintable(t *testing.T) {
 	for s, want := range map[string]bool{
-		"/home/cole/code/vlm teacher": true, "/tmp/é": true,
+		"/home/sam/code/vision model": true, "/tmp/é": true,
 		"/tmp/a\x1b[2J": false, "/tmp/a\u009b2J": false, "/tmp/a\x7f": false, "/tmp/a b": false,
 		"/tmp/a\xff": false, "/tmp/a\tb": false,
 	} {

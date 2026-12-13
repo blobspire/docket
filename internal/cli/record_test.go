@@ -12,7 +12,7 @@ import (
 func TestReviewRecordAndReminder(t *testing.T) {
 	getenv := env(t)
 	var out bytes.Buffer
-	if err := File("review", []string{"Seed 1004: carry-over confirmed", "--project", "vlm"}, &out, getenv); err != nil {
+	if err := File("review", []string{"Seed 1004: cache fix confirmed", "--project", "vlm"}, &out, getenv); err != nil {
 		t.Fatal(err)
 	}
 	it := last(t).Item
@@ -21,10 +21,10 @@ func TestReviewRecordAndReminder(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := File("review", []string{"Seed 1005 read", "--project", "vlm", "--record", "  results/lp/seed_1005 @ 3f2a1c9  "}, &out, getenv); err != nil {
+	if err := File("review", []string{"Seed 1005 read", "--project", "vlm", "--record", "  results/load/run_1005 @ 3f2a1c9  "}, &out, getenv); err != nil {
 		t.Fatal(err)
 	}
-	if it := last(t).Item; it.Record != "results/lp/seed_1005 @ 3f2a1c9" {
+	if it := last(t).Item; it.Record != "results/load/run_1005 @ 3f2a1c9" {
 		t.Fatalf("record = %q", it.Record)
 	}
 	if strings.Contains(out.String(), "no --record") {

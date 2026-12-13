@@ -62,7 +62,7 @@ func TestFetchReadsTheTextOfAHugeMessage(t *testing.T) {
 	addr := mailtest.IMAP(t)
 	a := testAccount(t, addr, "127.0.0.1:1")
 	blob := strings.Repeat("QUJDRA==\r\n", maxBody/10+1000)
-	raw := "From: Nancy <nancy@example.org>\r\nTo: me@example.com\r\nSubject: big one\r\nMessage-ID: <big@x>\r\nMIME-Version: 1.0\r\n" +
+	raw := "From: Dana <dana@example.org>\r\nTo: me@example.com\r\nSubject: big one\r\nMessage-ID: <big@x>\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=\"mix\"\r\n\r\n--mix\r\nContent-Type: multipart/alternative; boundary=\"alt\"\r\n\r\n" +
 		"--alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHi Cole, caf=C3=A9 plan attached, soft wr=\r\napped.\r\n" +
 		"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hi Cole</p>\r\n--alt--\r\n" +
@@ -80,7 +80,7 @@ func TestFetchReadsTheTextOfAHugeMessage(t *testing.T) {
 		t.Fatalf("%d %v", len(f.Messages), err)
 	}
 	m := f.Messages[0]
-	if m.Text != "Hi Cole, café plan attached, soft wrapped." || m.Subject != "big one" || m.From.Email != "nancy@example.org" {
+	if m.Text != "Hi Cole, café plan attached, soft wrapped." || m.Subject != "big one" || m.From.Email != "dana@example.org" {
 		t.Fatalf("message: %q %+v", m.Text, m)
 	}
 	if len(m.Attachments) != 1 || m.Attachments[0].Name != "plan.pdf" {

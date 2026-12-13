@@ -83,7 +83,7 @@ func onPage(e *env, path, id string) bool { return strings.Contains(get(e, path)
 func TestStashAnOpenItem(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
-	st.UpsertItem(store.Item{ID: "dk-st000001", Kind: "review", Title: "Model A results", Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
+	st.UpsertItem(store.Item{ID: "dk-st000001", Kind: "review", Title: "Variant B results", Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
 	if err := e.s.Decide("dk-st000001", Action{Kind: "stash"}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestStashAnOpenItem(t *testing.T) {
 func TestStashAfterDone(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
-	st.UpsertItem(store.Item{ID: "dk-st000002", Kind: "review", Title: "Model A results", Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
+	st.UpsertItem(store.Item{ID: "dk-st000002", Kind: "review", Title: "Variant B results", Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
 	e.s.Decide("dk-st000002", Action{Kind: "done"})
 	st.DB.Exec(`UPDATE deliveries SET created_at=created_at-5 WHERE item_id='dk-st000002'`) // the done came first
 	if err := e.s.Decide("dk-st000002", Action{Kind: "stash"}); err != nil {

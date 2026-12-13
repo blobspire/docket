@@ -78,26 +78,26 @@ func active(t *testing.T, st *store.Store) []store.Item {
 
 func TestNoiseSuppressesEveryRefileForAWeek(t *testing.T) {
 	e := newEnv(t, "")
-	e.file(t, "lead", record.Item{ID: "dk-hb000001", Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "cwant"})
+	e.file(t, "lead", record.Item{ID: "dk-hb000001", Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "clok"})
 	if err := e.s.Decide("dk-hb000001", Action{Kind: "noise", Text: "heartbeats don't need me"}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 2; i <= 4; i++ {
-		e.file(t, "lead", record.Item{ID: "dk-hb00000" + string(rune('0'+i)), Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "cwant"})
+		e.file(t, "lead", record.Item{ID: "dk-hb00000" + string(rune('0'+i)), Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "clok"})
 		if a := active(t, e.s.st); len(a) != 0 {
 			t.Fatalf("re-file %d of a noised key reached the queue: %+v", i, a)
 		}
 	}
 	// A plain dismissal is not "not worth my time": the next filing shows.
-	e.file(t, "lead", record.Item{ID: "dk-ci000001", Kind: "issue", Title: "CI red", Key: "ci", Project: "cwant"})
+	e.file(t, "lead", record.Item{ID: "dk-ci000001", Kind: "issue", Title: "CI red", Key: "ci", Project: "clok"})
 	e.s.Decide("dk-ci000001", Action{Kind: "dismiss"})
-	e.file(t, "lead", record.Item{ID: "dk-ci000002", Kind: "issue", Title: "CI red again", Key: "ci", Project: "cwant"})
+	e.file(t, "lead", record.Item{ID: "dk-ci000002", Kind: "issue", Title: "CI red again", Key: "ci", Project: "clok"})
 	if a := active(t, e.s.st); len(a) != 1 {
 		t.Fatalf("a plain dismiss suppressed the next filing: %+v", a)
 	}
 	// A week-old mark no longer suppresses.
 	e.s.st.DB.Exec(`UPDATE decisions SET ts=ts-8*86400 WHERE action='noise'`)
-	e.file(t, "lead", record.Item{ID: "dk-hb000009", Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "cwant"})
+	e.file(t, "lead", record.Item{ID: "dk-hb000009", Kind: "fyi", Title: "Heartbeat ok", Key: "hb", Project: "clok"})
 	if a := active(t, e.s.st); len(a) != 2 {
 		t.Fatalf("an 8-day-old mark still suppresses: %+v", a)
 	}
@@ -108,8 +108,8 @@ func TestRefileFromAnotherSessionGetsTheAnswer(t *testing.T) {
 	st := e.s.st
 	st.PatchSession("monday", store.SessionPatch{Machine: store.Str("box"), State: store.Str("ended"), HasPlugin: store.Bool(true)})
 	st.PatchSession("tuesday", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true)})
-	e.file(t, "monday", record.Item{ID: "dk-mon00001", Kind: "ask", Title: "Raise the CI limit?", Key: "ci-limit", Project: "windward"})
-	e.file(t, "tuesday", record.Item{ID: "dk-tue00001", Kind: "ask", Title: "Raise the CI limit? (still red)", Key: "ci-limit", Project: "windward"})
+	e.file(t, "monday", record.Item{ID: "dk-mon00001", Kind: "ask", Title: "Raise the CI limit?", Key: "ci-limit", Project: "woodside"})
+	e.file(t, "tuesday", record.Item{ID: "dk-tue00001", Kind: "ask", Title: "Raise the CI limit? (still red)", Key: "ci-limit", Project: "woodside"})
 	if err := e.s.Decide("dk-mon00001", Action{Kind: "approve"}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,17 +124,17 @@ func TestEscalationReopensAndPushes(t *testing.T) {
 	e := pushEnv(t, ntfy.URL)
 	st := e.s.st
 	// Snoozed, then raised to now: back in the queue, and it pushes.
-	e.file(t, "s1", record.Item{ID: "dk-escsno1", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "windward"})
+	e.file(t, "s1", record.Item{ID: "dk-escsno1", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "woodside"})
 	st.Snooze("dk-escsno1", time.Now().Add(24*time.Hour).Unix())
-	e.file(t, "s1", record.Item{ID: "dk-escsno2", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "windward", Urgency: "now"})
+	e.file(t, "s1", record.Item{ID: "dk-escsno2", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "woodside", Urgency: "now"})
 	if it, _, _ := st.GetItem("dk-escsno1"); it.Status != "open" || it.Urgency != "now" || it.UrgentSince == 0 {
 		t.Fatalf("snoozed item after escalation: %+v", it)
 	}
 	// Answered, then raised to now: its answer is on the way; it stays
 	// answered (the receipt makes it delivered) and never pushes.
-	e.file(t, "s1", record.Item{ID: "dk-escans1", Kind: "ask", Title: "Which room?", Key: "room", Project: "windward"})
+	e.file(t, "s1", record.Item{ID: "dk-escans1", Kind: "ask", Title: "Which room?", Key: "room", Project: "woodside"})
 	st.SetAnswer("dk-escans1", "room 2", "answer")
-	e.file(t, "s1", record.Item{ID: "dk-escans2", Kind: "ask", Title: "Which room?", Key: "room", Project: "windward", Urgency: "now"})
+	e.file(t, "s1", record.Item{ID: "dk-escans2", Kind: "ask", Title: "Which room?", Key: "room", Project: "woodside", Urgency: "now"})
 	if it, _, _ := st.GetItem("dk-escans1"); it.Status != "answered" {
 		t.Fatalf("answered item after escalation: %s", it.Status)
 	}
@@ -144,7 +144,7 @@ func TestEscalationReopensAndPushes(t *testing.T) {
 		t.Fatalf("pushes = %d, want 1 (the reopened snoozed item only)", pushes())
 	}
 	// Re-filing it at the same urgency later doesn't re-arm the push.
-	e.file(t, "s1", record.Item{ID: "dk-escsno3", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "windward", Urgency: "now"})
+	e.file(t, "s1", record.Item{ID: "dk-escsno3", Kind: "ask", Title: "Launch before Friday?", Key: "launch", Project: "woodside", Urgency: "now"})
 	st.DB.Exec(`UPDATE items SET urgent_since=urgent_since-120 WHERE urgent_since>0`)
 	e.s.pushes(e.ctx)
 	if pushes() != 1 {
@@ -156,20 +156,20 @@ func TestFolderDefaultFollowsTheMajority(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
 	root := "/w/docket"
-	e.file(t, "a", record.Item{ID: "dk-f0000001", Kind: "ask", Title: "errand", Project: "cwant", Explicit: true, Root: root})
+	e.file(t, "a", record.Item{ID: "dk-f0000001", Kind: "ask", Title: "errand", Project: "clok", Explicit: true, Root: root})
 	for i := 0; i < 3; i++ {
 		e.file(t, "a", record.Item{ID: "dk-f000001" + string(rune('0'+i)), Kind: "ask", Title: "docket work", Project: "docket", Explicit: true, Root: root})
 	}
 	// A project the CLI only filled in from the folder or lead never votes.
 	for i := 0; i < 5; i++ {
-		e.file(t, "a", record.Item{ID: "dk-f000002" + string(rune('0'+i)), Kind: "ask", Title: "lead default", Project: "cwant", Root: root})
+		e.file(t, "a", record.Item{ID: "dk-f000002" + string(rune('0'+i)), Kind: "ask", Title: "lead default", Project: "clok", Root: root})
 	}
 	dirs, _ := st.ProjectDirs("box")
 	if len(dirs) != 1 || dirs[0].Project != "docket" {
 		t.Fatalf("dirs = %+v", dirs)
 	}
 	// One more errand doesn't take the folder from the established project.
-	e.file(t, "a", record.Item{ID: "dk-f0000031", Kind: "ask", Title: "another errand", Project: "cwant", Explicit: true, Root: root})
+	e.file(t, "a", record.Item{ID: "dk-f0000031", Kind: "ask", Title: "another errand", Project: "clok", Explicit: true, Root: root})
 	if dirs, _ := st.ProjectDirs("box"); dirs[0].Project != "docket" {
 		t.Fatalf("one errand re-homed the folder: %+v", dirs)
 	}
@@ -413,7 +413,7 @@ func TestUpgradeClosesGuessedItemsAndAdoptsOldKeys(t *testing.T) {
 	st.UpsertItem(store.Item{ID: "dk-u0000002", Kind: "approval", Title: "Auto mode refused: rm -rf build", Source: "permission_denied"})
 	st.UpsertItem(store.Item{ID: "dk-u0000003", Kind: "ask", Title: "Real ask", Source: "cli", Machine: "box", Cwd: "/w/mac-repo/sub", DedupeKey: "key:mac-repo:arm-plug", CreatedAt: time.Now().Add(-time.Hour).Unix()})
 	// Decoys: the same key in a real project, from another repo, and from another machine.
-	st.UpsertItem(store.Item{ID: "dk-u0000005", Kind: "ask", Title: "Windward's", Source: "cli", Machine: "box", Project: "windward", DedupeKey: "key:windward:arm-plug"})
+	st.UpsertItem(store.Item{ID: "dk-u0000005", Kind: "ask", Title: "Woodside's", Source: "cli", Machine: "box", Project: "woodside", DedupeKey: "key:woodside:arm-plug"})
 	st.UpsertItem(store.Item{ID: "dk-u0000006", Kind: "ask", Title: "Another repo's", Source: "cli", Machine: "box", Cwd: "/w/other", DedupeKey: "key:other:arm-plug", CreatedAt: time.Now().Add(-time.Minute).Unix()})
 	st.UpsertItem(store.Item{ID: "dk-u0000007", Kind: "ask", Title: "Another machine's", Source: "cli", Machine: "lap", Cwd: "/w/mac-repo", DedupeKey: "key:mac-repo2:arm-plug"})
 	// A live sign-out alert from the current version must survive any reopen.
@@ -450,7 +450,7 @@ func TestUpgradeClosesGuessedItemsAndAdoptsOldKeys(t *testing.T) {
 	if _, ok, _ := st.GetItem("dk-u0000004"); ok {
 		t.Fatal("a duplicate was created")
 	}
-	for id, title := range map[string]string{"dk-u0000005": "Windward's", "dk-u0000006": "Another repo's", "dk-u0000007": "Another machine's"} {
+	for id, title := range map[string]string{"dk-u0000005": "Woodside's", "dk-u0000006": "Another repo's", "dk-u0000007": "Another machine's"} {
 		if d, _, _ := st.GetItem(id); d.Title != title || d.Status != "open" {
 			t.Errorf("decoy %s changed: %+v", id, d)
 		}
@@ -459,9 +459,9 @@ func TestUpgradeClosesGuessedItemsAndAdoptsOldKeys(t *testing.T) {
 
 func TestProjectEditRenamesWithDescription(t *testing.T) {
 	e := newEnv(t, "")
-	e.s.st.EnsureProject("ladr", "LADR website")
+	e.s.st.EnsureProject("journal", "Journal website")
 	form := strings.NewReader("rename=lab-site&description=The+lab+website")
-	req := httptest.NewRequest("POST", "/project/ladr", form)
+	req := httptest.NewRequest("POST", "/project/journal", form)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, req)
@@ -565,22 +565,22 @@ func TestFolderMajorityIsExact(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		file("docket", true)
 	}
-	file("cwant", true)
-	file("cwant", true)
+	file("clok", true)
+	file("clok", true)
 	if dir() != "docket" {
 		t.Fatalf("two errands against three choices moved it: %s", dir())
 	}
-	file("cwant", true)
-	if dir() != "cwant" {
+	file("clok", true)
+	if dir() != "clok" {
 		t.Fatalf("the third contrary choice should win it: %s", dir())
 	}
 	// Filings that used the default confirm it.
 	for i := 0; i < 5; i++ {
-		file("cwant", false)
+		file("clok", false)
 	}
 	file("docket", true)
 	file("docket", true)
-	if dir() != "cwant" {
+	if dir() != "clok" {
 		t.Fatalf("defaulted filings didn't count: %s", dir())
 	}
 	// A default that came from elsewhere (a lead, a parent folder) for a
@@ -588,7 +588,7 @@ func TestFolderMajorityIsExact(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		file("ops", false)
 	}
-	if dir() != "cwant" {
+	if dir() != "clok" {
 		t.Fatalf("defaulted filings for another project moved it: %s", dir())
 	}
 	// Nor does one teach a folder that has no mapping yet.
@@ -692,10 +692,10 @@ func TestActRedirectStaysOnSite(t *testing.T) {
 
 func TestExplicitProjectDoneStaysInIt(t *testing.T) {
 	e := newEnv(t, "")
-	e.file(t, "s", record.Item{ID: "dk-ex000001", Kind: "issue", Title: "ci", Key: "ci", Project: "cwant"})
-	e.send(t, record.Record{Event: "cli.done", SessionID: "s", Done: &record.Done{Key: "ci", Project: "windward", Explicit: true}}, ingest.Options{})
+	e.file(t, "s", record.Item{ID: "dk-ex000001", Kind: "issue", Title: "ci", Key: "ci", Project: "clok"})
+	e.send(t, record.Record{Event: "cli.done", SessionID: "s", Done: &record.Done{Key: "ci", Project: "woodside", Explicit: true}}, ingest.Options{})
 	if it, _, _ := e.s.st.GetItem("dk-ex000001"); it.Status != "open" {
-		t.Fatal("done --key ci --project windward closed cwant's item")
+		t.Fatal("done --key ci --project woodside closed clok's item")
 	}
 }
 
@@ -723,11 +723,11 @@ func TestMovedItemStillTakesItsKey(t *testing.T) {
 func TestMergedItemRedirectsItsAgent(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
-	st.EnsureProject("ladr", "")
+	st.EnsureProject("journal", "")
 	st.EnsureProject("site", "")
-	e.file(t, "a", record.Item{ID: "dk-mg000001", Kind: "ask", Title: "from ladr", Key: "dns", Project: "ladr"})
+	e.file(t, "a", record.Item{ID: "dk-mg000001", Kind: "ask", Title: "from journal", Key: "dns", Project: "journal"})
 	e.file(t, "b", record.Item{ID: "dk-mg000002", Kind: "ask", Title: "from site", Key: "dns", Project: "site"})
-	if err := st.RenameProject("ladr", "site"); err != nil {
+	if err := st.RenameProject("journal", "site"); err != nil {
 		t.Fatal(err)
 	}
 	// The merged-away id now means the survivor, for done and add.

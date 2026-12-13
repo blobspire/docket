@@ -42,7 +42,7 @@ func TestProgressNeverAsksForAttention(t *testing.T) {
 	e := newEnv(t, "")
 	agent := startAgent(t)
 	var out bytes.Buffer
-	if err := cli.File("progress", []string{"Second seed analysis done: camera carry-over confirmed", "--next", "Writing the ablation plan", "--project", "vlm", "--new-project", "VLM teacher"}, &out, agent); err != nil {
+	if err := cli.File("progress", []string{"Second load test done: the cache fix holds", "--next", "Writing the ablation plan", "--project", "vlm", "--new-project", "Vision model"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "progress noted in vlm") || !strings.Contains(out.String(), "no one is notified") {
@@ -66,7 +66,7 @@ func TestProgressNeverAsksForAttention(t *testing.T) {
 		}
 	}
 	for _, it := range logged {
-		if strings.HasPrefix(it.Title, "Second seed") && it.Next != "Writing the ablation plan" {
+		if strings.HasPrefix(it.Title, "Second load") && it.Next != "Writing the ablation plan" {
 			t.Fatalf("next = %q", it.Next)
 		}
 	}
@@ -79,12 +79,12 @@ func TestProgressNeverAsksForAttention(t *testing.T) {
 	if b := getOK(t, e, "/"); strings.Contains(b, `class="bc`) {
 		t.Fatal("progress counted in the badge")
 	}
-	if res, _ := e.s.st.Search("carry-over", 10); len(res) != 1 {
+	if res, _ := e.s.st.Search("cache fix", 10); len(res) != 1 {
 		t.Fatalf("search found %d", len(res))
 	}
 	var list bytes.Buffer
 	cli.List([]string{"--all"}, &list, agent)
-	if strings.Contains(list.String(), "Second seed") {
+	if strings.Contains(list.String(), "Second load") {
 		t.Fatalf("docket list shows progress:\n%s", list.String())
 	}
 }
@@ -147,7 +147,7 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 	e := newEnv(t, "")
 	agent := startAgent(t)
 	var out bytes.Buffer
-	if err := cli.File("review", []string{"Seed 1004: carry-over confirmed", "--project", "vlm", "--new-project", "x", "--record", "results/lp/seed_1004 @ 3f2a1c9", "--why", "38.3% vs 33.5%"}, &out, agent); err != nil {
+	if err := cli.File("review", []string{"Seed 1004: cache fix confirmed", "--project", "vlm", "--new-project", "x", "--record", "results/load/run_1004 @ 3f2a1c9", "--why", "212 ms vs 340 ms"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	e.cycle()
@@ -179,7 +179,7 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 
 	e.s.deliverAll(e.ctx)
 	msg := heard(agent)
-	for _, want := range []string{"Cole asks about your docket item", "Seed 1004: carry-over confirmed", "Which checkpoint was that,", "docket add " + id + " --why", "results/lp/seed_1004 @ 3f2a1c9", "don't reopen or re-file it"} {
+	for _, want := range []string{"Cole asks about your docket item", "Seed 1004: cache fix confirmed", "Which checkpoint was that,", "docket add " + id + " --why", "results/load/run_1004 @ 3f2a1c9", "don't reopen or re-file it"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("the agent got %q, missing %q", msg, want)
 		}
@@ -193,12 +193,12 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 	}
 
 	// The agent's answer goes under the question, in the item's text.
-	if err := cli.Add([]string{id, "--why", "Checkpoint step 40k, 517 episodes per arm."}, &out, agent); err != nil {
+	if err := cli.Add([]string{id, "--why", "Checkpoint step 40k, 500 requests per run."}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	e.cycle()
 	it, _, _ := e.s.st.GetItem(id)
-	if it.Status != "done" || !strings.HasSuffix(it.Body, "38.3% vs 33.5%\n\n**You asked:** Which checkpoint was that, and how many episodes?\n\nCheckpoint step 40k, 517 episodes per arm.") {
+	if it.Status != "done" || !strings.HasSuffix(it.Body, "212 ms vs 340 ms\n\n**You asked:** Which checkpoint was that, and how many episodes?\n\nCheckpoint step 40k, 500 requests per run.") {
 		t.Fatalf("after the answer: %s %q", it.Status, it.Body)
 	}
 	sheet = getOK(t, e, "/item/"+id)
@@ -206,7 +206,7 @@ func TestAskTheAgentAboutAResult(t *testing.T) {
 		t.Fatalf("sheet after the answer:\n%s", sheet)
 	}
 	// A later note from the agent isn't labelled as an answer.
-	cli.Add([]string{id, "--why", "Also: the B200 control is in."}, &out, agent)
+	cli.Add([]string{id, "--why", "Also: the second control is in."}, &out, agent)
 	e.cycle()
 	if it, _, _ := e.s.st.GetItem(id); strings.Count(it.Body, "You asked") != 1 {
 		t.Fatalf("a later note was labelled as an answer: %q", it.Body)
@@ -247,11 +247,11 @@ func TestProgressFoldAndTimeline(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	file("progress", "Judge v2 validated on 117 episodes", "--next", "Re-run the drawer tasks")
-	file("review", "LIBERO-plus results: Model A 65.5% vs control 78.6%", "--record", "https://github.com/o/vfp/pull/12", "--why", "Model A loses 13 points.\n\nMore below.")
+	file("progress", "Parser v2 validated on 120 files", "--next", "Re-run the slow tests")
+	file("review", "Checkout test results: variant B 4.1% vs control 3.6%", "--record", "https://github.com/o/shop/pull/12", "--why", "Variant B wins by half a point.\n\nMore below.")
 	file("review", "Try the new tab")
-	file("issue", "ARC login expired")
-	file("ask", "Retrain or drop Model A?", "--options", "retrain v1.5|drop it")
+	file("issue", "Cluster login expired")
+	file("ask", "Ship or drop variant B?", "--options", "ship variant B|drop it")
 	e.cycle()
 	ids := map[string]string{}
 	all, _ := e.s.st.Items("open")
@@ -259,8 +259,8 @@ func TestProgressFoldAndTimeline(t *testing.T) {
 		ids[it.Title] = it.ID
 	}
 	e.s.Decide(ids["Try the new tab"], Action{Kind: "dismiss"})
-	e.s.Decide(ids["LIBERO-plus results: Model A 65.5% vs control 78.6%"], Action{Kind: "done"})
-	if err := e.s.Decide(ids["Retrain or drop Model A?"], Action{Kind: "choose", Option: 0}); err != nil {
+	e.s.Decide(ids["Checkout test results: variant B 4.1% vs control 3.6%"], Action{Kind: "done"})
+	if err := e.s.Decide(ids["Ship or drop variant B?"], Action{Kind: "choose", Option: 0}); err != nil {
 		t.Fatal(err)
 	}
 	e.s.st.AddIdea(store.Idea{ID: "idea-abcdefgh", Project: "vlm", Title: "Results page", Status: store.IdeaBuilt, Note: "Shipped in https://github.com/o/docket/pull/21"})
@@ -268,7 +268,7 @@ func TestProgressFoldAndTimeline(t *testing.T) {
 	// The docket: one fold, closed, after the action items.
 	q := getOK(t, e, "/")
 	fold := q[strings.Index(q, `data-wt="progress:all"`)-40:]
-	if !strings.Contains(fold, `<details class="wt pgf" data-wt="progress:all">`) || !strings.Contains(fold, "1 today") || !strings.Contains(fold, "Judge v2 validated on 117 episodes") || !strings.Contains(fold, "Next: Re-run the drawer tasks") {
+	if !strings.Contains(fold, `<details class="wt pgf" data-wt="progress:all">`) || !strings.Contains(fold, "1 today") || !strings.Contains(fold, "Parser v2 validated on 120 files") || !strings.Contains(fold, "Next: Re-run the slow tests") {
 		t.Fatalf("progress fold:\n%s", fold)
 	}
 	if p := getOK(t, e, "/?p=vlm"); !strings.Contains(p, `data-wt="progress:vlm"`) || !strings.Contains(p, `href="/timeline?p=vlm"`) {
@@ -277,19 +277,19 @@ func TestProgressFoldAndTimeline(t *testing.T) {
 
 	// Results: the done one is kept, the dismissed one isn't, progress isn't a result.
 	res := getOK(t, e, "/timeline?p=vlm&f=result")
-	if !strings.Contains(res, "LIBERO-plus results") || strings.Contains(res, "Try the new tab") || strings.Contains(res, "Judge v2") {
+	if !strings.Contains(res, "Checkout test results") || strings.Contains(res, "Try the new tab") || strings.Contains(res, "Parser v2") {
 		t.Fatalf("results filter:\n%s", res)
 	}
-	if !strings.Contains(res, "Model A loses 13 points.") || !strings.Contains(res, `<a href="https://github.com/o/vfp/pull/12"`) {
+	if !strings.Contains(res, "Variant B wins by half a point.") || !strings.Contains(res, `<a href="https://github.com/o/shop/pull/12"`) {
 		t.Fatal("a result lacks its summary or record link")
 	}
 	everything := getOK(t, e, "/timeline?p=vlm")
-	for _, want := range []string{"Judge v2 validated", "ARC login expired", "You chose “retrain v1.5”", "Results page", `<a href="https://github.com/o/docket/pull/21"`, "Today"} {
+	for _, want := range []string{"Parser v2 validated", "Cluster login expired", "You chose “ship variant B”", "Results page", `<a href="https://github.com/o/docket/pull/21"`, "Today"} {
 		if !strings.Contains(everything, want) {
 			t.Fatalf("timeline lacks %q:\n%s", want, everything)
 		}
 	}
-	if !strings.Contains(getOK(t, e, "/timeline?f=progress"), "Judge v2 validated") {
+	if !strings.Contains(getOK(t, e, "/timeline?f=progress"), "Parser v2 validated") {
 		t.Fatal("the all-projects progress filter lacks the entry")
 	}
 	if b := getOK(t, e, "/timeline?p=nope"); !strings.Contains(b, "Nothing here yet") {
@@ -389,7 +389,7 @@ func TestTimelineKeepsActionItems(t *testing.T) {
 	agent("dk-ta000003", "human_task", "Swap the gripper pads")
 	agent("dk-ta000004", "ask", "Which judge prompt?")
 	agent("dk-ta000005", "approval", "Spend $40 on GPU time?")
-	agent("dk-ta000006", "issue", "ARC login expired")
+	agent("dk-ta000006", "issue", "Cluster login expired")
 	st.UpsertItem(store.Item{ID: "dk-ta000007", Kind: "ask", Title: "Order more cubes?", Project: "vlm", ExpiresAt: time.Now().Add(-time.Minute).Unix()})
 	st.UpsertItem(store.Item{ID: "dk-ta000008", Kind: "review", Title: "Ablation results", Project: "vlm"})
 	agent("dk-ta000009", "ask", "Retrain or drop?")
