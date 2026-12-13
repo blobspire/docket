@@ -7,8 +7,15 @@ public_url = "https://server.your-tailnet.ts.net"   # used for links in phone pu
 timezone = "America/New_York"
 system_project = "admin"            # where docket's own health items go (default "system")
 # allow_logins = ["you@example.com"]  # optional: Tailscale-User-Login allowlist
+# allow_hosts = ["docket.example.com"]  # optional: other names docket answers to, behind a reverse proxy
 # backup_days = 7                   # nightly gzipped database backups kept in <data_dir>/backups (0 = off)
 
+# An answer for a session that has ended resumes it, which uses your Claude plan.
+# [resume]
+# ended = true                      # false: the answer waits until you reopen the session
+# permission_mode = "auto"          # or default, acceptEdits, plan
+
+# Act-now items push to your phone; their title and first line go through this server.
 [ntfy]
 server = "https://ntfy.sh"
 topic = "pick-a-long-random-topic"

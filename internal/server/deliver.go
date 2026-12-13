@@ -679,8 +679,20 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown")
 		return
 	}
+	if s.cfg.Resume.off() && sess.Idea == "" {
+		// The human reopens it: its SessionStart hook then finds the answer.
+		if sess.HasPlugin {
+			s.mailbox(ctx, m, d)
+		} else {
+			s.st.DeliveryFailed(d.ID, "the session has ended, and resuming is off ([resume] in docket.toml)")
+		}
+		return
+	}
 	name, idea := s.resumeName(sess)
 	args := []string{"session", "resume", "--id", d.SessionID, "--cwd", sess.Cwd, "--name", name}
+	if pm := s.cfg.Resume.PermissionMode; pm != "auto" { // an older docket there doesn't know the flag
+		args = append(args, "--permission-mode", pm)
+	}
 	if idea != "" {
 		args = append(args, "--idea", idea)
 	}

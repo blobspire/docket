@@ -147,18 +147,30 @@ func Stop(name string) error {
 	return nil
 }
 
-// Resume restarts a finished session with prompt as its first message.
-func Resume(id, cwd, name, prompt, home string) error {
-	return ResumeIdea(id, cwd, name, "", prompt, home)
+// PermissionModes are the Claude Code permission modes docket starts a
+// resumed session with. bypassPermissions isn't one: docket never turns the
+// checks off.
+const PermissionModes = "auto, default, acceptEdits or plan"
+
+// PermissionModeOK reports whether m is one of PermissionModes.
+func PermissionModeOK(m string) bool {
+	return m == "auto" || m == "default" || m == "acceptEdits" || m == "plan"
 }
 
-// ResumeIdea is Resume for a session started for an idea: it keeps its
+// Resume restarts a finished session with prompt as its first message, in
+// permission mode mode ("": auto). A session started for an idea keeps its
 // DOCKET_IDEA.
-func ResumeIdea(id, cwd, name, idea, prompt, home string) error {
+func Resume(id, cwd, name, idea, mode, prompt, home string) error {
 	if !idOK.MatchString(id) {
 		return fmt.Errorf("bad session id %q", id)
 	}
-	return Start(StartOpts{Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home, Args: []string{"--permission-mode", "auto"}})
+	if mode == "" {
+		mode = "auto"
+	}
+	if !PermissionModeOK(mode) {
+		return fmt.Errorf("permission mode %q: use %s", mode, PermissionModes)
+	}
+	return Start(StartOpts{Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home, Args: []string{"--permission-mode", mode}})
 }
 
 func cleanName(name string) string {

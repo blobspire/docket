@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-label="Pathfinder v2 beats today's search early, and keeps going">
+<style>
+:root { --bg:#fff; --ink:#1d1b18; --sub:#6b655d; --grid:#ece8e1; --base:#c9c2b7; --ctx:#a39c91; --a:#257de0; --b:#f47230; --c:#00b894 }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1c1a18; --ink:#ece8e1; --sub:#9d968b; --grid:#2d2a26; --base:#4a453f; --ctx:#857e74; --a:#338ced; --b:#e76624; --c:#00a888 }
+}
+text { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--sub); font-size: 23px }
+.h { fill: var(--ink); font-size: 35px; font-weight: 650; letter-spacing: -.4px }
+.v { fill: var(--ink); font-size: 27px; font-weight: 650 }
+.n { fill: var(--ink) }
+.s { font-size: 19px }
+.g { stroke: var(--grid) } .base { stroke: var(--base) }
+.ref { stroke: var(--sub); stroke-width: 2.5; stroke-dasharray: 10 7 }
+.ring { stroke: var(--bg); stroke-width: 3 }
+</style>
+<rect width="1200" height="750" fill="var(--bg)"/>
+<text x="40.0" y="58.0" class="h" text-anchor="start">Pathfinder v2 beats today's search early, and keeps going</text>
+<text x="40.0" y="94.0" class="" text-anchor="start">Searches where the first result is the right one</text>
+<line x1="96.0" y1="640.0" x2="1140.0" y2="640.0" class="base"/>
+<text x="82.0" y="648.0" class="" text-anchor="end">20%</text>
+<line x1="96.0" y1="476.7" x2="1140.0" y2="476.7" class="g"/>
+<text x="82.0" y="484.7" class="" text-anchor="end">40%</text>
+<line x1="96.0" y1="313.3" x2="1140.0" y2="313.3" class="g"/>
+<text x="82.0" y="321.3" class="" text-anchor="end">60%</text>
+<line x1="96.0" y1="150.0" x2="1140.0" y2="150.0" class="g"/>
+<text x="82.0" y="158.0" class="" text-anchor="end">80%</text>
+<path d="M96.0 602.4 L122.1 558.3 L148.2 510.3 L174.3 479.4 L200.4 449.5 L226.5 415.0 L252.6 381.2 L278.7 362.6 L304.8 345.0 L330.9 337.9 L357.0 318.7 L383.1 310.2 L409.2 300.7 L435.3 292.0 L461.4 282.0 L487.5 265.8 L513.6 260.8 L539.7 255.7 L565.8 251.1 L591.9 253.2 L618.0 248.2 L644.1 241.9 L670.2 238.1 L696.3 234.7 L722.4 232.4 L748.5 236.9 L774.6 231.2 L800.7 229.3 L826.8 229.2 L852.9 230.2 L879.0 227.3 L905.1 228.7 L931.2 223.0 L957.3 222.8 L983.4 224.0 L1009.5 224.8 L1035.6 221.4 L1061.7 222.6 L1087.8 220.9 L1113.9 220.9 L1140.0 220.2 L1140.0 640.0 L96.0 640.0 Z" fill="var(--a)" opacity="0.12"/>
+<line x1="96.0" y1="328.0" x2="1140.0" y2="328.0" class="ref"/>
+<text x="1140.0" y="362.0" class="n" text-anchor="end">Search today: 58%</text>
+<path d="M96.0 602.4 L122.1 558.3 L148.2 510.3 L174.3 479.4 L200.4 449.5 L226.5 415.0 L252.6 381.2 L278.7 362.6 L304.8 345.0 L330.9 337.9 L357.0 318.7 L383.1 310.2 L409.2 300.7 L435.3 292.0 L461.4 282.0 L487.5 265.8 L513.6 260.8 L539.7 255.7 L565.8 251.1 L591.9 253.2 L618.0 248.2 L644.1 241.9 L670.2 238.1 L696.3 234.7 L722.4 232.4 L748.5 236.9 L774.6 231.2 L800.7 229.3 L826.8 229.2 L852.9 230.2 L879.0 227.3 L905.1 228.7 L931.2 223.0 L957.3 222.8 L983.4 224.0 L1009.5 224.8 L1035.6 221.4 L1061.7 222.6 L1087.8 220.9 L1113.9 220.9 L1140.0 220.2" fill="none" stroke="var(--a)" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1140.0" cy="220.2" r="9" fill="var(--a)" class="ring"/>
+<text x="1140.0" y="196.2" class="v" text-anchor="end">v2: 71%</text>
+<text x="96.0" y="676.0" class="" text-anchor="middle">0</text>
+<text x="357.0" y="676.0" class="" text-anchor="middle">10K</text>
+<text x="618.0" y="676.0" class="" text-anchor="middle">20K</text>
+<text x="879.0" y="676.0" class="" text-anchor="middle">30K</text>
+<text x="1140.0" y="676.0" class="" text-anchor="middle">40K</text>
+<text x="618.0" y="712.0" class="" text-anchor="middle">Training steps</text>
+<text x="1176.0" y="730.0" class="s" text-anchor="end">Made-up demo data</text>
+</svg>

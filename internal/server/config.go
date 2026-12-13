@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/blobspire/docket/internal/mail"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/store"
 )
 
@@ -27,9 +28,13 @@ type Config struct {
 	Person      string   `toml:"person"`
 	Timezone    string   `toml:"timezone"`
 	AllowLogins []string `toml:"allow_logins"`
+	// AllowHosts are extra host names docket answers to, for a reverse proxy
+	// with a name of its own. public_url's host needs no entry.
+	AllowHosts []string `toml:"allow_hosts"`
 	// SystemProject is where docket's own health items go (machines,
 	// logins, quota). Default "system".
 	SystemProject string      `toml:"system_project"`
+	Resume        Resume      `toml:"resume"`
 	Ntfy          Ntfy        `toml:"ntfy"`
 	Machines      []Machine   `toml:"machine"`
 	Leads         []Lead      `toml:"lead"`
@@ -43,6 +48,17 @@ type Config struct {
 
 	loc *time.Location
 }
+
+// Resume is how docket treats an answer for a session that has ended.
+type Resume struct {
+	// Ended turns resuming on or off; unset means on. Off, the answer waits
+	// for you to reopen the session yourself.
+	Ended *bool `toml:"ended"`
+	// PermissionMode is what a resumed session runs with. Default "auto".
+	PermissionMode string `toml:"permission_mode"`
+}
+
+func (r Resume) off() bool { return r.Ended != nil && !*r.Ended }
 
 type Ntfy struct {
 	Server     string `toml:"server"`
@@ -210,6 +226,12 @@ func LoadConfig(path string) (*Config, error) {
 	c.SystemProject = store.Slug(c.SystemProject)
 	if c.SystemProject == "" {
 		c.SystemProject = "system"
+	}
+	if c.Resume.PermissionMode == "" {
+		c.Resume.PermissionMode = "auto"
+	}
+	if !sessions.PermissionModeOK(c.Resume.PermissionMode) {
+		return nil, fmt.Errorf("config: resume.permission_mode %q: use %s", c.Resume.PermissionMode, sessions.PermissionModes)
 	}
 	if c.Ntfy.Server == "" {
 		c.Ntfy.Server = "https://ntfy.sh"

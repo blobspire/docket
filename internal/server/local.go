@@ -122,7 +122,7 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		}
 		if len(args) > 1 && args[1] == "resume" {
 			home, _ := os.UserHomeDir()
-			return nil, sessions.ResumeIdea(flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], string(text), home)
+			return nil, sessions.Resume(flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], flags["--permission-mode"], string(text), home)
 		}
 		if len(args) > 1 && args[1] == "stop" {
 			return nil, sessions.Stop(flags["--name"])

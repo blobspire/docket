@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-label="12,400 people signed up in launch week">
+<style>
+:root { --bg:#fff; --ink:#1d1b18; --sub:#6b655d; --grid:#ece8e1; --base:#c9c2b7; --ctx:#a39c91; --a:#257de0; --b:#f47230; --c:#00b894 }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1c1a18; --ink:#ece8e1; --sub:#9d968b; --grid:#2d2a26; --base:#4a453f; --ctx:#857e74; --a:#338ced; --b:#e76624; --c:#00a888 }
+}
+text { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--sub); font-size: 23px }
+.h { fill: var(--ink); font-size: 35px; font-weight: 650; letter-spacing: -.4px }
+.v { fill: var(--ink); font-size: 27px; font-weight: 650 }
+.n { fill: var(--ink) }
+.s { font-size: 19px }
+.g { stroke: var(--grid) } .base { stroke: var(--base) }
+.ref { stroke: var(--sub); stroke-width: 2.5; stroke-dasharray: 10 7 }
+.ring { stroke: var(--bg); stroke-width: 3 }
+</style>
+<rect width="1200" height="750" fill="var(--bg)"/>
+<text x="40.0" y="58.0" class="h" text-anchor="start">12,400 people signed up in launch week</text>
+<text x="40.0" y="94.0" class="" text-anchor="start">New sign-ups per day</text>
+<line x1="96.0" y1="640.0" x2="1140.0" y2="640.0" class="base"/>
+<text x="82.0" y="648.0" class="" text-anchor="end">0</text>
+<line x1="96.0" y1="517.5" x2="1140.0" y2="517.5" class="g"/>
+<text x="82.0" y="525.5" class="" text-anchor="end">1,000</text>
+<line x1="96.0" y1="395.0" x2="1140.0" y2="395.0" class="g"/>
+<text x="82.0" y="403.0" class="" text-anchor="end">2,000</text>
+<line x1="96.0" y1="272.5" x2="1140.0" y2="272.5" class="g"/>
+<text x="82.0" y="280.5" class="" text-anchor="end">3,000</text>
+<line x1="96.0" y1="150.0" x2="1140.0" y2="150.0" class="g"/>
+<text x="82.0" y="158.0" class="" text-anchor="end">4,000</text>
+<path d="M142.6 640 V537.8 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="170.6" y="676.0" class="" text-anchor="middle">Mon</text>
+<path d="M291.7 640 V476.5 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="319.7" y="676.0" class="" text-anchor="middle">Tue</text>
+<path d="M440.9 640 V439.8 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="468.9" y="676.0" class="" text-anchor="middle">Wed</text>
+<path d="M590.0 640 V207.0 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--a)"/>
+<text x="618.0" y="676.0" class="n" text-anchor="middle">Thu</text>
+<text x="618.0" y="181.0" class="v" text-anchor="middle">3,600, after the newsletter</text>
+<path d="M739.1 640 V366.2 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="767.1" y="676.0" class="" text-anchor="middle">Fri</text>
+<path d="M888.3 640 V476.5 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="916.3" y="676.0" class="" text-anchor="middle">Sat</text>
+<path d="M1037.4 640 V513.2 q0 -8 8 -8 h40 q8 0 8 8 V640 Z" fill="var(--ctx)" opacity=".6"/>
+<text x="1065.4" y="676.0" class="" text-anchor="middle">Sun</text>
+<text x="1176.0" y="730.0" class="s" text-anchor="end">Made-up demo data</text>
+</svg>

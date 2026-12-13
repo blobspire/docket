@@ -56,6 +56,7 @@
   <div class="blank">
     <b>Nothing needs you{{if ne $q.Mode "all"}} here{{end}}.</b>
     {{if $q.Waiting}}Your answers are with the agents.{{else if eq $q.Mode "all"}}New items appear here on their own.{{end}}
+    {{if $q.FirstRun}}<div class="try"><p>Nothing has been filed yet. Try it from a terminal on a machine with docket:</p><pre><code>docket ask "Ship it today, or wait for Monday?" --project demo --new-project "Trying docket" --options "Today|Monday"</code></pre><p>It shows up here within a minute. After that, your agents file on their own.</p></div>{{end}}
   </div>
   {{end}}
 
