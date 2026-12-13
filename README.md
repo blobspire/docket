@@ -19,7 +19,7 @@ docket gives your agents one place to bring you what really needs you: results y
 
 ## Try it
 
-Install the binary (macOS or Linux, no sudo; it goes in `~/.local/bin`, which has to be on your PATH), then open a docket full of made-up projects. Answer something, and a pretend agent does it and closes the item. Press `n` and type an idea, and one brings you a plan. It leaves the rest of your machine alone, needs no Claude account, and Ctrl-C deletes it.
+Install the binary (macOS or Linux, no sudo; it goes in `~/.local/bin`, which has to be on your PATH), then open a docket full of made-up projects. Answer something, and a pretend agent does it and closes the item. Press `n` and type an idea, and one brings you a plan. There's a pretend inbox too, with replies drafted; what you send from it stays in the demo. It leaves the rest of your machine alone, needs no Claude account, and Ctrl-C deletes it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/blobspire/docket/main/scripts/install.sh | sh

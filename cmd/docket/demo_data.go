@@ -199,3 +199,96 @@ var demoArrival = demoItem{Item: store.Item{ID: "dk-live0051", Kind: "ask", Proj
 	Options: []string{"Found it", "Faster"}, Recommend: "Found it",
 	Body: "The notes lead with one headline. Search is what people will notice, so I'd go with **Found it**."},
 	after: "Headline set, and the notes are in all 12 languages.", then: "Release notes for 4.2 are ready in 12 languages"}
+
+const demoAddress = "sam@oldmill.example"
+
+// demoMail is an email waiting in the demo's inbox, how it's sorted, and the
+// reply drafted for it.
+type demoMail struct {
+	from, addr, subject, body string
+	ago                       time.Duration
+	known                     bool   // Sam has written to them before
+	list                      string // a mailing list's id
+	verdict                   string // reply, digest or skip
+	line, why, project        string
+	draft                     demoDraft
+	shorter                   string // the reply after "ask for changes"
+	built, saved, declined    string // the reply once its work is decided
+}
+
+type demoDraft struct {
+	Subject   string   `json:"subject"`
+	ReplyAll  bool     `json:"reply_all"`
+	Body      string   `json:"body_html"`
+	Holding   string   `json:"holding_html"`
+	Notes     string   `json:"notes"`
+	Questions []string `json:"questions"`
+	Work      demoWork `json:"work"`
+}
+
+type demoWork struct {
+	Needed bool   `json:"needed"`
+	Title  string `json:"title"`
+	Plan   string `json:"plan"`
+	Why    string `json:"why"`
+}
+
+var demoMails = []demoMail{
+	{from: "Rosa Marin", addr: "rosa@hillstreet.example", subject: "Tomatoes for Saturday?", ago: 70 * demoMin, known: true,
+		body:    "Hi Sam,\n\nThe street dinner is on Saturday and I'm on salads. Could I take about 3 kilos of tomatoes off your hands? I'll trade you a lemon cake.\n\nWhat time should I come by?\n\nRosa",
+		verdict: "reply", line: "Reply to Rosa: 3 kilos of tomatoes for Saturday's dinner?", why: "Rosa is planning a dinner around your answer.", project: "greenhouse",
+		draft: demoDraft{Body: "<p>Hi Rosa,</p><p>Three kilos is no problem, and you had me at lemon cake. Come by the greenhouse [Saturday after 10:00] and I'll have a box ready.</p><p>See you then!<br>Sam</p>",
+			Notes: "The greenhouse log has about 5 kilos ripening this week, so 3 is fine. I left the time for you to set.", Questions: []string{"What time suits you on Saturday?"}},
+		shorter: "<p>Hi Rosa,</p><p>Yes to 3 kilos, and yes to cake! [Saturday after 10:00] at the greenhouse?</p><p>Sam</p>"},
+
+	{from: "Theo Lindqvist", addr: "theo@cornercafe.example", subject: "Where's my order?", ago: 3 * demoHour, known: true,
+		body:    "Hi Sam,\n\nWe order cups and filters from you every week, and every week someone here asks me when they'll arrive.\n\nCould the order page just show the delivery date? It would save me an email and you a reply.\n\nTheo\nCorner Cafe",
+		verdict: "reply", line: "Reply to Theo: can the order page show a delivery date?", why: "A weekly customer is asking for something the shop doesn't do yet.", project: "storefront",
+		draft: demoDraft{Body: "<p>Hi Theo,</p><p>Good idea, and it's live now: every order page shows its delivery date at the top, and the date updates if the courier changes it.</p><p>Thanks for the nudge!<br>Sam</p>",
+			Holding: "<p>Hi Theo,</p><p>Good idea. We'll add it, and I'll write when it's live.</p><p>Sam</p>",
+			Notes:   "The order page shows no date today, but the courier already sends one with every label, so it's a small change.",
+			Work: demoWork{Needed: true, Title: "Show the delivery date on the order page",
+				Plan: "1. Keep the date the courier sends with each label\n2. Show it at the top of the order page and in the order email\n3. Update it when the courier does\n\nAbout 2 hours, with tests.",
+				Why:  "A weekly customer asked, and \"when will it arrive?\" is the question customers write in with most."}},
+		shorter:  "<p>Hi Theo,</p><p>Done! The delivery date is now at the top of every order page.</p><p>Sam</p>",
+		built:    "<p>Hi Theo,</p><p>It's live: your order page now shows the delivery date at the top, and it updates if the courier changes it.</p><p>Thanks for the idea!<br>Sam</p>",
+		saved:    "<p>Hi Theo,</p><p>Good idea. It's on our list, and I'll write when we get to it.</p><p>Thanks,<br>Sam</p>",
+		declined: "<p>Hi Theo,</p><p>Thanks for the idea. We won't be adding it for now, but write any time and I'll look up an order for you.</p><p>Sam</p>"},
+
+	{from: "Amara Osei", addr: "amara@smallshopshow.example", subject: "20 minutes on the podcast?", ago: 5 * demoHour,
+		body:    "Hi Sam,\n\nI host a podcast about small shops doing clever things. A listener told me your search found \"thing for my dad who has everything\" on the first try, and I'd love to hear how.\n\nIt's 20 minutes, recorded over video. Would you be up for it next week?\n\nAmara",
+		verdict: "reply", line: "Reply to Amara: 20 minutes on a podcast about your search?", why: "A podcast host is asking you personally, and wants to record next week.", project: "pathfinder",
+		draft: demoDraft{Body: "<p>Hi Amara,</p><p>I'd love to. People search the way they talk, and teaching a small shop to understand that makes a good story.</p><p>[Tuesday or Wednesday afternoon] works for me. Is there anything I should prepare?</p><p>Thanks,<br>Sam</p>",
+			Notes: "This is Amara's first email to you. It asks only for a time, so I left that for you to set.", Questions: []string{"Which days suit you next week?"}},
+		shorter: "<p>Hi Amara,</p><p>I'd love to! Does [Tuesday or Wednesday afternoon] work?</p><p>Sam</p>"},
+
+	{from: "Nora Petit", addr: "nora@petitroofing.example", subject: "Greenhouse roof", ago: 2 * demoHour, known: true, verdict: "digest", project: "greenhouse",
+		body: "Hi Sam,\n\nThe leak over bench two is fixed. It was our seal that failed, so there's no charge.\n\nGive it a day before you hang anything from that beam.\n\nNora",
+		line: "Nora fixed the greenhouse roof, free of charge", why: "It closes something you asked for."},
+	{from: "Courier pickups", addr: "pickups@courier.example", subject: "A change to your pickup time", ago: 4 * demoHour, verdict: "digest", project: "storefront",
+		body: "Hello,\n\nFrom Monday, your daily pickup moves from 17:00 to 15:00. Parcels that aren't ready by then go out the next day.\n\nNothing else changes.",
+		line: "Courier pickup moves to 15:00 from Monday", why: "It moves your daily cutoff."},
+	{from: "Kenji Mori", addr: "kenji@morifoto.example", subject: "Your photos are ready", ago: 7 * demoHour, known: true, verdict: "digest", project: "storefront",
+		body: "Hi Sam,\n\nAll 48 product photos are in the shared folder, retouched and cropped square. The link expires on Friday.\n\nThe blue teapot came out especially well.\n\nKenji",
+		line: "48 product photos are in; link expires Friday", why: "You're waiting on these, and the link has a deadline."},
+	{from: "Elm Street Workshops", addr: "office@elmstreet.example", subject: "Rent from next quarter", ago: 22 * demoHour, verdict: "digest",
+		body: "Dear tenants,\n\nFrom next quarter, rent for the ground-floor workshops goes up by $60 a month. Your lease is otherwise unchanged.\n\nElm Street Workshops",
+		line: "Workshop rent goes up $60 a month next quarter", why: "Money you didn't expect."},
+
+	{from: "Mailbox Security", addr: "alert@mailbox-verify.example", subject: "URGENT: verify your mailbox within 24 hours", ago: 90 * demoMin, verdict: "skip",
+		body: "Your mailbox will be closed. Click the link below and enter your password to keep it.", line: "Phishing: asks for your password", why: "It isn't from your mail provider, and it asks for a password."},
+	{from: "Packaging Weekly", addr: "news@packagingweekly.example", subject: "10 box trends you can't ignore", ago: 6 * demoHour, list: "weekly.packagingweekly.example", verdict: "skip",
+		body: "This week: corrugated is back.", line: "Newsletter about packaging", why: "A newsletter."},
+	{from: "Seed & Soil", addr: "orders@seedandsoil.example", subject: "Receipt for your order", ago: 9 * demoHour, verdict: "skip",
+		body: "Thanks for your order: 2 bags of compost, $18.", line: "Receipt for compost, $18", why: "A receipt for something you ordered."},
+	{from: "Shop Expo", addr: "hello@shopexpo.example", subject: "Last chance: early tickets", ago: 11 * demoHour, list: "expo.shopexpo.example", verdict: "skip",
+		body: "Early tickets end tonight.", line: "Event marketing", why: "Marketing."},
+}
+
+// demoLateMail lands while you watch; "Check now" finds it.
+var demoLateMail = demoMail{from: "Jonas Berg", addr: "jonas@berghouse.example", subject: "Two terracotta planters",
+	body:    "Hello,\n\nDo you have two of the large terracotta planters left? If so, could you hold them for me until Friday?\n\nThanks,\nJonas",
+	verdict: "reply", line: "Reply to Jonas: hold two planters until Friday?", why: "A customer is waiting to hear if they're in stock.", project: "storefront",
+	draft: demoDraft{Body: "<p>Hi Jonas,</p><p>Yes, we have them. I'll hold two large terracotta planters for you until the end of Friday.</p><p>Thanks,<br>Sam</p>",
+		Notes: "The catalog lists 7 in stock, so holding two is safe."},
+	shorter: "<p>Hi Jonas,</p><p>Yes! Two are on hold for you until Friday.</p><p>Sam</p>"}
