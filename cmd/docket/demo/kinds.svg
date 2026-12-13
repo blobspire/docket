@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-label="Typos and vague searches improve most; one-word searches slip">
+<style>
+:root { --bg:#fff; --ink:#1d1b18; --sub:#6b655d; --grid:#ece8e1; --base:#c9c2b7; --ctx:#a39c91; --a:#257de0; --b:#f47230; --c:#00b894 }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1c1a18; --ink:#ece8e1; --sub:#9d968b; --grid:#2d2a26; --base:#4a453f; --ctx:#857e74; --a:#338ced; --b:#e76624; --c:#00a888 }
+}
+text { font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--sub); font-size: 23px }
+.h { fill: var(--ink); font-size: 35px; font-weight: 650; letter-spacing: -.4px }
+.v { fill: var(--ink); font-size: 27px; font-weight: 650 }
+.n { fill: var(--ink) }
+.s { font-size: 19px }
+.g { stroke: var(--grid) } .base { stroke: var(--base) }
+.ref { stroke: var(--sub); stroke-width: 2.5; stroke-dasharray: 10 7 }
+.ring { stroke: var(--bg); stroke-width: 3 }
+</style>
+<rect width="1200" height="750" fill="var(--bg)"/>
+<text x="40.0" y="58.0" class="h" text-anchor="start">Typos and vague searches improve most; one-word searches slip</text>
+<circle cx="105" cy="115" r="9" fill="var(--ctx)"/>
+<text x="123.0" y="123.0" class="n" text-anchor="start">Search today</text>
+<circle cx="320.0" cy="115" r="9" fill="var(--a)"/>
+<text x="338.0" y="123.0" class="n" text-anchor="start">Pathfinder v2</text>
+<line x1="310.0" y1="150.0" x2="310.0" y2="640.0" class="g"/>
+<text x="310.0" y="676.0" class="" text-anchor="middle">20%</text>
+<line x1="517.5" y1="150.0" x2="517.5" y2="640.0" class="g"/>
+<text x="517.5" y="676.0" class="" text-anchor="middle">40%</text>
+<line x1="725.0" y1="150.0" x2="725.0" y2="640.0" class="g"/>
+<text x="725.0" y="676.0" class="" text-anchor="middle">60%</text>
+<line x1="932.5" y1="150.0" x2="932.5" y2="640.0" class="g"/>
+<text x="932.5" y="676.0" class="" text-anchor="middle">80%</text>
+<line x1="1140.0" y1="150.0" x2="1140.0" y2="640.0" class="g"/>
+<text x="1140.0" y="676.0" class="" text-anchor="middle">100%</text>
+<text x="276.0" y="207.0" class="n" text-anchor="end">Misspelled</text>
+<line x1="424.1" y1="199.0" x2="808.0" y2="199.0" stroke="var(--ctx)" stroke-width="5" opacity=".45"/>
+<circle cx="424.1" cy="199.0" r="11" fill="var(--ctx)" class="ring"/>
+<circle cx="808.0" cy="199.0" r="13" fill="var(--a)" class="ring"/>
+<text x="832.0" y="208.0" class="v" text-anchor="start">68%</text>
+<text x="276.0" y="305.0" class="n" text-anchor="end">Described in words</text>
+<line x1="559.0" y1="297.0" x2="859.9" y2="297.0" stroke="var(--ctx)" stroke-width="5" opacity=".45"/>
+<circle cx="559.0" cy="297.0" r="11" fill="var(--ctx)" class="ring"/>
+<circle cx="859.9" cy="297.0" r="13" fill="var(--a)" class="ring"/>
+<text x="883.9" y="306.0" class="v" text-anchor="start">73%</text>
+<text x="276.0" y="403.0" class="n" text-anchor="end">Brand and type</text>
+<line x1="756.1" y1="395.0" x2="911.8" y2="395.0" stroke="var(--ctx)" stroke-width="5" opacity=".45"/>
+<circle cx="756.1" cy="395.0" r="11" fill="var(--ctx)" class="ring"/>
+<circle cx="911.8" cy="395.0" r="13" fill="var(--a)" class="ring"/>
+<text x="935.8" y="404.0" class="v" text-anchor="start">78%</text>
+<text x="276.0" y="501.0" class="n" text-anchor="end">Exact name</text>
+<line x1="953.2" y1="493.0" x2="994.8" y2="493.0" stroke="var(--ctx)" stroke-width="5" opacity=".45"/>
+<circle cx="953.2" cy="493.0" r="11" fill="var(--ctx)" class="ring"/>
+<circle cx="994.8" cy="493.0" r="13" fill="var(--a)" class="ring"/>
+<text x="1018.8" y="502.0" class="v" text-anchor="start">86%</text>
+<text x="276.0" y="599.0" class="n" text-anchor="end">One word</text>
+<line x1="735.4" y1="591.0" x2="704.2" y2="591.0" stroke="var(--ctx)" stroke-width="5" opacity=".45"/>
+<circle cx="735.4" cy="591.0" r="11" fill="var(--ctx)" class="ring"/>
+<circle cx="704.2" cy="591.0" r="13" fill="var(--a)" class="ring"/>
+<text x="680.2" y="600.0" class="v" text-anchor="end">58%</text>
+<text x="725.0" y="712.0" class="" text-anchor="middle">Right product first</text>
+<text x="1176.0" y="730.0" class="s" text-anchor="end">Made-up demo data</text>
+</svg>

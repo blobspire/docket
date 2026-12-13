@@ -93,7 +93,7 @@ Setting up a machine:
   docket import md <file> --project <p> [--section "<heading>"] [--lead <name>] [--kind human_task]   import open tasks from markdown
 
 See it first:
-  docket demo                               a throwaway docket with made-up items, at http://127.0.0.1:7799
+  docket demo                               a throwaway docket with made-up projects, at http://127.0.0.1:7799
 
 Server:
   docket serve                              run the dashboard (config: ~/.config/docket/docket.toml)
@@ -209,6 +209,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		err = importCmd(rest, stdout)
 	case cmd == "demo":
 		err = demoCmd(rest, stdout)
+	case cmd == "demo-model": // the demo's stand-in for the claude CLI
+		err = demoModel(rest, stdout)
 	case cmd == "serve":
 		err = serveCmd()
 	case cmd == "server":

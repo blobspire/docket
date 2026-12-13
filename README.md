@@ -15,11 +15,11 @@ You find out days later, when you ask "do you need anything from me?".
 
 docket gives your agents one place to bring you what really needs you: results you're waiting on, decisions they can't make, things only you can do, and things that broke. It groups them by project, puts anything urgent at the top, pushes your phone only when something can't wait, and delivers your answer back to the agent right away so the work continues.
 
-![A docket: one urgent problem at the top, then decisions, reviews and tasks by project](docs/images/docket.png)
+![A docket: one urgent problem at the top, then decisions, results with charts, and tasks by project](docs/images/docket.png)
 
 ## Try it
 
-Install the binary (macOS or Linux, no sudo; it goes in `~/.local/bin`, which has to be on your PATH), then open a docket full of made-up items. Answer one, and a pretend agent picks it up and closes it. Nothing on your machine is read or changed, and Ctrl-C deletes it.
+Install the binary (macOS or Linux, no sudo; it goes in `~/.local/bin`, which has to be on your PATH), then open a docket full of made-up projects. Answer something, and a pretend agent does it and closes the item. Press `n` and type an idea, and one brings you a plan. It leaves the rest of your machine alone, needs no Claude account, and Ctrl-C deletes it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/blobspire/docket/main/scripts/install.sh | sh
