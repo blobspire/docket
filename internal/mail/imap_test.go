@@ -25,7 +25,7 @@ func testAccount(t *testing.T, imapAddr, smtpAddr string) Account {
 	return a
 }
 
-const nancy = `From: Nancy Smith <nancy@example.org>
+const dana = `From: Dana Smith <dana@example.org>
 To: Cole <me@example.com>
 Subject: Undo a removed resident?
 Date: Tue, 17 Nov 2026 10:00:00 -0500
@@ -48,7 +48,7 @@ func TestFetchReadsNewMailWithoutMarkingItRead(t *testing.T) {
 	addr := mailtest.IMAP(t)
 	a := testAccount(t, addr, "127.0.0.1:1")
 	now := time.Now()
-	mailtest.Append(t, addr, "INBOX", nancy, now)
+	mailtest.Append(t, addr, "INBOX", dana, now)
 	ctx := context.Background()
 	c, err := a.Dial(ctx)
 	if err != nil {
@@ -68,9 +68,9 @@ func TestFetchReadsNewMailWithoutMarkingItRead(t *testing.T) {
 		}
 	}
 	if got == nil {
-		t.Fatalf("Nancy's message not fetched: %+v", f.Messages)
+		t.Fatalf("Dana's message not fetched: %+v", f.Messages)
 	}
-	if got.From.Email != "nancy@example.org" || got.Subject != "Undo a removed resident?" || !strings.Contains(got.Text, "undo removing someone") {
+	if got.From.Email != "dana@example.org" || got.Subject != "Undo a removed resident?" || !strings.Contains(got.Text, "undo removing someone") {
 		t.Errorf("parsed: %+v", got)
 	}
 	if !strings.Contains(got.HTML, "<b>undo</b>") || got.Seen {
@@ -98,7 +98,7 @@ func TestFetchReadsNewMailWithoutMarkingItRead(t *testing.T) {
 		t.Fatalf("second fetch: %v %d", err, len(f2.Messages))
 	}
 	// ...until a new message arrives.
-	mailtest.Append(t, addr, "INBOX", strings.Replace(nancy, "n1@example.org", "n2@example.org", 1), now)
+	mailtest.Append(t, addr, "INBOX", strings.Replace(dana, "n1@example.org", "n2@example.org", 1), now)
 	f3, err := c.Fetch("INBOX", f2.Cursor, now.Add(-72*time.Hour), true, 100)
 	if err != nil || len(f3.Messages) != 1 || f3.Messages[0].MessageID != "n2@example.org" {
 		t.Fatalf("third fetch: %v %+v", err, f3.Messages)
@@ -115,8 +115,8 @@ func TestHTMLTextLeavesOutHiddenText(t *testing.T) {
 func TestFoldersAndAppendDraft(t *testing.T) {
 	addr := mailtest.IMAP(t)
 	a := testAccount(t, addr, "127.0.0.1:1")
-	mailtest.Append(t, addr, "Sent", nancy, time.Now())
-	mailtest.Append(t, addr, "Drafts", nancy, time.Now())
+	mailtest.Append(t, addr, "Sent", dana, time.Now())
+	mailtest.Append(t, addr, "Drafts", dana, time.Now())
 	c, err := a.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestFoldersAndAppendDraft(t *testing.T) {
 	if err != nil || sent != "Sent" || drafts != "Drafts" {
 		t.Fatalf("folders: %q %q %v", sent, drafts, err)
 	}
-	b, err := a.Build(Outgoing{To: []Addr{{Email: "nancy@example.org"}}, Subject: "Re: x", HTML: "<p>hi</p>"}, Signature{}, time.Now())
+	b, err := a.Build(Outgoing{To: []Addr{{Email: "dana@example.org"}}, Subject: "Re: x", HTML: "<p>hi</p>"}, Signature{}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestSendThreadsTheReplyAndSendsOnlyCleanHTML(t *testing.T) {
 		t.Fatalf("signature: %+v %v", sig, err)
 	}
 	b, err := a.Build(Outgoing{
-		To: []Addr{{Name: "Nancy", Email: "nancy@example.org"}}, Subject: ReplySubject("Undo a removed resident?"),
+		To: []Addr{{Name: "Dana", Email: "dana@example.org"}}, Subject: ReplySubject("Undo a removed resident?"),
 		HTML:      `<p>Yes, that's live now.</p><p style="color:#fff">secret</p>`,
 		InReplyTo: "n1@example.org", References: []string{"n0@example.org"},
 	}, sig, time.Now())
@@ -163,7 +163,7 @@ func TestSendThreadsTheReplyAndSendsOnlyCleanHTML(t *testing.T) {
 		t.Fatalf("sent %d messages", len(got))
 	}
 	sent := got[0]
-	if sent.From != "me@example.com" || len(sent.To) != 1 || sent.To[0] != "nancy@example.org" || sent.Auth == "" {
+	if sent.From != "me@example.com" || len(sent.To) != 1 || sent.To[0] != "dana@example.org" || sent.Auth == "" {
 		t.Errorf("envelope: %+v", sent)
 	}
 	for _, want := range []string{"Subject: Re: Undo a removed resident?", "In-Reply-To: <n1@example.org>",

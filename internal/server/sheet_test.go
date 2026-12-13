@@ -165,7 +165,7 @@ func TestOnlyTheLatestDraftIsSaved(t *testing.T) {
 		t.Fatalf("with no draft: %v", p)
 	}
 	for v := 1; v <= 2; v++ {
-		f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+		f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 		if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -179,7 +179,7 @@ func TestOnlyTheLatestDraftIsSaved(t *testing.T) {
 	}
 	for action, form := range map[string]url.Values{
 		"revise": {"version": {"1"}, "text": {"Shorter."}},
-		"edit":   {"version": {"1"}, "html": {"<p>Mine.</p>"}, "to": {"nancy@example.org"}},
+		"edit":   {"version": {"1"}, "html": {"<p>Mine.</p>"}, "to": {"dana@example.org"}},
 	} {
 		if rec := postForm(e, "/email/"+th.ID+"/"+action, form); rec.Code != 409 || !strings.Contains(rec.Body.String(), "now version 2") {
 			t.Fatalf("%s of an older draft: %d %s", action, rec.Code, rec.Body.String())

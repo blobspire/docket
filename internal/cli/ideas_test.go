@@ -72,7 +72,7 @@ func TestCleanRemote(t *testing.T) {
 		"ssh://someone@host/repo":                       "ssh://host/repo",
 		"ext::sh -c 'touch /tmp/pwned'":                 "",
 		"file:///etc/passwd":                            "",
-		"/Users/cole/code/repo":                         "",
+		"/Users/sam/code/repo":                          "",
 		"--upload-pack=evil":                            "",
 	} {
 		if got := CleanRemote(in); got != want {

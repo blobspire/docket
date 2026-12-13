@@ -17,7 +17,7 @@ func TestNotWorthMyTime(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
 	st.PatchSession("live", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true)})
-	st.UpsertItem(store.Item{ID: "dk-n0000001", Kind: "review", Title: "PR #165 merged: review report", Project: "vlm-teacher", Source: "cli", Machine: "box", SessionID: "live"})
+	st.UpsertItem(store.Item{ID: "dk-n0000001", Kind: "review", Title: "PR #12 merged: review report", Project: "vision-model", Source: "cli", Machine: "box", SessionID: "live"})
 	if err := e.s.Decide("dk-n0000001", Action{Kind: "noise", Text: "Merged-PR reports don't need me."}); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestNotWorthMyTime(t *testing.T) {
 	// Every agent sees it next to the rules.
 	e.s.syncRules(e.ctx)
 	md, _ := os.ReadFile(filepath.Join(os.Getenv("DOCKET_HOME"), "rules.md"))
-	if !strings.Contains(string(md), "Recently marked not worth Cole's time") || !strings.Contains(string(md), "PR #165 merged: review report (vlm-teacher): Merged-PR reports don't need me.") {
+	if !strings.Contains(string(md), "Recently marked not worth Cole's time") || !strings.Contains(string(md), "PR #12 merged: review report (vision-model): Merged-PR reports don't need me.") {
 		t.Fatalf("rules.md = %s", md)
 	}
 	// Undo brings it back and takes it out of the guidance.
@@ -88,18 +88,18 @@ mode = "push"
 name = "robotics"
 machine = "box"
 dir = "/w/robot"
-project = "vlm-teacher"
+project = "vision-model"
 `)
 	st := e.s.st
-	st.EnsureProject("vlm-teacher", "Robots")
+	st.EnsureProject("vision-model", "Robots")
 	st.EnsureProject("admin", "Admin")
-	st.SetDir("box", "/w/robot", "vlm-teacher")
-	st.UpsertItem(store.Item{ID: "dk-c0000001", Kind: "ask", Title: "Mine", Project: "vlm-teacher", Component: "FR5", Place: "lab", Machine: "box", DedupeKey: "key:vlm-teacher:arm", Source: "cli"})
+	st.SetDir("box", "/w/robot", "vision-model")
+	st.UpsertItem(store.Item{ID: "dk-c0000001", Kind: "ask", Title: "Mine", Project: "vision-model", Component: "Arm", Place: "lab", Machine: "box", DedupeKey: "key:vision-model:arm", Source: "cli"})
 	st.UpsertItem(store.Item{ID: "dk-c0000002", Kind: "ask", Title: "The laptop's", Project: "admin", Machine: "laptop", Source: "cli"})
 	st.UpsertItem(store.Item{ID: "dk-c0000003", Kind: "health", Title: "box is unreachable", Project: "system", Machine: "box", Source: "watchdog"})
 	e.s.syncContext(e.ctx, e.m)
 	c, ok := agentctx.Load()
-	if !ok || !c.HasProject("vlm-teacher") || !c.HasProject("admin") || c.Leads["robotics"] != "vlm-teacher" || len(c.Dirs) != 1 {
+	if !ok || !c.HasProject("vision-model") || !c.HasProject("admin") || c.Leads["robotics"] != "vision-model" || len(c.Dirs) != 1 {
 		t.Fatalf("context = %+v", c)
 	}
 	if len(c.Open) != 1 || c.Open[0].ID != "dk-c0000001" || c.Open[0].Key != "arm" {
@@ -133,14 +133,14 @@ project = "vlm-teacher"
 func TestDashboardViews(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
-	st.EnsureProject("cwant", "Trading")
-	st.EnsureProject("vlm-teacher", "Robots")
-	st.UpsertItem(store.Item{ID: "dk-v0000001", Kind: "issue", Title: "ARC login expired", Project: "vlm-teacher", Urgency: "now", Component: "training"})
-	st.UpsertItem(store.Item{ID: "dk-v0000002", Kind: "human_task", Title: "Swap the gripper pads", Project: "vlm-teacher", Component: "FR5", Place: "tealab", Due: "2030-01-02"})
-	st.UpsertItem(store.Item{ID: "dk-v0000003", Kind: "human_task", Title: "Measure the tool", Project: "vlm-teacher", Component: "FR5", Due: "2030-01-01"})
-	st.UpsertItem(store.Item{ID: "dk-v0000004", Kind: "review", Title: "Model A results", Project: "vlm-teacher", Component: "Model A", Body: "**Result:** 65%\n\n- seed 1000\n\n<script>alert(1)</script> [bad](javascript:alert(1))"})
-	st.UpsertItem(store.Item{ID: "dk-v0000005", Kind: "review", Title: "Send the ProphetX reply", Project: "cwant"})
-	st.UpsertItem(store.Item{ID: "dk-v0000006", Kind: "rule", Title: "A proposed rule", Project: "cwant"})
+	st.EnsureProject("clok", "Timekeeping")
+	st.EnsureProject("vision-model", "Robots")
+	st.UpsertItem(store.Item{ID: "dk-v0000001", Kind: "issue", Title: "Cluster login expired", Project: "vision-model", Urgency: "now", Component: "training"})
+	st.UpsertItem(store.Item{ID: "dk-v0000002", Kind: "human_task", Title: "Swap the gripper pads", Project: "vision-model", Component: "Arm", Place: "lab", Due: "2030-01-02"})
+	st.UpsertItem(store.Item{ID: "dk-v0000003", Kind: "human_task", Title: "Measure the tool", Project: "vision-model", Component: "Arm", Due: "2030-01-01"})
+	st.UpsertItem(store.Item{ID: "dk-v0000004", Kind: "review", Title: "Variant B results", Project: "vision-model", Component: "Checkout", Body: "**Result:** 41%\n\n- run 1000\n\n<script>alert(1)</script> [bad](javascript:alert(1))"})
+	st.UpsertItem(store.Item{ID: "dk-v0000005", Kind: "review", Title: "Send the vendor reply", Project: "clok"})
+	st.UpsertItem(store.Item{ID: "dk-v0000006", Kind: "rule", Title: "A proposed rule", Project: "clok"})
 	get := func(path string) string {
 		rec := httptest.NewRecorder()
 		e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
@@ -150,35 +150,35 @@ func TestDashboardViews(t *testing.T) {
 		return rec.Body.String()
 	}
 	all := get("/")
-	if !strings.Contains(all, `class="band"`) || !strings.Contains(all, "ARC login expired") || !strings.Contains(all, "Send the ProphetX reply") {
+	if !strings.Contains(all, `class="band"`) || !strings.Contains(all, "Cluster login expired") || !strings.Contains(all, "Send the vendor reply") {
 		t.Fatal("the All view is missing the act-now band or a project")
 	}
 	if strings.Contains(all, "A proposed rule") {
 		t.Fatal("rule proposals belong on the Brain page, not the docket")
 	}
-	// Projects come in the order of their most pressing item: vlm-teacher
-	// has deadlines, cwant doesn't.
-	if strings.Index(all, `">vlm-teacher</a>`) > strings.Index(all, `">cwant</a>`) {
+	// Projects come in the order of their most pressing item: vision-model
+	// has deadlines, clok doesn't.
+	if strings.Index(all, `">vision-model</a>`) > strings.Index(all, `">clok</a>`) {
 		t.Fatal("projects aren't ordered by their most pressing item")
 	}
 	// Markdown renders on the item's sheet, and agent-written HTML and
 	// script links don't.
 	sheet := get("/item/dk-v0000004")
-	if !strings.Contains(sheet, "<strong>Result:</strong>") || !strings.Contains(sheet, "<li>seed 1000</li>") {
+	if !strings.Contains(sheet, "<strong>Result:</strong>") || !strings.Contains(sheet, "<li>run 1000</li>") {
 		t.Fatal("markdown didn't render")
 	}
 	if strings.Contains(sheet, "<script>alert") || strings.Contains(sheet, `href="javascript:`) {
 		t.Fatal("unsafe markdown got through")
 	}
-	proj := get("/?p=vlm-teacher")
-	if strings.Contains(proj, "Send the ProphetX reply") || !strings.Contains(proj, "Measure the tool") {
+	proj := get("/?p=vision-model")
+	if strings.Contains(proj, "Send the vendor reply") || !strings.Contains(proj, "Measure the tool") {
 		t.Fatal("the project view shows other projects, or misses its own")
 	}
-	place := get("/?place=tealab")
+	place := get("/?place=lab")
 	if !strings.Contains(place, "Swap the gripper pads") || strings.Contains(place, "Measure the tool") {
 		t.Fatal("the place view is wrong")
 	}
-	byDeadline := get("/?p=vlm-teacher&sort=deadline")
+	byDeadline := get("/?p=vision-model&sort=deadline")
 	if strings.Index(byDeadline, "Measure the tool") > strings.Index(byDeadline, "Swap the gripper pads") {
 		t.Fatal("deadline sort isn't soonest first")
 	}
@@ -192,24 +192,24 @@ func TestProjectRenameMovesItemsAndKeys(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
 	st.EnsureProject("robots", "")
-	st.EnsureProject("vlm-teacher", "Robots")
+	st.EnsureProject("vision-model", "Robots")
 	st.SetDir("box", "/w/robot", "robots")
 	st.UpsertItem(store.Item{ID: "dk-r0000001", Kind: "ask", Title: "a", Project: "robots", DedupeKey: "key:robots:arm"})
 	st.UpsertItem(store.Item{ID: "dk-r0000002", Kind: "ask", Title: "b", Project: "robots", DedupeKey: "key:robots:dup"})
-	st.UpsertItem(store.Item{ID: "dk-r0000003", Kind: "ask", Title: "c", Project: "vlm-teacher", DedupeKey: "key:vlm-teacher:dup"})
-	if err := st.RenameProject("robots", "vlm-teacher"); err != nil {
+	st.UpsertItem(store.Item{ID: "dk-r0000003", Kind: "ask", Title: "c", Project: "vision-model", DedupeKey: "key:vision-model:dup"})
+	if err := st.RenameProject("robots", "vision-model"); err != nil {
 		t.Fatal(err)
 	}
 	a, _, _ := st.GetItem("dk-r0000001")
 	b, _, _ := st.GetItem("dk-r0000002")
-	if a.Project != "vlm-teacher" || a.DedupeKey != "key:vlm-teacher:arm" || b.Status != "done" {
+	if a.Project != "vision-model" || a.DedupeKey != "key:vision-model:arm" || b.Status != "done" {
 		t.Fatalf("a=%+v b=%+v", a, b)
 	}
 	if _, ok := st.GetProject("robots"); ok {
 		t.Fatal("the old project still exists")
 	}
 	dirs, _ := st.ProjectDirs("box")
-	if len(dirs) != 1 || dirs[0].Project != "vlm-teacher" {
+	if len(dirs) != 1 || dirs[0].Project != "vision-model" {
 		t.Fatalf("dirs = %+v", dirs)
 	}
 }

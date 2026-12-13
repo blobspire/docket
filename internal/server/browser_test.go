@@ -1678,7 +1678,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			e, f, smtp, th := replyEnv(t)
 			e.s.cfg.Email.SendHold.Duration = time.Hour
 			write := func() {
-				f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+				f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 				if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 					t.Fatal(err)
 				}
@@ -1706,7 +1706,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			}
 
 			// A draft being written shows once it's done, even while you type.
-			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 				t.Fatal(err)
 			}
@@ -1743,7 +1743,7 @@ func TestPageActsOnTheShownDraft(t *testing.T) {
 			// While you edit, the heading stays with the draft you're editing.
 			b.click(".sheet [data-email-edit-open]")
 			write()
-			e.s.st.DB.Exec(`UPDATE items SET title='Reply to Nancy (changed)' WHERE id=?`, th.ItemID)
+			e.s.st.DB.Exec(`UPDATE items SET title='Reply to Dana (changed)' WHERE id=?`, th.ItemID)
 			b.js(`document.querySelector('.sheet [data-act="snooze"]').dataset.act = "nonsense"`)
 			b.js(`document.querySelector('.sheet [data-act="nonsense"]').click()`) // refused, so the page updates
 			b.until("the title updates", `document.querySelector(".sheet .sh-t").textContent.includes("(changed)")`)
@@ -1764,7 +1764,7 @@ func TestPageFollowsAReplyOut(t *testing.T) {
 		t.Run(view, func(t *testing.T) {
 			e, f, smtp, th := replyEnv(t)
 			e.s.cfg.Email.SendHold.Duration = 2 * time.Second // before the pages are served: they read it
-			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 			if err := e.s.st.QueueDraft(th.ID, "draft", ""); err != nil {
 				t.Fatal(err)
 			}
@@ -1778,7 +1778,7 @@ func TestPageFollowsAReplyOut(t *testing.T) {
 			if got := b.js(`sessionStorage.getItem("docket.words.` + th.ItemID + `.dk-revise") || ""`); got != "" {
 				t.Errorf("sent, but still kept: %s", got)
 			}
-			f.answer(strings.Replace(nancyDraft, "%s", "false", 1))
+			f.answer(strings.Replace(danaDraft, "%s", "false", 1))
 			e.runDrafts()
 			e.s.st.Bump()
 			b.until("it's written", `!document.querySelector(".sheet [data-email-writing]") && document.querySelector('.sheet [data-email-do="send"]') && !document.querySelector('.sheet [data-email-do="send"]').disabled`)

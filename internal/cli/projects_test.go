@@ -47,10 +47,10 @@ func TestProjectResolution(t *testing.T) {
 	if err := File("ask", []string{"Ship it?"}, &out, getenv); err != nil || !strings.Contains(out.String(), "no project list") {
 		t.Fatalf("err=%v out=%q", err, out.String())
 	}
-	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "cwant", Description: "Trading"}, {Name: "vlm-teacher", Description: "Robots"}},
-		Dirs: []agentctx.Dir{{Dir: "/w/robot", Project: "vlm-teacher"}}, Leads: map[string]string{"website": "windward"}})
+	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "clok", Description: "Timekeeping"}, {Name: "vision-model", Description: "Robots"}},
+		Dirs: []agentctx.Dir{{Dir: "/w/robot", Project: "vision-model"}}, Leads: map[string]string{"website": "woodside"}})
 	// The lead's project applies when the folder isn't mapped.
-	if err := File("ask", []string{"Ship it?"}, &bytes.Buffer{}, getenv); err != nil || last(t).Item.Project != "windward" {
+	if err := File("ask", []string{"Ship it?"}, &bytes.Buffer{}, getenv); err != nil || last(t).Item.Project != "woodside" {
 		t.Fatalf("lead project: err=%v item=%+v", err, last(t).Item)
 	}
 	noLead := func(k string) string {
@@ -61,7 +61,7 @@ func TestProjectResolution(t *testing.T) {
 	}
 	// Nothing to go on: an error that lists the projects.
 	err := File("ask", []string{"Ship it?"}, &bytes.Buffer{}, noLead)
-	if err == nil || !strings.Contains(err.Error(), "vlm-teacher") || !strings.Contains(err.Error(), "--new-project") {
+	if err == nil || !strings.Contains(err.Error(), "vision-model") || !strings.Contains(err.Error(), "--new-project") {
 		t.Fatalf("err = %v", err)
 	}
 	// An unknown name needs a description to become a project.
@@ -116,25 +116,25 @@ func TestRepoRootIsTheMainRepoForWorktrees(t *testing.T) {
 
 func TestDoneByKeyAndList(t *testing.T) {
 	getenv := env(t)
-	writeContext(t, agentctx.Context{AsOf: time.Now().Add(-time.Hour).Unix(), Projects: []agentctx.Project{{Name: "cwant"}},
-		Open: []agentctx.Item{{ID: "dk-11111111", Title: "Old one", Project: "cwant", Key: "old", CreatedAt: time.Now().Add(-2 * time.Hour).Unix()}}})
-	if err := File("issue", []string{"cw-live killed", "--project", "cwant", "--key", "cw-live", "--urgency", "now"}, &bytes.Buffer{}, getenv); err != nil {
+	writeContext(t, agentctx.Context{AsOf: time.Now().Add(-time.Hour).Unix(), Projects: []agentctx.Project{{Name: "clok"}},
+		Open: []agentctx.Item{{ID: "dk-11111111", Title: "Old one", Project: "clok", Key: "old", CreatedAt: time.Now().Add(-2 * time.Hour).Unix()}}})
+	if err := File("issue", []string{"clok-live killed", "--project", "clok", "--key", "clok-live", "--urgency", "now"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	List([]string{"--all"}, &out, getenv)
-	if !strings.Contains(out.String(), "cw-live killed") || !strings.Contains(out.String(), "Old one") {
+	if !strings.Contains(out.String(), "clok-live killed") || !strings.Contains(out.String(), "Old one") {
 		t.Fatalf("list = %q", out.String())
 	}
-	if err := Done([]string{"--key", "cw-live", "--why", "recovered"}, &bytes.Buffer{}, getenv); err != nil {
+	if err := Done([]string{"--key", "clok-live", "--why", "recovered"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Fatal(err)
 	}
-	if d := last(t).Done; d == nil || d.Key != "cw-live" || d.Note != "recovered" {
+	if d := last(t).Done; d == nil || d.Key != "clok-live" || d.Note != "recovered" {
 		t.Fatalf("done = %+v", d)
 	}
 	out.Reset()
 	List([]string{"--all"}, &out, getenv)
-	if strings.Contains(out.String(), "cw-live killed") {
+	if strings.Contains(out.String(), "clok-live killed") {
 		t.Fatalf("a closed item is still listed: %q", out.String())
 	}
 }
@@ -143,20 +143,20 @@ func TestMoreFilingChecks(t *testing.T) {
 	getenv := env(t)
 	// The lead's project would place a project-less filing, so only the
 	// --new-project check can refuse the first case.
-	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "windward"}}, Leads: map[string]string{"website": "windward"}})
+	writeContext(t, agentctx.Context{AsOf: time.Now().Unix(), Projects: []agentctx.Project{{Name: "woodside"}}, Leads: map[string]string{"website": "woodside"}})
 	bad := [][]string{
 		{"Start robots", "--new-project", "Robot arm work"},
-		{"x", "--project", "windward", "--expires", "213504d"},
-		{"x", "--project", "windward", "--expires", "307445735m"},
-		{"x", "--project", "windward", "--key", strings.Repeat("键", 100)},
-		{"x", "--project", "windward", "--key", "   "},
+		{"x", "--project", "woodside", "--expires", "213504d"},
+		{"x", "--project", "woodside", "--expires", "307445735m"},
+		{"x", "--project", "woodside", "--key", strings.Repeat("键", 100)},
+		{"x", "--project", "woodside", "--key", "   "},
 	}
 	for _, args := range bad {
 		if err := File("ask", args, &bytes.Buffer{}, getenv); err == nil {
 			t.Errorf("accepted %q", args)
 		}
 	}
-	if err := File("ask", []string{"-Werror breaks the build: approve dropping it?", "--project", "windward"}, &bytes.Buffer{}, getenv); err != nil {
+	if err := File("ask", []string{"-Werror breaks the build: approve dropping it?", "--project", "woodside"}, &bytes.Buffer{}, getenv); err != nil {
 		t.Errorf("a quoted title starting with a dash was refused: %v", err)
 	}
 	if err := Done([]string{"dk-12345678", "--key", "x"}, &bytes.Buffer{}, getenv); err == nil {

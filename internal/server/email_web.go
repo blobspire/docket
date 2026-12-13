@@ -346,8 +346,8 @@ func (s *Server) emailAct(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
-// firstName is the first name in a display name: "Nancy Smith" and
-// Outlook's "Smith, Nancy" both give Nancy.
+// firstName is the first name in a display name: "Dana Smith" and
+// Outlook's "Smith, Dana" both give Dana.
 func firstName(s string) string {
 	s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"'`))
 	if last, first, ok := strings.Cut(s, ","); ok && strings.TrimSpace(first) != "" && !strings.Contains(last, "@") {
@@ -682,7 +682,7 @@ var errUnknownAction = errors.New("unknown action")
 // dropped.
 func strictAddrs(field string) ([]mail.Addr, error) {
 	// Semicolons (Outlook) separate like commas, except inside a quoted
-	// name ("Smith, Nancy" stays one name).
+	// name ("Smith, Dana" stays one name).
 	var b strings.Builder
 	quoted, escaped := false, false
 	for _, r := range field {

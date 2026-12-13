@@ -18,10 +18,10 @@ func TestEmailThreadsConvergeWhateverOrderMessagesArrive(t *testing.T) {
 	now := time.Now()
 	// The reply arrives before the original it answers.
 	reply := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "b@x", InReplyTo: []string{"a@x"}, References: []string{"a@x"},
-		From: mail.Addr{Email: "nancy@x.org"}, Subject: "Re: Undo", Date: now}
+		From: mail.Addr{Email: "dana@x.org"}, Subject: "Re: Undo", Date: now}
 	orig := &mail.Message{Folder: "Sent", UID: 7, UIDValidity: 1, MessageID: "a@x", From: mail.Addr{Email: "me@example.com"}, Subject: "Undo", Date: now.Add(-time.Hour)}
 	third := &mail.Message{Folder: "INBOX", UID: 3, UIDValidity: 1, MessageID: "c@x", InReplyTo: []string{"b@x"}, References: []string{"b@x"},
-		From: mail.Addr{Email: "nancy@x.org"}, Subject: "Re: Undo", Date: now.Add(time.Minute)}
+		From: mail.Addr{Email: "dana@x.org"}, Subject: "Re: Undo", Date: now.Add(time.Minute)}
 	if _, err := s.AddEmail("gmail", []*mail.Message{reply}, me); err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +57,8 @@ func TestEmailThreadsConvergeWhateverOrderMessagesArrive(t *testing.T) {
 
 func TestKnownSendersComeFromWhoYouWroteTo(t *testing.T) {
 	s := open(t)
-	s.AddContacts("vt", map[string]int64{"Advisor@VT.edu ": 100})
-	if !s.Known("vt", "advisor@vt.edu") || s.Known("gmail", "advisor@vt.edu") || s.Known("vt", "stranger@x.org") {
+	s.AddContacts("vt", map[string]int64{"Advisor@Example.edu ": 100})
+	if !s.Known("vt", "advisor@example.edu") || s.Known("gmail", "advisor@example.edu") || s.Known("vt", "stranger@x.org") {
 		t.Fatal("known senders")
 	}
 }
@@ -106,11 +106,11 @@ func (e errString) Error() string { return string(e) }
 func TestAReplyThatArrivesBeforeItsParentJoinsTheThread(t *testing.T) {
 	s := open(t)
 	now := time.Now()
-	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "nancy@x.org"}, Date: now.Add(-3 * time.Hour)}
+	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "dana@x.org"}, Date: now.Add(-3 * time.Hour)}
 	b := &mail.Message{Folder: "Sent", UID: 1, UIDValidity: 1, MessageID: "B@x", InReplyTo: []string{"A@x"}, References: []string{"A@x"},
 		From: mail.Addr{Email: "me@example.com"}, Date: now.Add(-2 * time.Hour)}
 	c := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "C@x", InReplyTo: []string{"B@x"},
-		From: mail.Addr{Email: "nancy@x.org"}, Date: now.Add(-time.Hour)}
+		From: mail.Addr{Email: "dana@x.org"}, Date: now.Add(-time.Hour)}
 	s.AddEmail("gmail", []*mail.Message{a}, me)
 	got, _ := s.AddEmail("gmail", []*mail.Message{c, b}, me)
 	if len(got) != 2 || got[0].Thread != "A@x" || got[1].Thread != "A@x" {
@@ -147,15 +147,15 @@ func TestATriagedEarlyReplyStaysItsOwnThread(t *testing.T) {
 	s := open(t)
 	now := time.Now()
 	inbound := func(f string) bool { return f == "INBOX" }
-	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "nancy@x.org"}, Subject: "Undo?", Date: now.Add(-3 * time.Hour)}
+	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "dana@x.org"}, Subject: "Undo?", Date: now.Add(-3 * time.Hour)}
 	added, _ := s.AddEmail("gmail", []*mail.Message{a}, me)
 	s.NoteMessages("gmail", added, inbound)
-	c := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "C@x", InReplyTo: []string{"B@x"}, From: mail.Addr{Email: "nancy@x.org"},
+	c := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "C@x", InReplyTo: []string{"B@x"}, From: mail.Addr{Email: "dana@x.org"},
 		Subject: "Re: Undo?", Date: now.Add(-time.Hour)}
 	added, _ = s.AddEmail("gmail", []*mail.Message{c}, me)
 	s.NoteMessages("gmail", added, inbound)
 	early := ThreadID("gmail", "B@x")
-	s.SetVerdict(early, "p2", Verdict{Verdict: "reply", Line: "Reply to Nancy"})
+	s.SetVerdict(early, "p2", Verdict{Verdict: "reply", Line: "Reply to Dana"})
 	s.SetThreadItem(early, "dk-item")
 	s.AddDraft(Draft{ThreadID: early, HTML: "<p>draft</p>"})
 
@@ -182,11 +182,11 @@ func TestAnUntriagedEarlyReplyJoinsItsConversation(t *testing.T) {
 	s := open(t)
 	now := time.Now()
 	inbound := func(f string) bool { return f == "INBOX" }
-	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "nancy@x.org"}, Subject: "Undo?", Date: now.Add(-3 * time.Hour)}
+	a := &mail.Message{Folder: "INBOX", UID: 1, UIDValidity: 1, MessageID: "A@x", From: mail.Addr{Email: "dana@x.org"}, Subject: "Undo?", Date: now.Add(-3 * time.Hour)}
 	added, _ := s.AddEmail("gmail", []*mail.Message{a}, me)
 	s.NoteMessages("gmail", added, inbound)
-	s.SetVerdict(ThreadID("gmail", "A@x"), "p1", Verdict{Verdict: "digest", Line: "Nancy asked"})
-	c := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "C@x", InReplyTo: []string{"B@x"}, From: mail.Addr{Email: "nancy@x.org"},
+	s.SetVerdict(ThreadID("gmail", "A@x"), "p1", Verdict{Verdict: "digest", Line: "Dana asked"})
+	c := &mail.Message{Folder: "INBOX", UID: 2, UIDValidity: 1, MessageID: "C@x", InReplyTo: []string{"B@x"}, From: mail.Addr{Email: "dana@x.org"},
 		Subject: "Re: Undo?", Date: now.Add(-time.Hour)}
 	added, _ = s.AddEmail("gmail", []*mail.Message{c}, me)
 	s.NoteMessages("gmail", added, inbound)

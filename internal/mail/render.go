@@ -13,7 +13,7 @@ import (
 // The inline styles docket adds to a cleaned fragment, so a reply looks
 // right in Outlook desktop (Word engine), Outlook on the web and Gmail, none
 // of which can be trusted with a <style> block. They match what Outlook
-// writes (Aptos 12pt, black), as vtmail's do, so a docket reply looks like
+// writes (Aptos 12pt, black), so a docket reply looks like
 // one typed by hand. Margins are top/bottom only: Outlook desktop clips
 // bullets when a list's left margin is set.
 const fontCSS = "font-family: Aptos, Arial, Helvetica, sans-serif; font-size: 12pt; color: #000000;"

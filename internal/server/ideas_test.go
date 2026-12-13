@@ -161,20 +161,20 @@ func TestTranscriptionUsesTheGlossary(t *testing.T) {
 			w.Write([]byte(`{"error":"model not loaded"}`))
 			return
 		}
-		w.Write([]byte(`{"text":" [BLANK_AUDIO] Add a  kill switch\n to cwant. (music)"}`))
+		w.Write([]byte(`{"text":" [BLANK_AUDIO] Add a  kill switch\n to clok. (music)"}`))
 	}))
 	defer whisper.Close()
 	e := newEnv(t, `person = "Cole"
 [transcribe]
 url = "`+whisper.URL+`"
-vocabulary = ["DAgger", "FR5"]
-said_as = { cwant = "quant" }
+vocabulary = ["Kubernetes", "gRPC"]
+said_as = { clok = "clock" }
 [[machine]]
 name = "box"
 mode = "local"
 `)
-	e.s.st.EnsureProject("cwant", "trading")
-	e.s.st.EnsureProject("vlm-teacher", "robots")
+	e.s.st.EnsureProject("clok", "timekeeping")
+	e.s.st.EnsureProject("vision-model", "robots")
 	form(e, "/dictation", "id", "dict-voice001", "source", "voice")
 	post(e, "/dictation/dict-voice001/audio?seq=0", "", bytes.NewReader(make([]byte, 6400)))
 	form(e, "/dictation/dict-voice001/finish", "auto_send", "1")
@@ -190,7 +190,7 @@ mode = "local"
 		t.Fatal("a failed transcription must keep the audio")
 	}
 	mu.Lock()
-	if !strings.Contains(prompt, "cwant (pronounced quant)") || strings.Count(prompt, "cwant") != 1 || !strings.Contains(prompt, "vlm-teacher") || !strings.Contains(prompt, "DAgger") || !strings.Contains(prompt, "Cole") || lang != "en" {
+	if !strings.Contains(prompt, "clok (pronounced clock)") || strings.Count(prompt, "clok") != 1 || !strings.Contains(prompt, "vision-model") || !strings.Contains(prompt, "Kubernetes") || !strings.Contains(prompt, "Cole") || lang != "en" {
 		t.Fatalf("glossary = %q, language %q", prompt, lang)
 	}
 	fail = false
@@ -200,7 +200,7 @@ mode = "local"
 	}
 	e.s.transcribeTick(e.ctx)
 	d, _, _ = e.s.st.GetDictation("dict-voice001")
-	if d.Status != store.DictSent || d.Text != "Add a kill switch to cwant." || d.Error != "" {
+	if d.Status != store.DictSent || d.Text != "Add a kill switch to clok." || d.Error != "" {
 		t.Fatalf("transcribed: %+v", d)
 	}
 }
@@ -408,13 +408,13 @@ dir = "/srv/site"
 	}
 
 	// 4. No remote and the laptop asleep: wait for it.
-	st.EnsureProject("windward", "")
-	st.LearnDir("mac", "/Users/c/code/windward", "windward", true)
+	st.EnsureProject("woodside", "")
+	st.LearnDir("mac", "/Users/c/code/woodside", "woodside", true)
 	st.DB.Exec(`UPDATE machines SET last_seen_at=? WHERE name='mac'`, time.Now().Add(-time.Hour).Unix())
-	addIdea(t, e, "idea-aaaaaaa3", "windward", "research")
+	addIdea(t, e, "idea-aaaaaaa3", "woodside", "research")
 	e.s.placeIdeas(e.ctx)
 	if i, _, _ := st.GetIdea("idea-aaaaaaa3"); i.Status != store.IdeaWaiting {
-		t.Fatalf("windward = %+v", i)
+		t.Fatalf("woodside = %+v", i)
 	}
 
 	// 5. No folder anywhere: a scratch folder on the server.
