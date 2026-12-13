@@ -148,6 +148,9 @@ kbd { font-family: var(--mono); font-size: 11.5px; color: var(--faint); border: 
 .sec h2 a:hover { color: var(--accent); }
 .empty { color: var(--muted); font-size: 14px; margin: 4px 4px 14px; }
 .blank { text-align: center; padding: 70px 20px; color: var(--muted); }
+.blank .try { max-width: 640px; margin: 22px auto 0; text-align: left; }
+.blank .try p { margin: 0 0 8px; }
+.blank .try pre { margin: 0 0 10px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); color: var(--fg); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .blank b { display: block; color: var(--fg); font-size: 18px; font-weight: 650; margin-bottom: 4px; }
 .error { color: var(--bad); font-weight: 600; overflow-wrap: anywhere; }
 

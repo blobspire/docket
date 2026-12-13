@@ -426,6 +426,13 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
+// AnyFiled reports whether an agent on any machine has ever filed an item.
+func (s *Store) AnyFiled() bool {
+	var any bool
+	s.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM items WHERE source='cli')`).Scan(&any)
+	return any
+}
+
 // Search finds items (open or closed) matching every word of q, best first.
 func (s *Store) Search(q string, limit int) ([]Item, error) {
 	var terms []string

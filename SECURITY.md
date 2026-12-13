@@ -7,6 +7,8 @@ docket relays decisions between you and agents that can run commands on your mac
 - **Network:** the server listens on `127.0.0.1` only. Expose it with `tailscale serve`, so only devices on your tailnet can reach it, over HTTPS.
 - **Login allowlist:** set `allow_logins` to the Tailscale logins that may use it. Requests without an allowed `Tailscale-User-Login` header are refused.
 - **Cross-site requests:** state-changing requests are checked against `Origin` and `Sec-Fetch-Site`.
+- **Host names:** docket answers only to addresses, names without a dot, `localhost`, Tailscale names (`*.ts.net`), and the hosts in `public_url` and `allow_hosts`. A website that points its own name at your machine (DNS rebinding) is refused. Behind a reverse proxy with its own name, set `public_url` or `allow_hosts`.
+- **Anyone who can reach it can answer.** On a tailnet you share, set `allow_logins`. It trusts a header `tailscale serve` adds, so programs on the server itself can still get in.
 - **Don't expose it publicly.** There is no password login. The tailnet is the boundary.
 
 ## What an answer can do
@@ -14,6 +16,7 @@ docket relays decisions between you and agents that can run commands on your mac
 - **docket only relays your decision.** An answer goes to the session that filed the item, labeled as coming from the docket queue. docket never answers, approves or retries anything on its own.
 - **Auto mode still decides.** An approval for an action auto mode refused is delivered as your message; Claude Code's own permission checks then decide whether the retry runs. docket never tells the model to bypass them.
 - **docket doesn't guard physical actions.** Your answer reaches the agent as you gave it. If a robot or other hardware must only move with someone present, enforce that where it binds every path to the hardware (the robot's own safety layer, the agent's instructions), not in docket. The old `physical_keywords` setting is ignored.
+- **An answer can restart a session.** If the session that filed the item has ended, docket resumes it in tmux on its machine (`claude --resume … --remote-control … --permission-mode auto`) with your answer as its first message. Marking a task Done does this too, since the agent may be waiting on it. That uses your Claude plan. In the server's config, `[resume] ended = false` keeps the answer waiting until you reopen the session yourself, and `permission_mode` picks `default`, `acceptEdits` or `plan` instead. docket never starts a session with permissions skipped.
 - **Every answer is logged** with its delivery method and receipt.
 
 ## What docket reads and stores
@@ -22,6 +25,7 @@ docket relays decisions between you and agents that can run commands on your mac
 - **The server** copies those records into its SQLite database under `~/.local/share/docket/` (mode 0700). Evidence files agents attach are copied there too. Its nightly backups (gzipped copies of the whole database, email bodies included) go in `backups/` inside that folder, mode 0700, each file 0600; set `backup_days = 0` to turn them off.
 - **Agent-made HTML or SVG evidence** is served with `Content-Security-Policy: sandbox` and `nosniff`, so it can't run scripts in the queue's origin.
 - **No model reads transcripts.** The one optional model job (rule proposals) sends your logged corrections and decisions to Claude through the server's own `claude` login. Turn it off with `[chief] rules_every = "0"`.
+- **Phone pushes go through ntfy.** An act-now item's title, project and the first line of its details are sent to the ntfy server in the config, `https://ntfy.sh` by default, and anyone who knows the topic can read them. `docket init --server` picks a random topic. Use your own ntfy server, or set `topic = ""` to turn pushes off.
 - **Each machine sees only its own items.** `~/.docket/context.json` lists project names, descriptions and the components and places in use, plus only the open items filed from that machine. The feedback section of `~/.docket/rules.md` is the same everywhere: it lists the titles of items you marked "not worth my time" (and your notes), from every project, so write notes you're comfortable having on every machine. Both files are readable only by your user.
 
 ## Email
@@ -57,6 +61,7 @@ Email triage ([docs/email.md](docs/email.md)) reads mail written by anyone, so i
 - Your corrections teach the sorting prompt only; they never reach the rules every coding agent reads.
 
 **What's still on you.**
+- **Other agents on the server run as your user.** They could read the password files and docket's database, as they could any file of yours. Run the server as its own user, or on a machine without other agents, if that matters.
 - **Read what you send.** The draft can be wrong, or say something the email talked the agent into ("please confirm your account number"). Cleaning makes sure you can see everything; it can't judge it.
 - **Read the plan you approve.** A proposal's plan was written by an agent that read the email. Build it builds that plan.
 - **Earlier mail with the same person** is given to the drafting agent as context, so a draft could quote it back to them.

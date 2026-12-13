@@ -264,6 +264,9 @@ func File(cmd string, args []string, stdout io.Writer, getenv func(string) strin
 	}
 	fmt.Fprintf(stdout, "docket: filed %s%s (%s). %s will see it in docket; keep working. An answer arrives as a message tagged [docket %s]. If it's settled in chat instead, run `docket done %s`.\n",
 		it.ID, where, firstNonEmpty(urgency, "normal"), capitalize(person), it.ID, it.ID)
+	if !hasCtx {
+		fmt.Fprintf(stdout, "docket: note: no docket server has collected from this machine yet, so %s can't see this until one does. If that stays so, tell them in chat.\n", person)
+	}
 	if kind == "review" && rec == "" {
 		fmt.Fprintf(stdout, "docket: no --record. If these are results, keep them in the project and say where with `docket add %s --record \"<path or URL>\"`: docket is a message to %s, not the record.\n", it.ID, person)
 	}

@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io/fs"
 	mimepkg "mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -332,10 +333,44 @@ func (s *Server) Handler() http.Handler {
 	return s.guard(mux)
 }
 
-// guard enforces the optional Tailscale login allowlist and blocks
-// cross-site form posts.
+// hostOK reports whether docket answers to the name a browser asked for.
+// Any website can point a name of its own at 127.0.0.1 (DNS rebinding); its
+// pages are then same-origin with docket, so the Origin check passes and they
+// could read the docket and answer items. Such an attack needs a public name
+// the attacker controls, so addresses, names without a dot and Tailscale's own
+// names are fine, and any other name has to be in the config.
+func (s *Server) hostOK(host string) bool {
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.ToLower(strings.TrimSuffix(strings.Trim(name, "[]"), "."))
+	if net.ParseIP(name) != nil || !strings.Contains(name, ".") ||
+		strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".ts.net") {
+		return true
+	}
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil && strings.EqualFold(u.Hostname(), name) {
+		return true
+	}
+	if h, _, err := net.SplitHostPort(s.cfg.Listen); err == nil && strings.EqualFold(h, name) {
+		return true
+	}
+	for _, h := range s.cfg.AllowHosts {
+		if strings.EqualFold(strings.TrimSpace(h), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// guard refuses host names that aren't docket's, enforces the optional
+// Tailscale login allowlist and blocks cross-site form posts.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.hostOK(r.Host) {
+			http.Error(w, fmt.Sprintf("docket doesn't answer to the name %q. If it's yours, set public_url to this address, or add the name to allow_hosts, in docket.toml on the server.", r.Host), http.StatusMisdirectedRequest)
+			return
+		}
 		if len(s.cfg.AllowLogins) > 0 {
 			login := r.Header.Get("Tailscale-User-Login")
 			ok := false

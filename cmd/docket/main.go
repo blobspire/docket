@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -90,6 +91,9 @@ Setting up a machine:
   docket uninstall                          remove docket's block from ~/.claude/CLAUDE.md
   docket sync --server <ssh-host> [--docket <path>] [--quiet]   for laptops: push events to the server, fetch answers
   docket import md <file> --project <p> [--section "<heading>"] [--lead <name>] [--kind human_task]   import open tasks from markdown
+
+See it first:
+  docket demo                               a throwaway docket with made-up items, at http://127.0.0.1:7799
 
 Server:
   docket serve                              run the dashboard (config: ~/.config/docket/docket.toml)
@@ -203,6 +207,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		err = syncCmd(rest, stdout)
 	case cmd == "import":
 		err = importCmd(rest, stdout)
+	case cmd == "demo":
+		err = demoCmd(rest, stdout)
 	case cmd == "serve":
 		err = serveCmd()
 	case cmd == "server":
@@ -350,11 +356,12 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		cwd := fs.String("cwd", "", "folder the session ran in")
 		name := fs.String("name", "", "name for the resumed session")
 		idea := fs.String("idea", "", "the idea it was started for")
+		mode := fs.String("permission-mode", "", "Claude Code permission mode (default auto)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		home, _ := os.UserHomeDir()
-		return sessions.ResumeIdea(*id, *cwd, *name, *idea, string(text), home)
+		return sessions.Resume(*id, *cwd, *name, *idea, *mode, string(text), home)
 	case "stop":
 		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -499,7 +506,7 @@ func initCmd(args []string, stdout io.Writer) error {
 			return fmt.Errorf("CLAUDE.md: %w", err)
 		}
 		if changed {
-			fmt.Fprintf(stdout, "docket: added the docket block to %s (a backup is next to it).\n", claudemd.Path())
+			fmt.Fprintf(stdout, "docket: the docket block is in %s. `docket uninstall` takes it out; a file that was already there is backed up next to it.\n", claudemd.Path())
 		}
 	}
 	fmt.Fprint(stdout, "If you haven't yet, install the Claude Code plugin:\n  claude plugin marketplace add blobspire/docket\n  claude plugin install docket@docket\n")
@@ -514,7 +521,22 @@ func uninstallCmd(stdout io.Writer) error {
 	if changed {
 		fmt.Fprintf(stdout, "docket: removed the docket block from %s.\n", claudemd.Path())
 	}
-	fmt.Fprint(stdout, "To remove the plugin too: claude plugin uninstall docket@docket\n")
+	home, _ := os.UserHomeDir()
+	fmt.Fprint(stdout, "To remove the plugin too: claude plugin uninstall docket@docket\nStill here, and yours to delete:\n")
+	for _, p := range [][2]string{
+		{config.Home(), "what this machine's agents recorded (prompts included), and the mailbox"},
+		{server.ConfigPath(), "the server's config"},
+		{filepath.Join(home, ".local", "share", "docket"), "the server's database, evidence files and backups (its default folder)"},
+		{filepath.Join(home, ".config", "systemd", "user", "docket.service"), "the server's service (first: systemctl --user disable --now docket)"},
+		{filepath.Join(home, "Library", "LaunchAgents", "dev.docket.sync.plist"), "the laptop's sync job (first: launchctl unload it)"},
+	} {
+		if fileExists(p[0]) {
+			fmt.Fprintf(stdout, "  %s   %s\n", p[0], p[1])
+		}
+	}
+	if old, _ := filepath.Glob(claudemd.Path() + ".docket-backup-*"); len(old) > 0 {
+		fmt.Fprintf(stdout, "  %s.docket-backup-*   CLAUDE.md as it was before docket changed it\n", claudemd.Path())
+	}
 	return nil
 }
 
@@ -875,6 +897,15 @@ public_url = %q
 timezone = %q
 system_project = "system"   # where docket's own health items go
 
+# An answer for a session that has ended resumes it (claude --resume, in tmux),
+# which uses your Claude plan. ended = false: the answer waits until you reopen
+# the session yourself.
+[resume]
+ended = true
+permission_mode = "auto"    # or default, acceptEdits, plan
+
+# Act-now items push to your phone: their title and first line go through this
+# server. topic = "" turns pushes off.
 [ntfy]
 server = "https://ntfy.sh"
 topic = %q
@@ -888,6 +919,9 @@ mode = "local"
 `
 
 func initServer(machine, person, publicURL, topic, tz string, service bool, stdout io.Writer) error {
+	if service && runtime.GOOS != "linux" {
+		return errors.New("--install-service needs Linux with systemd. Here, leave it out and run `docket serve` yourself")
+	}
 	path := server.ConfigPath()
 	if fileExists(path) {
 		fmt.Fprintf(stdout, "docket: %s already exists; leaving it alone.\n", path)
@@ -907,9 +941,10 @@ func initServer(machine, person, publicURL, topic, tz string, service bool, stdo
 		if err := os.WriteFile(path, []byte(fmt.Sprintf(serverTemplate, person, publicURL, tz, topic, machine)), 0o600); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "docket: wrote %s (machine %q, ntfy topic %q: subscribe to it in the ntfy app).\n", path, machine, topic)
+		fmt.Fprintf(stdout, "docket: wrote %s (this machine is %q).\n", path, machine)
 	}
-	if _, err := server.LoadConfig(path); err != nil {
+	cfg, err := server.LoadConfig(path)
+	if err != nil {
 		return err
 	}
 	if service {
@@ -930,6 +965,14 @@ func initServer(machine, person, publicURL, topic, tz string, service bool, stdo
 		}
 		fmt.Fprintln(stdout, "docket: the docket service is running. Keep it running while logged out: loginctl enable-linger \"$USER\"")
 	}
-	fmt.Fprint(stdout, "Next:\n  sudo tailscale serve --bg --https=443 http://127.0.0.1:7788   # private HTTPS on your tailnet\n  docket server test-push\n")
+	fmt.Fprintln(stdout, "Next:")
+	if !service {
+		fmt.Fprintln(stdout, "  docket serve                        # leave it running")
+	}
+	fmt.Fprintf(stdout, "  open http://%s         # your docket, in a browser on this machine\n", cfg.Listen)
+	fmt.Fprintf(stdout, "To reach it from your phone and other computers (optional), with Tailscale on them:\n  sudo tailscale serve --bg --https=443 http://%s\n", cfg.Listen)
+	if cfg.Ntfy.Topic != "" {
+		fmt.Fprintf(stdout, "Phone pushes for act-now items go through %s, topic %q. Subscribe to it in the ntfy app, then: docket server test-push\nA push carries the item's title and first line through that service; set topic = \"\" in the config to turn pushes off.\n", cfg.Ntfy.Server, cfg.Ntfy.Topic)
+	}
 	return nil
 }

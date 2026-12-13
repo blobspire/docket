@@ -156,7 +156,12 @@ func backup(path string, data []byte) error {
 	return nil
 }
 
+// writeAtomic replaces path's content. A link (CLAUDE.md kept in a dotfiles
+// repo, say) stays a link: the file it points at is what changes.
 func writeAtomic(path, content string) error {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
 	tmp := path + ".docket-tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
 		return err

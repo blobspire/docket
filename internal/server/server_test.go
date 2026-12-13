@@ -44,6 +44,9 @@ mode = "local"
 	}
 	os.WriteFile(path, []byte("data_dir = \""+filepath.Join(home, "data")+"\"\n"+cfgText), 0o600)
 	cfg, err := LoadConfig(path)
+	if err == nil {
+		cfg.AllowHosts = append(cfg.AllowHosts, "example.com") // what httptest requests ask for
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,5 +551,92 @@ func TestWaitStartsWhenTheRegistrySaysSo(t *testing.T) {
 	e.s.applySessions("box", []byte(reg))
 	if sess, _, _ = e.s.st.GetSession("w1"); sess.WaitingSince != began.Unix() {
 		t.Fatalf("not corrected: %d", sess.WaitingSince)
+	}
+}
+
+// A website that points its own name at this machine (DNS rebinding) is
+// same-origin with docket in the browser's eyes: the name is what gives it away.
+func TestOnlyDocketsOwnNamesAreAnswered(t *testing.T) {
+	e := newEnv(t, "person = \"Sam\"\npublic_url = \"https://docket.example.net\"\nallow_hosts = [\"proxy.example.org\"]\n[[machine]]\nname = \"box\"\nmode = \"local\"\n")
+	e.s.st.UpsertItem(store.Item{ID: "dk-host0001", Kind: "ask", Title: "Delete the old database?", Project: "w", Options: []string{"Delete", "Keep"}, Source: "cli", SessionID: "s", Machine: "box"})
+	ask := func(method, host, path string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader("action=choose&option=0"))
+		req.Host = host
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if method == "POST" {
+			req.Header.Set("Origin", "http://"+host) // same-origin, as a rebound page is
+		}
+		rec := httptest.NewRecorder()
+		e.s.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, host := range []string{"evil.test", "evil.test:7788", "EVIL.test.", "127.0.0.1.evil.test", "evil.ts.net.test", "localhost.evil.test"} {
+		if c := ask("GET", host, "/"); c != http.StatusMisdirectedRequest {
+			t.Errorf("GET as %s = %d", host, c)
+		}
+		if c := ask("POST", host, "/item/dk-host0001/act"); c != http.StatusMisdirectedRequest {
+			t.Errorf("POST as %s = %d", host, c)
+		}
+	}
+	if it, _, _ := e.s.st.GetItem("dk-host0001"); it.Status != "open" {
+		t.Fatalf("a rebound page answered the item: %s", it.Status)
+	}
+	for _, host := range []string{"127.0.0.1:7788", "localhost:7788", "[::1]:7788", "100.64.0.7", "server", "server.tail1234.ts.net", "docket.example.net", "docket.example.net:443", "proxy.example.org"} {
+		if c := ask("GET", host, "/"); c != 200 {
+			t.Errorf("GET as %s = %d, want 200", host, c)
+		}
+	}
+	if c := ask("POST", "localhost:7788", "/item/dk-host0001/act"); c >= 400 {
+		t.Fatalf("POST as localhost = %d", c)
+	}
+	if it, _, _ := e.s.st.GetItem("dk-host0001"); it.Status != "answered" {
+		t.Fatalf("your own answer didn't count: %s", it.Status)
+	}
+}
+
+// Resuming a session that ended can be turned off, or run in another
+// permission mode; docket never turns Claude Code's checks off.
+func TestResumeSettings(t *testing.T) {
+	box := "[[machine]]\nname = \"box\"\nmode = \"local\"\n"
+	load := func(cfg string) (*Config, error) {
+		p := filepath.Join(t.TempDir(), "docket.toml")
+		os.WriteFile(p, []byte(cfg+box), 0o600)
+		return LoadConfig(p)
+	}
+	c, err := load("")
+	if err != nil || c.Resume.off() || c.Resume.PermissionMode != "auto" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	if c, err := load("[resume]\nended = false\npermission_mode = \"default\"\n"); err != nil || !c.Resume.off() || c.Resume.PermissionMode != "default" {
+		t.Fatalf("set: %+v %v", c, err)
+	}
+	if _, err := load("[resume]\npermission_mode = \"bypassPermissions\"\n"); err == nil {
+		t.Fatal("bypassPermissions was accepted")
+	}
+
+	e := newEnv(t, "[resume]\nended = false\n"+box)
+	e.s.st.PatchSession("s-ended001", store.SessionPatch{Machine: store.Str("box"), State: store.Str("ended"), HasPlugin: store.Bool(true), Cwd: store.Str(t.TempDir())})
+	e.s.st.UpsertItem(store.Item{ID: "dk-resoff01", Kind: "ask", Title: "Ship?", Project: "w", Options: []string{"yes", "no"}, Source: "cli", SessionID: "s-ended001", Machine: "box"})
+	if err := e.s.Decide("dk-resoff01", Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.deliverAll(context.Background())
+	if sess, _, _ := e.s.st.GetSession("s-ended001"); sess.State != "ended" {
+		t.Fatalf("the session was resumed: %s", sess.State)
+	}
+	waiting, _ := filepath.Glob(filepath.Join(os.Getenv("DOCKET_HOME"), "mailbox", "*", "*"))
+	if len(waiting) == 0 {
+		t.Fatal("the answer should wait in the mailbox for the session to be reopened")
+	}
+}
+
+func TestEmptyDocketSaysHowToTryIt(t *testing.T) {
+	e := newEnv(t, "")
+	if b := getOK(t, e, "/"); !strings.Contains(b, "Nothing has been filed yet") {
+		t.Fatal("a new docket should say how to file a first item")
+	}
+	e.s.st.UpsertItem(store.Item{ID: "dk-first0001", Kind: "ask", Title: "x", Project: "w", Source: "cli", Status: "done"})
+	if b := getOK(t, e, "/"); strings.Contains(b, "Nothing has been filed yet") {
+		t.Fatal("the first-run hint stayed after an item was filed")
 	}
 }
