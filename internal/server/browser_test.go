@@ -788,17 +788,22 @@ func TestPageADoubleClickDoesntChooseAnotherOption(t *testing.T) {
 	inViews(t, "open", func(t *testing.T, b *browser, id string, open func()) {
 		b.still()
 		open()
-		// The first press is on the old options: the page doesn't get the
-		// change until that press has been refused, however slow it is.
-		b.slowly("/act", 300)
-		b.fail.Store(true)
+		// The first press is on the old options: the page can't get the change
+		// until that press has been refused. The second comes within 2 seconds
+		// of the change showing, however slow this machine is: the page's clock
+		// is stopped.
+		b.stopClock()
+		b.js(`{ const f = window.fetch; let refused = false; window.fetch = async (u, o) => {
+			if (!refused && !o?.method && String(u).startsWith("/item/")) throw new Error("not yet");
+			const r = await f(u, o);
+			if (String(u).endsWith("/act")) refused = true;
+			return r; }; }`)
 		b.change(id, `options='["Delete them","Keep them"]'`)
 		b.click(`.sheet [data-option="0"]`)
-		b.until("it's refused", `window.came`)
-		b.fail.Store(false)
 		b.until("the options change, under the pointer", optionsText+` === "Delete them,Keep them"`)
 		b.js(`document.querySelector('.sheet [data-option="0"]').click()`)
 		b.until("it says to look", `document.body.innerText.includes("This just changed")`)
+		b.startClock()
 		if it, _, _ := b.e.s.st.GetItem(id); it.Answer != "" {
 			t.Fatalf("chose %q", it.Answer)
 		}
