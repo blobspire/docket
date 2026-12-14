@@ -60,14 +60,19 @@ func demoCmd(args []string, stdout io.Writer) error {
 	for k, v := range demoEnv(dir) {
 		os.Setenv(k, v)
 	}
-	s, err := openDemo(dir, *listen, exe)
+	post, err := openDemoPost(dir, time.Now())
+	if err != nil {
+		return err
+	}
+	defer post.Close()
+	s, err := openDemo(dir, *listen, exe, post)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go demoAgents(ctx, s, demoPace{work: 3 * time.Second, research: 9 * time.Second, arrival: 45 * time.Second})
+	go demoAgents(ctx, s, post, demoPace{work: 3 * time.Second, research: 9 * time.Second, arrival: 45 * time.Second})
 	fmt.Fprintf(stdout, `A demo docket, with made-up projects, items and numbers:
 
   http://%s
@@ -75,6 +80,7 @@ func demoCmd(args []string, stdout io.Writer) error {
 Answer something, and a pretend agent takes it, does it and closes the item.
 Press n and type an idea, and one researches it and brings you a plan.
 Open an item and press a to ask an agent about it: the answer comes back there.
+Send a reply from Email, and it stays in the demo's own pretend mailbox.
 File something yourself from another terminal:
 
   DOCKET_HOME=%s docket ask "Ship it?" --project storefront --options "Yes|No"
@@ -93,7 +99,7 @@ func demoEnv(dir string) map[string]string {
 
 // openDemo makes the demo's server and fills it. exe is the docket binary
 // that stands in for the claude CLI (see demoModel).
-func openDemo(dir, listen, exe string) (*server.Server, error) {
+func openDemo(dir, listen, exe string, post *demoPost) (*server.Server, error) {
 	model := filepath.Join(dir, "model")
 	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' demo-model \"$@\"\n"
 	if err := os.WriteFile(model, []byte(script), 0o700); err != nil {
@@ -141,7 +147,7 @@ dir = "/home/sam/code/pathfinder"
 name = "greenhouse"
 machine = "homelab"
 dir = "/home/sam/code/greenhouse"
-`, listen, filepath.Join(dir, "data"), model)
+`, listen, filepath.Join(dir, "data"), model) + post.config()
 	path := filepath.Join(dir, "docket.toml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		return nil, err
@@ -161,6 +167,7 @@ dir = "/home/sam/code/greenhouse"
 		s.Close()
 		return nil, err
 	}
+	s.CheckEmailNow() // read and sorted as soon as it runs
 	return s, nil
 }
 
@@ -369,7 +376,7 @@ func demoRecord(event, sid string, payload any) record.Record {
 // demoAgents stands in for the agents and their machines. Answers and ideas
 // reach it the way they reach a real laptop, through the sync reply, and each
 // session takes its own through the same hook a real one runs.
-func demoAgents(ctx context.Context, s *server.Server, pace demoPace) {
+func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demoPace) {
 	st, began, arrived := s.Store(), time.Now(), false
 	ids := map[string]string{} // sessions that can be given something, and their machines
 	for _, m := range demoSessions {
@@ -385,6 +392,9 @@ func demoAgents(ctx context.Context, s *server.Server, pace demoPace) {
 				fn()
 			}
 		})
+	}
+	if pace.arrival > 0 {
+		later(pace.arrival/3, func() { post.deliver(demoLateMail, time.Now()) })
 	}
 	for tick := 0; ; tick++ {
 		select {
@@ -437,8 +447,18 @@ func demoAgents(ctx context.Context, s *server.Server, pace demoPace) {
 				st.IdeaSessionSeen(i.ID, sid, m, c.Name)
 				later(pace.research, func() {
 					// Read again: it may have been dismissed or saved meanwhile.
-					if i, _, _ := st.GetIdea(i.ID); i.Status == store.IdeaResearching && i.SessionID == sid {
+					i, _, _ := st.GetIdea(i.ID)
+					switch {
+					case i.SessionID != sid:
+					case i.Status == store.IdeaResearching:
 						proposeDemo(s, i, demoPlan(i), 0, time.Now())
+					case i.Status == store.IdeaBuilding: // from an email: its plan was already approved
+						cli.Idea([]string{"done", i.ID, "--why", "Built, tested and live."}, io.Discard, func(k string) string {
+							if k == "DOCKET_SESSION" {
+								return sid
+							}
+							return ""
+						})
 					}
 				})
 			}
@@ -531,12 +551,16 @@ func demoPlan(i store.Idea) string {
 
 // demoModel answers docket's model calls during a demo, in place of the
 // claude CLI: it files a dictated idea under the project whose words it uses,
-// and proposes the rule in demoProposals.
-func demoModel(args []string, stdout io.Writer) error {
+// and proposes the rule in demoProposals. Email calls take their prompt
+// on stdin.
+func demoModel(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("no prompt")
 	}
 	prompt := args[len(args)-1]
+	if strings.HasPrefix(prompt, "--") {
+		return demoMailModel(stdin, stdout)
+	}
 	var answer any
 	if _, rest, ok := strings.Cut(prompt, "<dictation>\n"); ok {
 		said, _, _ := strings.Cut(rest, "\n</dictation>")

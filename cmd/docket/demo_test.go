@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 }
 
 // startDemo runs a demo whose pretend agents take no time.
-func startDemo(t *testing.T) (*server.Server, context.Context) {
+func startDemo(t *testing.T) (*server.Server, *demoPost, context.Context) {
 	t.Helper()
 	dir := t.TempDir()
 	for k, v := range demoEnv(dir) {
@@ -34,7 +34,12 @@ func startDemo(t *testing.T) (*server.Server, context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := openDemo(dir, "127.0.0.1:0", exe)
+	post, err := openDemoPost(dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(post.Close)
+	s, err := openDemo(dir, "127.0.0.1:0", exe, post)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +47,8 @@ func startDemo(t *testing.T) (*server.Server, context.Context) {
 	ran := make(chan struct{})
 	go func() { s.Run(ctx); close(ran) }()
 	t.Cleanup(func() { cancel(); <-ran; s.Close() })
-	go demoAgents(ctx, s, demoPace{work: 10 * time.Millisecond, research: 10 * time.Millisecond})
-	return s, ctx
+	go demoAgents(ctx, s, post, demoPace{work: 10 * time.Millisecond, research: 10 * time.Millisecond})
+	return s, post, ctx
 }
 
 func until(t *testing.T, what string, ok func() bool) {
@@ -59,7 +64,7 @@ func until(t *testing.T, what string, ok func() bool) {
 // The demo is a whole loop: an answer reaches its pretend agent, which closes
 // the item; a typed idea is routed, researched, proposed and built.
 func TestDemoAgentsAnswerAndBuild(t *testing.T) {
-	s, ctx := startDemo(t)
+	s, post, ctx := startDemo(t)
 	st := s.Store()
 	if err := s.Decide("dk-ship0003", server.Action{Kind: "choose", Option: 0}); err != nil {
 		t.Fatal(err)
@@ -90,12 +95,68 @@ func TestDemoAgentsAnswerAndBuild(t *testing.T) {
 	if n, err := s.ProposeRules(ctx); n != 1 || err != nil {
 		t.Fatalf("proposed %d rules, %v", n, err)
 	}
+
+	// Mail is read, sorted and drafted through docket's own email code.
+	thread := func(addr string) store.EmailThread {
+		l, _ := st.OpenReplyThreads()
+		for _, x := range l {
+			if x.From.Email == addr {
+				return x
+			}
+		}
+		return store.EmailThread{}
+	}
+	draft := func(addr string) store.Draft { d, _ := st.LatestDraft(thread(addr).ID); return d }
+	want := map[string]int{}
+	for _, m := range demoMails {
+		want[m.verdict]++
+	}
+	until(t, "the replies are drafted", func() bool {
+		l, _ := st.OpenReplyThreads()
+		n := 0
+		for _, x := range l {
+			if _, ok := st.LatestDraft(x.ID); ok {
+				n++
+			}
+		}
+		return n == want["reply"]
+	})
+	if p, _ := st.LastPass(); p.Reply != want["reply"] || p.Digest != want["digest"] || p.Skip != want["skip"] || p.Error != "" {
+		t.Fatalf("pass = %+v, want %v", p, want)
+	}
+
+	// A sent reply reaches the pretend mail server, and only that.
+	rosa := thread("rosa@hillstreet.example")
+	if _, err := s.QueueSend(rosa.ID, draft("rosa@hillstreet.example").Version, "reply"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the reply is sent", func() bool { it, _, _ := st.GetItem(rosa.ItemID); return it.Status == "done" })
+	if m := post.smtp.Messages(); len(m) != 1 || len(m[0].To) != 1 || m[0].To[0] != "rosa@hillstreet.example" {
+		t.Fatalf("sent %+v", m)
+	}
+
+	// An email that asks for work gets a plan; once it's built, the reply says so.
+	theo := func() string { id, _ := st.ThreadIdea(thread("theo@cornercafe.example").ID); return id }
+	until(t, "the work it asks for is proposed", func() bool { return theo() != "" })
+	i, _, _ := st.GetIdea(theo())
+	if err := s.Decide(i.ItemID, server.Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the reply says it's live", func() bool {
+		return strings.Contains(draft("theo@cornercafe.example").HTML, "live: your order page now shows")
+	})
+
+	if err := post.deliver(demoLateMail, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.CheckEmailNow()
+	until(t, "new mail is found", func() bool { return draft(demoLateMail.addr).Version == 1 })
 }
 
 // A question about an item is answered on it, by the agent that filed it or
 // by a new one, and never taken for your answer to the item.
 func TestDemoAgentsAnswerQuestions(t *testing.T) {
-	s, _ := startDemo(t)
+	s, _, _ := startDemo(t)
 	st := s.Store()
 	ask := func(id, q string) {
 		t.Helper()
@@ -143,13 +204,45 @@ func TestDemoAgentsAnswerQuestions(t *testing.T) {
 	if len(hs) != 1 || hs[0].Machine != "homelab" || a[0].Via != hs[0].ID || a[1].Via != hs[0].ID || a[1].Machine != "homelab" {
 		t.Fatalf("the new agent: %+v, its answers: %+v", hs, a)
 	}
+
+	// Only the email agent takes questions about an email, or about work one
+	// asks for, until you approve the work: then whoever builds it does too.
+	thread := func() store.EmailThread {
+		l, _ := st.OpenReplyThreads()
+		for _, x := range l {
+			if x.From.Email == "theo@cornercafe.example" {
+				return x
+			}
+		}
+		return store.EmailThread{}
+	}
+	var idea string
+	until(t, "the work an email asks for is proposed", func() bool { idea, _ = st.ThreadIdea(thread().ID); return idea != "" })
+	reply := thread().ItemID
+	i, _, _ := st.GetIdea(idea)
+	for _, id := range []string{reply, i.ItemID} {
+		ask(id, "Is this worth doing?")
+		if a := answers(id, 1)[0]; a.Via != store.ViaEmail || a.Text != demoMailAnswer {
+			t.Fatalf("the email agent's answer: %+v", a)
+		}
+		if it, _, _ := st.GetItem(id); it.Status != "open" {
+			t.Fatalf("asking about it closed it: %s", it.Status)
+		}
+	}
+	if err := s.Decide(i.ItemID, server.Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "it's built", func() bool { i, _, _ := st.GetIdea(idea); return i.Status == store.IdeaBuilt })
+	ask(i.ItemID, "Is it live?")
+	if a := answers(i.ItemID, 2)[1]; a.Via != store.ViaOwn || a.Machine != "macbook" {
+		t.Fatalf("the answer of the agent that built it: %+v", a)
+	}
 }
 
 // Nothing docket does in a demo can start a session on this computer, even
 // where claude and tmux are installed for everyone.
 func TestDemoStartsNoRealSession(t *testing.T) {
-	s, _ := startDemo(t)
-	_ = s
+	startDemo(t)
 	dir := os.Getenv("HOME")
 	for _, name := range []string{"claude", "tmux"} {
 		if p, err := exec.LookPath(name); err != nil || p != filepath.Join(dir, "bin", name) {

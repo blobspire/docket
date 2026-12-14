@@ -238,7 +238,7 @@
     <div class="kick" data-part="kick">
       {{if and $it.Waiting (not $it.Kept)}}<span class="chip k-wait">{{template "i" "clock"}}Waiting</span>{{else if $it.Idea}}<span class="chip k-idea">{{template "i" "bulb"}}Idea</span>{{else}}<span class="chip k-{{kindClass $it.Kind}}">{{kindName $it.Kind}}</span>{{end}}
       <span>{{projectName $it.Item}}{{with $it.Component}} · {{.}}{{end}}</span>
-      {{with $it.Idea}}<span><a class="ia-from" href="/ideas#{{.}}">from your idea</a></span>{{end}}
+      {{with $it.Idea}}<span><a class="ia-from" href="/ideas#{{.}}">{{if eq $it.Source "email"}}from an email{{else}}from your idea{{end}}</a></span>{{end}}
       {{if not $it.Kept}}{{if eq $it.Urgency "now"}}<span class="now">Act now</span>{{else if eq $it.Urgency "soon"}}<span class="soon">Soon</span>{{end}}{{end}}
       {{with $it.Place}}<span>{{template "i" "pin"}}{{.}}</span>{{end}}
       {{if not $it.Kept}}{{with $it.Due}}<span class="due-{{dueState .}}">due {{dueLabel .}}</span>{{end}}{{if $it.ExpiresAt}}<span>expires in {{until $it.ExpiresAt}}</span>{{end}}{{end}}

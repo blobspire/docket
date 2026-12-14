@@ -210,7 +210,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	case cmd == "demo":
 		err = demoCmd(rest, stdout)
 	case cmd == "demo-model": // the demo's stand-in for the claude CLI
-		err = demoModel(rest, stdout)
+		err = demoModel(rest, stdin, stdout)
 	case cmd == "serve":
 		err = serveCmd()
 	case cmd == "server":
