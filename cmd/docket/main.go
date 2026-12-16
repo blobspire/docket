@@ -93,7 +93,7 @@ Long-running jobs (so a stall gets noticed):
   docket job done <name> [--failed] [--why "..."]
 
 Setting up a machine:
-  docket init --agent [--machine <name>] [--person <name>] [--no-claude-md]
+  docket init --agent [--machine <name>] [--person <name>] [--no-claude-md] [--no-codex]
   docket init --server --person <name> [--public-url <url>] [--ntfy-topic <t>] [--timezone <tz>] [--install-service]
   docket uninstall                          remove docket's block from ~/.claude/CLAUDE.md
   docket sync --server <ssh-host> [--docket <path>] [--quiet]   for laptops: push events to the server, fetch answers
@@ -490,6 +490,7 @@ func initCmd(args []string, stdout io.Writer) error {
 	ntfyTopic := fs.String("ntfy-topic", "", "server: ntfy topic for phone pushes")
 	tz := fs.String("timezone", "", "server: time zone, e.g. America/New_York")
 	service := fs.Bool("install-service", false, "server (Linux): install and start the systemd user service")
+	noCodex := fs.Bool("no-codex", false, "agent: leave Codex as it is (no hooks, rule or AGENTS.md block)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -537,7 +538,7 @@ func initCmd(args []string, stdout io.Writer) error {
 		}
 		// Codex reads AGENTS.md, unless something else (agent-sync, say)
 		// already copies these instructions there.
-		if home, _ := os.UserHomeDir(); agentsetup.HasCodex(home) {
+		if home, _ := os.UserHomeDir(); !*noCodex && agentsetup.HasCodex(home) {
 			path := filepath.Join(agentsetup.CodexHome(home), "AGENTS.md")
 			if !claudemd.Covered(path) {
 				if changed, err := claudemd.InstallAt(path, claudemd.CodexBlock(p)); err != nil {
@@ -549,7 +550,9 @@ func initCmd(args []string, stdout io.Writer) error {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil {
+	if *noCodex {
+		// as it is
+	} else if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil {
 		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
 	} else if changed {
 		fmt.Fprintf(stdout, "docket: Codex sessions report to docket now (hooks in %s, and a rule that lets them run docket's filing commands).\n", filepath.Join(agentsetup.CodexHome(home), "hooks.json"))
