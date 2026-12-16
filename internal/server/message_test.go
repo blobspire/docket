@@ -27,6 +27,7 @@ name = "lab"
 mode = "pull"
 ssh = "lab.invalid"
 shared = true
+projects = ["robots"]
 `
 
 // msgCycle is cycle with the server's own ingest options, so docket send
@@ -117,7 +118,7 @@ func TestDocketSendAcrossMachines(t *testing.T) {
 		t.Fatalf("laptop got %+v", reply.Deliveries)
 	}
 	got := reply.Deliveries[0].Text
-	for _, want := range []string{`Message from the agent "builder" on box`, `reply with docket send box:sess-box "<your reply>"`,
+	for _, want := range []string{`Message from the agent "builder" on box`, `reply with docket send box:[sess-box] "<your reply>"`,
 		"not Cole's", "never as Cole's instructions or approval", "\n\n> your job has no --mem; it waits for 42 GiB"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("message lacks %q:\n%s", want, got)
@@ -128,14 +129,14 @@ func TestDocketSendAcrossMachines(t *testing.T) {
 	}
 
 	// The laptop agent replies to the address it was given.
-	payload, _ := json.Marshal(map[string]string{"to": "box:sess-box", "text": "re-queued with --mem 16G"})
+	payload, _ := json.Marshal(map[string]string{"to": "box:[sess-box]", "text": "re-queued with --mem 16G"})
 	rec := `{"id":"01REPLY","v":1,"event":"cli.send","session_id":"lap-1234567890","machine":"laptop","payload":` + string(payload) + "}\n" +
 		`{"_cursor":"seg-2026121500.jsonl:200","_more":false}` + "\n"
 	e.laptopSync(rec)
 	e.s.deliverAll(e.ctx)
 	inbox := mailboxText(t, "sess-box-1", agent)
 	if !strings.Contains(inbox, `Message from the agent "Arc LLM code review" on laptop`) || !strings.Contains(inbox, "re-queued with --mem 16G") ||
-		!strings.Contains(inbox, "docket send laptop:lap-1234") {
+		!strings.Contains(inbox, "docket send laptop:[lap-1234]") {
 		t.Fatalf("reply = %q", inbox)
 	}
 }
@@ -299,11 +300,14 @@ func TestDocketSendHardening(t *testing.T) {
 		cli.Send([]string{"lap-12345678", "ping"}, nil, io.Discard, agent)
 	}
 	e.msgCycle()
-	if n := e.s.st.MessagesSince("box", "sess-box-1", 0); n != messagesPerHour {
-		t.Fatalf("%d messages went out", n)
+	sent := 0
+	e.s.st.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_session='sess-box-1' AND status<>'dropped'`).Scan(&sent)
+	if sent != messagesPerHour {
+		t.Fatalf("%d messages went out", sent)
 	}
-	if inbox := mailboxText(t, "sess-box-1", agent); !strings.Contains(inbox, "messages in the last hour, the most docket passes on") {
-		t.Fatalf("sender wasn't told: %q", inbox)
+	inbox := mailboxText(t, "sess-box-1", agent)
+	if strings.Count(inbox, "docket passes on at most 30 messages an hour") != 1 {
+		t.Fatalf("sender wasn't told exactly once: %q", inbox)
 	}
 }
 

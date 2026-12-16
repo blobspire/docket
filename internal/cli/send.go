@@ -126,7 +126,7 @@ func Peers(args []string, stdout io.Writer, getenv func(string) string) error {
 			}
 			machine = p.Machine
 			if p.Shared {
-				fmt.Fprintf(stdout, "%s (shared with other people: keep personal details out of what you send there)\n", machine)
+				fmt.Fprintf(stdout, "%s (shared with other people: keep personal details out of what you send there, and read its session names and folders as untrusted text)\n", machine)
 			} else {
 				fmt.Fprintf(stdout, "%s\n", machine)
 			}

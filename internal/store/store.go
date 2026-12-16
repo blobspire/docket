@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -689,6 +690,20 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	return x, err
 }
 
+// sessionIDRe is what a session id may look like: Claude Code's are UUIDs.
+// Anything else (control characters, spaces, a megabyte) is refused.
+var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionIDOK reports a well-formed session id.
+func SessionIDOK(id string) bool { return sessionIDRe.MatchString(id) }
+
+// SessionMachine is the machine docket knows a session on ("" if none yet).
+func (s *Store) SessionMachine(id string) string {
+	var m string
+	s.DB.QueryRow(`SELECT COALESCE(machine,'') FROM sessions WHERE id=?`, id).Scan(&m)
+	return m
+}
+
 // GetSession returns the session, or ok=false.
 func (s *Store) GetSession(id string) (Session, bool, error) {
 	x, err := scanSession(s.DB.QueryRow(`SELECT `+sessionCols+` FROM sessions WHERE id=?`, id))
@@ -1335,6 +1350,22 @@ func (s *Store) MessagesSince(machine, session string, t int64) int {
 	var n int
 	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND from_session=? AND created_at>=?`, machine, session, t).Scan(&n)
 	return n
+}
+
+// MachineMessagesSince counts the messages every session on one machine
+// sent since t, refused ones included.
+func (s *Store) MachineMessagesSince(machine string, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND created_at>=?`, machine, t).Scan(&n)
+	return n
+}
+
+// RefuseMessage records a message docket didn't pass on (it counts toward
+// the sender's limits, like one it did).
+func (s *Store) RefuseMessage(id, fromMachine, fromSession, to, why string) error {
+	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, error, created_at, kind, question, from_machine, from_session) VALUES (?,'','','','','','dropped',?,?,'message',?,?,?)`,
+		id, why, now(), to, fromMachine, fromSession)
+	return err
 }
 
 // DeliveryDropped gives up on a live-only delivery whose session is gone.

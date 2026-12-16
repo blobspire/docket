@@ -109,7 +109,7 @@ func SendTmux(pane, text string) error {
 	// A control character typed into the pane is a key press (an escape
 	// sequence could end the bracketed paste and press Shift+Tab or Esc in
 	// Claude Code): only plain text goes in.
-	text = plain.Text(text)
+	text = strings.ReplaceAll(plain.Text(text), "\t", "    ") // a tab is a key too (completion)
 	if strings.TrimSpace(text) == "" {
 		return errors.New("nothing to send")
 	}

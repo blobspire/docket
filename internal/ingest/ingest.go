@@ -141,6 +141,23 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	sid := firstNonEmpty(r.SessionID, p.SessionID)
 	cwd := firstNonEmpty(r.Cwd, p.Cwd)
 	at := parseTS(r.TS)
+	// A record can name any session id. A malformed one is dropped, and one
+	// docket knows on another machine isn't this record's: it must not move
+	// that session here, end it, or file and send in its name.
+	if sid != "" && !store.SessionIDOK(sid) {
+		sid = ""
+	}
+	if owner := s.SessionMachine(sid); sid != "" && owner != "" && owner != r.Machine {
+		if !strings.HasPrefix(r.Event, "cli.") {
+			return nil
+		}
+		sid = ""
+	}
+	r.SessionID = sid
+	// Nor can it date itself in the future (the newest sessions come first).
+	if now := time.Now().Unix(); at > now {
+		at = now
+	}
 
 	// Every event refreshes what we know about its session.
 	if sid != "" && !strings.HasPrefix(r.Event, "cli.") && !strings.HasPrefix(r.Event, "backfill.") {

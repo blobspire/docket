@@ -15,7 +15,7 @@ func Text(s string) string {
 		switch {
 		case r == '\n' || r == '\t':
 			return r
-		case r == '\r':
+		case r == '\r', r == 0x2028, r == 0x2029: // line and paragraph separators
 			return '\n'
 		case dropped(r):
 			return -1
@@ -41,6 +41,14 @@ func dropped(r rune) bool {
 	case r >= 0xfff9 && r <= 0xfffb: // interlinear annotation
 		return true
 	case r >= 0xe0000 && r <= 0xe007f: // tag characters (invisible text)
+		return true
+	case r == 0x00ad, r == 0x034f, r == 0x061c, r == 0x180e, r >= 0x2061 && r <= 0x2064: // soft hyphen, joiners, invisible operators
+		return true
+	case r == 0x115f, r == 0x1160, r == 0x3164, r == 0xffa0, r == 0x17b4, r == 0x17b5, r == 0x2800: // blank fillers
+		return true
+	case r >= 0xfe00 && r <= 0xfe0f, r >= 0xe0100 && r <= 0xe01ef, r >= 0x180b && r <= 0x180d: // variation selectors (can carry hidden text)
+		return true
+	case r == 0x1d159, r >= 0x1d173 && r <= 0x1d17a: // invisible musical formatting
 		return true
 	}
 	return false

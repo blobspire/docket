@@ -167,6 +167,14 @@ func (s *Server) applySessions(machine string, data []byte) {
 	}
 	seen := map[string]bool{}
 	for _, l := range live {
+		// A registry lists ids its machine wrote: a malformed one, or one
+		// docket knows on another machine, isn't moved here.
+		if !store.SessionIDOK(l.ID) {
+			continue
+		}
+		if owner := s.st.SessionMachine(l.ID); owner != "" && owner != machine {
+			continue
+		}
 		seen[l.ID] = true
 		prev, _, _ := s.st.GetSession(l.ID)
 		patch := store.SessionPatch{Machine: store.Str(machine), Cwd: store.Str(l.Cwd), Name: store.Str(l.Name),

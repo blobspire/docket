@@ -34,8 +34,9 @@ name = "lab"
 mode = "pull"
 ssh = "lab"                         # anything `ssh lab` reaches
 interval = "2m"
-# shared = true                     # other people use it: `docket peers` there lists your other
-                                    # machines' sessions only in projects this machine works on
+# shared = true                     # other people use it: its agents see and reach by name only
+# projects = ["robots"]             # your other machines' sessions in these projects (and its
+                                    # leads'); any other session takes its [ref]. Must be pulled.
 
 # A laptop that sleeps: it runs `docket sync --server server` itself.
 [[machine]]

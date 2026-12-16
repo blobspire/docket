@@ -534,7 +534,8 @@ func splitAddress(peers []Peer, machines []string, to string) (machine, rest, re
 // its id (the first 6 or more characters will do), either one optionally
 // after "<machine>:" and optionally followed by " [<ref>]" as docket peers
 // prints it. Names are compared without regard to case or surrounding
-// space. A name match wins over an id match.
+// space. When a name and an id both match, the address is ambiguous: a
+// session named like another's id can't capture its messages.
 func Match(peers []Peer, machines []string, to string) []Peer {
 	machine, rest, ref := splitAddress(peers, machines, to)
 	if rest == "" {
@@ -558,8 +559,5 @@ func Match(peers []Peer, machines []string, to string) []Peer {
 			byID = append(byID, p)
 		}
 	}
-	if len(byName) > 0 {
-		return byName
-	}
-	return byID
+	return append(byName, byID...)
 }
