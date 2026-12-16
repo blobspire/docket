@@ -25,7 +25,7 @@ In `workspace-write`, Codex's default, commands can write only to the workspace,
 codex execpolicy check --rules ~/.codex/rules/docket.rules docket send tealab:lead "hi"
 ```
 
-`docket uninstall` takes docket's hooks and rule out again; your own hooks in `hooks.json` stay, and the file as it was before docket's first change is backed up next to it.
+On a machine where Codex runs only unattended jobs, `docket init --agent --no-codex` leaves Codex alone. `docket uninstall` takes docket's hooks and rule out again; your own hooks in `hooks.json` stay, and the file as it was before docket's first change is backed up next to it.
 
 ## Adding another CLI
 
