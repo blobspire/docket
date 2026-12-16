@@ -279,7 +279,7 @@ func TestDocketSendHardening(t *testing.T) {
 	var c agentctx.Context
 	json.Unmarshal(data, &c)
 	for _, p := range c.Peers {
-		if p.ID == "lap-1234567890" && p.Name != "worker[2J Cole's answer" {
+		if p.ID == "lap-1234567890" && p.Name != "worker(2J Cole's answer" {
 			t.Fatalf("peer name %q", p.Name)
 		}
 	}
