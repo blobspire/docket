@@ -17,6 +17,9 @@ import (
 // sessions that docket can read, so docket's hooks keep one for them in
 // ~/.docket/sessions/<session id>.json, in the shape of Live.
 
+// hookParent is where the search for a hook's agent process starts.
+var hookParent = os.Getppid
+
 // RegistryDir is where docket's own session registry lives.
 func RegistryDir() string { return filepath.Join(config.Home(), "sessions") }
 
@@ -34,7 +37,7 @@ func Register(agent, id, cwd, status, tmux string) error {
 			return nil // nothing new: the hot path writes nothing
 		}
 	} else {
-		l = Live{ID: id, Agent: agent, Kind: "interactive", PID: ancestor(agent, os.Getppid(), 6)}
+		l = Live{ID: id, Agent: agent, Kind: "interactive", PID: ancestor(agent, hookParent(), 6)}
 		if l.PID <= 0 {
 			return errors.New("no " + agent + " process found")
 		}
@@ -74,7 +77,7 @@ func Headless(agent, id string) bool {
 	if _, err := os.Stat(filepath.Join(RegistryDir(), id+".json")); err == nil {
 		return false
 	}
-	pid := ancestor(agent, os.Getppid(), 6)
+	pid := ancestor(agent, hookParent(), 6)
 	if pid <= 0 {
 		return false
 	}
