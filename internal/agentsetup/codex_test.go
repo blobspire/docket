@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -158,5 +159,33 @@ func TestCodexRuleIsPinnedToDocket(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, "rules", "docket.rules"))
 	if !strings.Contains(string(b), `host_executable(name="docket", paths=["/x/bin/docket"])`) {
 		t.Fatalf("rules:\n%s", b)
+	}
+}
+
+// Codex drops every rule file (the user's own too) for one naming a program
+// by another name or a relative path: docket never writes such a rule.
+func TestCodexRuleOnlyForADocketNamedBinary(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".codex")
+	t.Setenv("CODEX_HOME", dir)
+	os.MkdirAll(dir, 0o700)
+	real := filepath.Join(home, "opt", "docket-dev")
+	os.MkdirAll(filepath.Dir(real), 0o700)
+	os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755)
+	bin := filepath.Join(home, "bin", "docket")
+	os.MkdirAll(filepath.Dir(bin), 0o700)
+	os.Symlink(real, bin)
+	InstallCodex(home, bin)
+	b, _ := os.ReadFile(filepath.Join(dir, "rules", "docket.rules"))
+	if !strings.Contains(string(b), strconv.Quote(bin)) || strings.Contains(string(b), "docket-dev") {
+		t.Fatalf("rules:\n%s", b)
+	}
+	for _, p := range []string{"docket", real} {
+		if _, err := InstallCodex(home, p); err == nil {
+			t.Errorf("%s: no error", p)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "rules", "docket.rules")); err == nil {
+			t.Errorf("%s: a rule was left", p)
+		}
 	}
 }

@@ -104,3 +104,25 @@ func TestEndedOpenCodeSessionIsNeverWoken(t *testing.T) {
 		})
 	}
 }
+
+// The same on a laptop, where docket sync hands deliveries out.
+func TestEndedOpenCodeSessionIsNeverWokenFromALaptop(t *testing.T) {
+	for _, cfg := range []string{"[resume]\nended = false\n", ""} {
+		e := newEnv(t, cfg+pushCfg)
+		sid := "ses_d82e241eeffeldxmfuqkIL7eN2"
+		e.s.st.PatchSession(sid, store.SessionPatch{Machine: store.Str("laptop"), State: store.Str("ended"), HasPlugin: store.Bool(true),
+			Cwd: store.Str(t.TempDir()), Agent: store.Str("opencode"), Kind: store.Str("interactive")})
+		e.s.st.UpsertItem(store.Item{ID: "dk-push0001", Kind: "ask", Title: "Ship?", Project: "w", Options: []string{"yes", "no"}, Source: "cli", SessionID: sid, Machine: "laptop"})
+		if err := e.s.Decide("dk-push0001", Action{Kind: "choose", Option: 0}); err != nil {
+			t.Fatal(err)
+		}
+		e.s.deliverAll(context.Background())
+		reply := syncLaptop(t, e)
+		for _, d := range reply.Deliveries {
+			t.Logf("cfg=%q handed out to %s quiet=%v", cfg, d.SessionID, d.Quiet)
+			if d.SessionID == sid && !d.Quiet {
+				t.Errorf("cfg=%q: an ended OpenCode session's answer goes to the laptop loud: its sync wakes (resume:true) the session", cfg)
+			}
+		}
+	}
+}

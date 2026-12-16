@@ -745,21 +745,25 @@ func (s *Server) resumeName(sess store.Session) (name, idea string) {
 	return "docket-" + short(sess.ID), ""
 }
 
+// neverWoken reports an ended session docket never starts for an answer:
+// OpenCode's, which would run under OpenCode's own permissions, not
+// [resume]'s. Its answers wait quietly in OpenCode for its next run.
+func neverWoken(sess store.Session) bool {
+	return sess.State == "ended" && sess.Agent != "" && sess.Agent != "codex"
+}
+
 func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
+	if neverWoken(sess) {
+		d.Quiet = true
+		s.mailbox(ctx, m, d)
+		return
+	}
 	if sess.Kind != "" && sess.Kind != "interactive" && sess.Kind != "bg" {
 		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")")
 		return
 	}
 	if sess.Cwd == "" {
 		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown")
-		return
-	}
-	if sess.Agent != "" && sess.Agent != "codex" {
-		// OpenCode keeps its sessions in its own service: the answer waits
-		// there for the session's next run. docket never starts one, which
-		// would run under OpenCode's own permissions, not [resume]'s.
-		d.Quiet = true
-		s.mailbox(ctx, m, d)
 		return
 	}
 	if s.cfg.Resume.off() && sess.Idea == "" {

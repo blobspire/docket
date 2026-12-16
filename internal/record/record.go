@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/blobspire/docket/internal/config"
@@ -131,6 +132,9 @@ func AgentName(getenv func(string) string) string {
 // NearestAgent is the agent CLI nearest above this process ("" if none):
 // looked up once. A variable so tests can say.
 var NearestAgent = func() string {
+	if testing.Testing() {
+		return "" // a test's answer mustn't depend on who runs go test
+	}
 	nearestOnce.Do(func() {
 		_, nearest = procs.Nearest(os.Getppid(), 10, Agents...)
 	})

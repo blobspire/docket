@@ -136,3 +136,30 @@ func TestHeadlessMarkEndsWithItsJob(t *testing.T) {
 		t.Fatal("stale mark kept")
 	}
 }
+
+// A hook in a terminal and docket sync under launchd see ps differently.
+func TestRegistryAcrossLocalesAndZones(t *testing.T) {
+	agent := testAgent(t)
+	id := "019b2a7e-1c3d-7a11-9f00-3c1d2e4f5a6b"
+	t.Setenv("LANG", "en_GB.UTF-8")
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_TIME", "")
+	if err := Register(agent, id, "/w", "idle", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LANG", "") // launchd / ssh: C locale
+	got := listOwn()
+	_, err := os.Stat(filepath.Join(RegistryDir(), id+".json"))
+	t.Logf("listed %d; registry file present: %v", len(got), err == nil)
+	if len(got) != 1 {
+		t.Errorf("a live session was dropped from the registry because ps's lstart differs by locale")
+	}
+	os.Remove(filepath.Join(RegistryDir(), id+".json"))
+	t.Setenv("LANG", "")
+	t.Setenv("TZ", "Europe/London")
+	Register(agent, id, "/w", "idle", "")
+	t.Setenv("TZ", "")
+	if got := listOwn(); len(got) != 1 {
+		t.Errorf("TZ: dropped")
+	}
+}

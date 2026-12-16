@@ -25,7 +25,7 @@ var CodexEvents = []struct {
 	Context bool // hands answers over as additionalContext
 }{
 	{"SessionStart", 10, true}, {"UserPromptSubmit", 10, true}, {"PermissionRequest", 10, false},
-	{"PostToolUse", 5, true}, {"Stop", 10, false}, {"SessionEnd", 10, false},
+	{"PostToolUse", 5, true}, {"Stop", 10, false}, {"SessionEnd", 3, false}, // Codex gives SessionEnd 3s at most
 }
 
 // CodexWriters are the docket commands an agent runs that write to
@@ -42,8 +42,6 @@ func CodexHome(home string) string {
 }
 
 const rulesHeader = "# Managed by docket (`docket init --agent`; `docket uninstall` removes it).\n# Lets Codex agents file to docket and message other agents from the sandbox.\n"
-
-// isDocketHook reports a hook command docket installed.
 
 // HasCodex reports Codex set up on this machine (its home folder exists).
 func HasCodex(home string) bool {
@@ -94,16 +92,28 @@ func InstallCodex(home, docket string) (changed bool, err error) {
 		}
 		changed = true
 	}
+	rules := filepath.Join(dir, "rules", "docket.rules")
+	pin := hostExecutable(docket)
+	if pin == "" {
+		// Codex drops every rule file (the user's own too) for one that
+		// names a program by another name or a relative path; and without the
+		// pin any program called docket would match. No rule, then: Codex
+		// asks before running docket's commands outside its sandbox.
+		if os.Remove(rules) == nil {
+			changed = true
+		}
+		return changed, fmt.Errorf("docket isn't installed as an absolute path ending in /docket (%q), so Codex gets no rule to run docket's commands outside its sandbox: it will ask each time", docket)
+	}
 	var r strings.Builder
 	r.WriteString(rulesHeader)
 	for _, c := range CodexWriters {
 		fmt.Fprintf(&r, "prefix_rule(pattern=[\"docket\", %q], decision=\"allow\")\n", c)
 	}
-	// Only docket itself: Codex resolves a command to the program it would
-	// run, and without this any program named docket (one the agent wrote
-	// in its workspace) would match.
-	r.WriteString(hostExecutable(docket))
-	rules := filepath.Join(dir, "rules", "docket.rules")
+	// Only docket itself, where Codex resolves the command to a path (a
+	// path, or ./docket): without this any program named docket (one the
+	// agent wrote in its workspace) would match. A bare "docket" Codex
+	// matches by name, whatever PATH finds: see SECURITY.md.
+	r.WriteString(pin)
 	if cur, _ := os.ReadFile(rules); string(cur) != r.String() {
 		if err := os.MkdirAll(filepath.Dir(rules), 0o700); err != nil {
 			return changed, err
@@ -116,16 +126,22 @@ func InstallCodex(home, docket string) (changed bool, err error) {
 	return changed, nil
 }
 
-// hostExecutable pins the name docket to the binary at path (and where its
-// links lead).
+// hostExecutable pins the name docket to the binary at path and where its
+// links lead: those that Codex accepts, absolute and named docket. "" if
+// none is.
 func hostExecutable(path string) string {
-	paths := []string{path}
+	cands := []string{path}
 	if r, err := filepath.EvalSymlinks(path); err == nil && r != path {
-		paths = append(paths, r)
+		cands = append(cands, r)
 	}
-	q := make([]string, len(paths))
-	for i, p := range paths {
-		q[i] = strconv.Quote(p)
+	var q []string
+	for _, p := range cands {
+		if filepath.IsAbs(p) && filepath.Base(p) == "docket" {
+			q = append(q, strconv.Quote(p))
+		}
+	}
+	if len(q) == 0 {
+		return ""
 	}
 	return "host_executable(name=\"docket\", paths=[" + strings.Join(q, ", ") + "])\n"
 }

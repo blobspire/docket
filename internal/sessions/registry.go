@@ -98,7 +98,9 @@ func Headless(agent, id string) bool {
 		return false
 	}
 	noTTY := f[0] == "?" || f[0] == "??" || f[0] == "-"
-	if !noTTY && !jobCommand(f[2:]) {
+	if sub := subcommand(f[2:]); sub == "app-server" {
+		return false // the desktop app or an editor's: a person's threads, with no terminal
+	} else if !noTTY && sub != "exec" && sub != "e" && sub != "review" {
 		return false
 	}
 	os.MkdirAll(RegistryDir(), 0o700)
@@ -109,20 +111,27 @@ func Headless(agent, id string) bool {
 // jobCommand reports a Codex command line (its arguments) that runs a job,
 // not a conversation: its subcommand is exec (or e) or review.
 func jobCommand(args []string) bool {
+	s := subcommand(args)
+	return s == "exec" || s == "e" || s == "review"
+}
+
+// subcommand is the first argument of a Codex command line that isn't an
+// option or an option's value: its subcommand, or its prompt.
+func subcommand(args []string) string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--":
-			return false
+			return ""
 		case strings.HasPrefix(a, "-"):
 			if codexValueFlags[a] {
 				i++ // its value
 			}
 		default:
-			return a == "exec" || a == "e" || a == "review"
+			return a
 		}
 	}
-	return false
+	return ""
 }
 
 // codexValueFlags are Codex's options that take a separate value.
@@ -167,7 +176,11 @@ func listOwn() []Live {
 // started is when a process started, as ps says: with its pid, it names
 // the process, as a pid alone doesn't once it's reused.
 func started(pid int) string {
-	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
+	c := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
+	// The same text whoever asks: a hook in a terminal's locale and time
+	// zone, or docket sync under launchd's.
+	c.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "TZ=UTC")
+	out, err := c.Output()
 	if err != nil {
 		return ""
 	}

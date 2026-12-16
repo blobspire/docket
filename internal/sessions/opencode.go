@@ -149,7 +149,7 @@ func SendOpenCode(id, key, text string, wake bool) error {
 		"resume":      wake,
 	})
 	_, err := openCode(nil, "api", "session.synthetic", "--param", "sessionID="+id, "--data", string(body))
-	if err != nil && (strings.Contains(err.Error(), "NotFound") || strings.Contains(err.Error(), "404")) {
+	if err != nil && (strings.Contains(err.Error(), "NotFoundError") || strings.Contains(err.Error(), "HTTP 404")) {
 		return ErrGone
 	}
 	return err

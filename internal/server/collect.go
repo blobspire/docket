@@ -462,7 +462,7 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			// Writing a local mailbox file can't meaningfully fail; if it ever
 			// does, the missing receipt makes the deliverer resend it, and the
 			// mailbox ignores ids it has already delivered.
-			reply.Deliveries = append(reply.Deliveries, mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet})
+			reply.Deliveries = append(reply.Deliveries, mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet || neverWoken(sess)})
 		}
 	}
 	if starts, err := s.st.Starts(machine, "pending"); err == nil {

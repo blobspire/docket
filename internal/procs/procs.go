@@ -44,7 +44,26 @@ func Nearest(pid, n int, names ...string) (int, string) {
 				return pid, name
 			}
 		}
+		// A CLI installed with npm runs as node, its script's path naming
+		// it (…/@anthropic-ai/claude-code/cli.js).
+		if Is(c, "node") || Is(c, "bun") {
+			a := strings.ToLower(Args(pid))
+			for _, name := range names {
+				if strings.Contains(a, "/"+name) {
+					return pid, name
+				}
+			}
+		}
 		pid = Parent(pid)
 	}
 	return 0, ""
+}
+
+// Args is a process's command line ("" if it's gone).
+func Args(pid int) string {
+	out, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
