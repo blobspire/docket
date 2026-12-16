@@ -65,35 +65,112 @@ func dropped(r rune) bool {
 	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// Brackets that can open or close something that reads like a docket tag
-// ("[docket #nonce]"): the ASCII ones (NFKC folds fullwidth into these) and
-// look-alikes NFKC leaves alone.
-const (
-	opens  = `\[⟦【⁅〚〔⦋⦍⦏⟬⟮⸨〖〘`
-	closes = `\]⟧】⁆〛〕⦌⦎⦐⟭⟯⸩〗〙`
-)
+// A docket tag is "[docket #nonce]" or "[docket dk-… #nonce]", and the
+// lines docket writes start with one; an agent is told to look for them.
+// Text from another agent or machine must never carry something an agent
+// could take for one, however it is spelled: in any case, with letters from
+// other scripts that look the same, with marks or invisible characters in
+// between, or with another kind of bracket.
+
+// isOpen and isClose report brackets: Unicode's opening and closing
+// punctuation, and the bracket-like symbols outside it.
+func isOpen(r rune) bool {
+	return unicode.Is(unicode.Ps, r) || strings.ContainsRune("⎡⎢⎣⌈⌊⟨⦓⦕❨❪❬❮❰❲❴", r)
+}
+
+func isClose(r rune) bool {
+	return unicode.Is(unicode.Pe, r) || strings.ContainsRune("⎤⎥⎦⌉⌋⟩⦔⦖❩❫❭❯❱❳❵", r)
+}
+
+// confusable maps letters that look like those of "docket", "dk-" and
+// "idea-" (after lowercasing) to them.
+var confusable = map[rune]rune{
+	'ԁ': 'd', 'ɗ': 'd', 'ᴅ': 'd', 'ꓒ': 'd', 'ᑯ': 'd', 'đ': 'd', 'ď': 'd',
+	'о': 'o', 'ο': 'o', 'օ': 'o', 'ᴏ': 'o', 'ⲟ': 'o', 'ø': 'o', '0': 'o', 'ӧ': 'o', 'σ': 'o',
+	'с': 'c', 'ϲ': 'c', 'ᴄ': 'c', 'ⲥ': 'c', 'ꮯ': 'c', 'ç': 'c',
+	'к': 'k', 'κ': 'k', 'ᴋ': 'k', 'ⲕ': 'k', 'ķ': 'k', 'ĸ': 'k',
+	'е': 'e', 'ε': 'e', 'ҽ': 'e', 'ᴇ': 'e', '℮': 'e', 'ё': 'e', 'ɛ': 'e',
+	'т': 't', 'τ': 't', 'ᴛ': 't', 'ţ': 't', 'ŧ': 't',
+	'і': 'i', 'ι': 'i', 'ı': 'i', 'ɪ': 'i', '1': 'i', 'l': 'i',
+	'а': 'a', 'α': 'a', 'ᴀ': 'a',
+	'‐': '-', '‑': '-', '‒': '-', '–': '-', '—': '-', '−': '-', '﹣': '-', '－': '-',
+}
+
+// skeleton is text as it reads: compatibility forms folded (fullwidth,
+// math letters), marks and invisible characters dropped, lowercased, and
+// look-alike letters mapped to the ones they imitate.
+func skeleton(t string) string {
+	var b strings.Builder
+	for _, r := range norm.NFKD.String(t) {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || dropped(r) {
+			continue
+		}
+		r = unicode.ToLower(r)
+		if m, ok := confusable[r]; ok {
+			r = m
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 var (
-	// DocketTag is the start of a docket tag, in any case and spacing.
-	DocketTag = regexp.MustCompile(`(?i)[` + opens + `](\s*docket)`)
-	// TagLike is anything shaped like one, whatever letters spell "docket"
-	// (look-alikes from other scripts survive NFKC): a bracket, a word, an
-	// optional item id, and a #nonce (with a letter in it, unlike an issue
-	// number) before the closing bracket.
-	TagLike = regexp.MustCompile(`[` + opens + `](\s*[^\s` + opens + closes + `]{1,16}\s+(?:[^\s` + closes + `]{1,24}\s+)?#[0-9]{0,12}[A-Za-z][0-9A-Za-z]{0,12}\s*[` + closes + `])`)
+	// DocketTag is the start of a docket tag, in any case and spacing
+	// (kept for tests and simple checks; BreakTags goes further).
+	DocketTag = regexp.MustCompile(`(?i)\[(\s*docket)`)
+	// tagWindow is what follows a bracket in something that could pass for
+	// a tag (on its skeleton): "docket" first, an item or idea id, or a
+	// #nonce just before the closing bracket.
+	tagWindow = regexp.MustCompile(`^[^a-z0-9]*docket|(^|[^a-z0-9])(dk|idea)-[a-z0-9]|#[a-z0-9]{8}[^a-z0-9]*$`)
 )
 
 // BreakTags turns the opening bracket of anything that could pass for a
 // docket tag into "(", so text from an agent or another machine can't pose
 // as docket's own. Ordinary brackets ("[PR #42]", `["#ff0000"]`) stay.
 func BreakTags(t string) string {
-	return TagLike.ReplaceAllString(DocketTag.ReplaceAllString(t, "($1"), "($1")
+	rs := []rune(t)
+	for i, r := range rs {
+		if !isOpen(r) {
+			continue
+		}
+		j := i + 1
+		for j < len(rs) && j-i <= 48 && rs[j] != '\n' && !isClose(rs[j]) {
+			j++
+		}
+		w := skeleton(string(rs[i+1 : j]))
+		if j >= len(rs) || !isClose(rs[j]) {
+			w = strings.TrimRight(w, "#") + " " // no closing bracket: no nonce shape
+		}
+		if tagWindow.MatchString(w) {
+			rs[i] = '('
+		}
+	}
+	return string(rs)
 }
 
-// Label is a name, folder, component or address from another machine as
-// docket shows it: one line of visible characters, normalized (NFKC),
-// clipped to n characters, its tags broken.
+// Label is a name, folder or component from another machine as docket
+// shows it: one line of visible characters, normalized (NFKC), clipped to n
+// characters, with every bracket a parenthesis (a label never needs one, and
+// then nothing in it can pass for a docket tag).
 func Label(t string, n int) string {
+	t = Line(norm.NFKC.String(t))
+	if r := []rune(t); len(r) > n {
+		t = string(r[:n]) + "…"
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case isOpen(r):
+			return '('
+		case isClose(r):
+			return ')'
+		}
+		return r
+	}, t)
+}
+
+// Address is an address another machine sent (machine:name [ref]): one
+// line, normalized, clipped, its tags broken but its brackets kept.
+func Address(t string, n int) string {
 	t = Line(norm.NFKC.String(t))
 	if r := []rune(t); len(r) > n {
 		t = string(r[:n]) + "…"

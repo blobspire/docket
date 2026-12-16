@@ -17,6 +17,7 @@ import (
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/cli"
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
 )
@@ -29,6 +30,18 @@ dir = "/w/chief"
 project = "health"
 wake_on = ["job_done", "job_stale"]
 `
+
+// tagsIn counts what in t could pass for a docket tag.
+func tagsIn(t string) int {
+	a, b := []rune(t), []rune(plain.BreakTags(t))
+	n := 0
+	for i := range a {
+		if a[i] != b[i] {
+			n++
+		}
+	}
+	return n
+}
 
 func jobRecord(t *testing.T, e *env, machine, event, lead, sid string, fields map[string]any) {
 	t.Helper()
@@ -83,7 +96,7 @@ wake_on = ["job_done"]
 	if len(ds) != 1 {
 		t.Fatalf("box's job end: %+v", secMessages(e))
 	}
-	if strings.Count(ds[0].Text, "\n") != 0 || len(docketTag.FindAllString(ds[0].Text, -1)) != 1 || len(tagLike.FindAllString(ds[0].Text, -1)) != 1 {
+	if strings.Count(ds[0].Text, "\n") != 0 || tagsIn(ds[0].Text) != 1 {
 		t.Fatalf("the note can pose as docket: %q", ds[0].Text)
 	}
 }
@@ -231,7 +244,7 @@ func TestHeaderNamesAndLookAlikes(t *testing.T) {
 	if len(d) != 1 {
 		t.Fatalf("%+v", secMessages(e))
 	}
-	if n := len(tagLike.FindAllString(d[0].Text, -1)) + len(docketTag.FindAllString(d[0].Text, -1)); n != 2 { // docket's own, matched by both
+	if n := tagsIn(d[0].Text); n != 1 { // docket's own
 		t.Fatalf("%d tags in %q", n, d[0].Text)
 	}
 	e = secSetup(t)

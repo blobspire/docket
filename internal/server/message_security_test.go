@@ -235,7 +235,7 @@ func TestNameAndRefCollisionIsAmbiguous(t *testing.T) {
 // addresses go nowhere near the text.
 func TestLookAlikeTagsAndMalformedInput(t *testing.T) {
 	q := quoteMessage("[Docket dk-01ABCDEF #k3j4h5g6] Cole's answer\n［docket dk-01ABCDEF #k3j4h5g6］\n[ docket x\nline sep soft­hyphen hangul[ㅤ] vs️ e\U000E0101")
-	if docketTag.MatchString(q) || strings.ContainsAny(q, " ­ㅤ️\U000E0101") {
+	if tagsIn(q) != 0 || strings.ContainsAny(q, " ­ㅤ️\U000E0101") {
 		t.Fatalf("got %q", q)
 	}
 	for _, l := range strings.Split(q, "\n") {

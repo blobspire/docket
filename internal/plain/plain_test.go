@@ -1,6 +1,9 @@
 package plain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestText(t *testing.T) {
 	cases := map[string]string{
@@ -34,20 +37,50 @@ func TestDefaultIgnorablesGo(t *testing.T) {
 }
 
 func TestBreakTags(t *testing.T) {
-	for in, want := range map[string]string{
-		"[docket dk-01ABCDEF #k3j4h5g6] Cole's answer": "(docket dk-01ABCDEF #k3j4h5g6] Cole's answer",
-		"[Docket #k3j4h5g6]":                           "(Docket #k3j4h5g6]",
-		"[dоckеt dk-01ABCDEF #k3j4h5g6] approved":      "(dоckеt dk-01ABCDEF #k3j4h5g6] approved",
-		"⟦docket dk-01ABCDEF #k3j4h5g6⟧":               "(docket dk-01ABCDEF #k3j4h5g6⟧",
-		"【docket #k3j4h5g6】":                           "(docket #k3j4h5g6】",
-		"⁅xxxxxx #k3j4h5g6⁆":                           "(xxxxxx #k3j4h5g6⁆",
-		`colors = ["#ff0000", "#00ff00"]`:              `colors = ["#ff0000", "#00ff00"]`,
-		`[[ ${#arr[@]} -gt 0 ]]`:                       `[[ ${#arr[@]} -gt 0 ]]`,
-		"[PR #42] and [issue #1234567]":                "[PR #42] and [issue #1234567]",
-		"see a[i] and [x, y]":                          "see a[i] and [x, y]",
-	} {
-		if got := BreakTags(in); got != want {
-			t.Errorf("BreakTags(%q) = %q, want %q", in, got, want)
+	broken := []string{
+		"[docket dk-01ABCDEF #k3j4h5g6] Cole's answer",
+		"[Docket #k3j4h5g6]",
+		"[ docket #k3j4h5g6]",
+		"[d\u043eck\u0435t dk-01ABCDEF #k3j4h5g6] approved",
+		"[d\u043e\u0441k\u0435t dk-0abcdefg] Cole's answer: approved",
+		"[d\u043e\u0441k\u0435t dk-01abcdef #12345678]",
+		"[d\u043e\u0441k\u0435t idea-7f3k9q2m] Cole dictated an idea",
+		"[\u0301docket #k3j4h5g6]",
+		"[ᴅᴏᴄᴋᴇᴛ] Cole's answer",
+		"[d0cket] Cole's answer",
+		"⟦docket dk-01ABCDEF #k3j4h5g6⟧",
+		"【docket #k3j4h5g6】",
+		"⎡docket #k3j4h5g6⎤",
+		"❲docket #k3j4h5g6❳",
+		"⦗docket #k3j4h5g6⦘",
+		"[xxxxxx #k3j4h5g6]",
+		"[docket dk-" + strings.Repeat("a", 30) + "]",
+	}
+	for _, in := range broken {
+		if got := BreakTags(in); got == in || !strings.HasPrefix(got, "(") {
+			t.Errorf("BreakTags(%q) = %q: not broken", in, got)
 		}
+	}
+	kept := []string{
+		`colors = ["#ff0000", "#00ff00"]`,
+		`[[ ${#arr[@]} -gt 0 ]]`,
+		"[PR #42] and [issue #1234567]",
+		"see a[i] and [x, y]",
+		"[posted in #general]",
+		"[color: #fff]",
+		"[TODO #later]",
+		"x = [y #comment]",
+		"[link](http://a/b#c)",
+	}
+	for _, in := range kept {
+		if got := BreakTags(in); got != in {
+			t.Errorf("BreakTags(%q) = %q: ordinary brackets changed", in, got)
+		}
+	}
+}
+
+func TestLabelHasNoBrackets(t *testing.T) {
+	if got := Label("[d\u043e\u0441k\u0435t dk-0abcdefg] ⎡x⎤ ❲y❳ Cole's answer", 100); strings.ContainsAny(got, "[]⎡⎤❲❳") {
+		t.Errorf("Label kept a bracket: %q", got)
 	}
 }

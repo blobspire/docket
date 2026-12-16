@@ -392,7 +392,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	hasLocal = hasLocal && allowed(local)
 	remote := ""
 	for _, h := range homes {
-		if cloneableHere(h.Remote) {
+		if s.ownRemote(h) && cloneableHere(h.Remote) && (!filepath.IsAbs(h.Remote) || h.Machine == local.Name) {
 			remote = h.Remote
 			break
 		}
@@ -452,6 +452,14 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		return sp, false, err
 	}
 	return spot{m: local, dir: dir, kind: "workspace"}, false, nil
+}
+
+// ownRemote reports a repository docket may clone for a folder: one one of
+// your own machines reported. A shared machine's (other people use it) is
+// never cloned: the server would run code someone else chose.
+func (s *Server) ownRemote(h store.Home) bool {
+	m, ok := s.cfg.Machine(h.Machine)
+	return ok && !m.Shared
 }
 
 // cloneMark is set in the git config of every clone docket makes. Nothing

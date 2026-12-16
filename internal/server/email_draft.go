@@ -316,7 +316,7 @@ func (s *Server) draftCode(ctx context.Context, project string) (string, error) 
 	homes, _ := s.st.ProjectHomes(project)
 	remote := ""
 	for _, h := range homes {
-		if h.Remote != "" && cloneable(h.Remote) && !strings.HasPrefix(h.Remote, "/") {
+		if h.Remote != "" && cloneable(h.Remote) && !strings.HasPrefix(h.Remote, "/") && s.ownRemote(h) {
 			remote = h.Remote
 			break
 		}

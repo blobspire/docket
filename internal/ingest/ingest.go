@@ -66,6 +66,9 @@ type Options struct {
 	// on your own machines; on a shared one, only those its config gives it.
 	// Nil: any.
 	MayWork func(machine, project string) bool
+	// Your own machines, and the shared ones: ingest takes the first's
+	// records before the second's (nil: all in one queue).
+	Own, Shared []string
 }
 
 // mayWork is MayWork, or yes without one.
@@ -79,6 +82,23 @@ const (
 	maxSharedEvidence = 10
 	maxSharedBlob     = 8 << 20
 )
+
+// sharedEvidence is what docket takes of the files a shared machine attaches
+// to an item: docket fetches every file filed, so they're bounded, in
+// number for the item and in size each.
+func sharedEvidence(s *store.Store, itemID string, evs []record.Evidence) []record.Evidence {
+	have, _ := s.Evidence(itemID)
+	var out []record.Evidence
+	for _, ev := range evs {
+		if len(have)+len(out) >= maxSharedEvidence {
+			break
+		}
+		if ev.Size > 0 && ev.Size <= maxSharedBlob {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
 
 // maxSharedSessions bounds the running sessions a shared machine can have
 // docket track: more than anyone runs, so the rest is noise.
@@ -135,7 +155,7 @@ func Process(s *store.Store, batch int) (int, error) { return ProcessWith(s, bat
 func ProcessWith(s *store.Store, batch int, o Options) (int, error) {
 	total := 0
 	for {
-		evs, err := s.Unprocessed(batch)
+		evs, err := s.Unprocessed(batch, o.Own, o.Shared)
 		if err != nil {
 			return total, err
 		}
@@ -223,9 +243,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		r.Lead = ""
 	}
 	shared := o.shared(r.Machine)
-	// A shared machine can't make docket track sessions without end.
-	if shared && sid != "" && !strings.HasPrefix(r.Event, "cli.") && s.SessionMachine(sid) == "" && s.LiveSessions(r.Machine) >= maxSharedSessions {
-		return nil
+	// A shared machine can't make docket track sessions without end: past
+	// the cap, its least recently active session is taken for ended.
+	if shared && sid != "" && !strings.HasPrefix(r.Event, "cli.") && s.SessionMachine(sid) == "" {
+		s.MakeRoomForSession(r.Machine, maxSharedSessions)
 	}
 	// Nor can it date itself in the future (the newest sessions come first).
 	if now := time.Now().Unix(); at > now {
@@ -281,6 +302,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		it, ok, _ := s.ResolveItem(a.ItemID)
 		if !ok || (shared && it.Machine != r.Machine) {
 			return nil
+		}
+		if shared {
+			a.Evidence = sharedEvidence(s, it.ID, a.Evidence)
 		}
 		if rec := recordLine(a.Record); rec != "" {
 			if err := s.SetRecord(it.ID, rec); err != nil {
@@ -568,7 +592,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if it.Project == "" {
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
-	shared := o.shared(base.Machine)
+	shared, foreignID := o.shared(base.Machine), false
 	if shared {
 		// Every machine's agents read components and places: one line,
 		// tags broken, and only in the projects it works on.
@@ -576,11 +600,12 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		if !o.mayWork(base.Machine, it.Project) {
 			it.Component, it.Place = "", ""
 		}
-		// An id another machine's item has is that item's: this filing
-		// gets its own (the same every time, so a resend is one item).
-		if other, ok, _ := s.GetItem(it.ID); ok && other.Machine != base.Machine {
+		// An id (or alias) another machine's item has is that item's: this
+		// filing gets its own (the same every time, so a resend is one item),
+		// and the id it gave stays the other's.
+		if other, ok, _ := s.ResolveItem(it.ID); ok && other.Machine != base.Machine {
 			sum := sha256.Sum256([]byte(base.Machine + "\x00" + it.ID))
-			it.ID = "dk-" + hex.EncodeToString(sum[:])[:12]
+			it.ID, foreignID = "dk-"+hex.EncodeToString(sum[:])[:12], true
 		}
 	}
 	if in.Key != "" && !progress {
@@ -626,7 +651,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		return err
 	}
 	// Bookkeeping is best effort: a failure here must never stop ingest.
-	if id != in.ID {
+	if id != in.ID && !foreignID {
 		_ = s.AddAlias(in.ID, id, base.Machine, it.SessionID) // the agent was told in.ID
 	}
 	if explicit != "" {
@@ -643,7 +668,9 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 			_ = s.LearnDir(base.Machine, in.Root, explicit, in.Explicit)
 		}
 	}
-	if in.Root != "" && in.Remote != "" && o.mayWork(base.Machine, it.Project) {
+	// A shared machine's repositories are never cloned (docket clones only
+	// from your own machines' remotes), so they aren't recorded.
+	if in.Root != "" && in.Remote != "" && !shared {
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
 	if in.Idea != "" && !progress && (!o.shared(base.Machine) || ideaOn(s, in.Idea, base.Machine)) {
@@ -651,12 +678,12 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 			return err
 		}
 	}
-	for n, ev := range in.Evidence {
-		if progress || (shared && n >= maxSharedEvidence) {
+	if shared {
+		in.Evidence = sharedEvidence(s, id, in.Evidence)
+	}
+	for _, ev := range in.Evidence {
+		if progress {
 			break
-		}
-		if shared && ev.Size > maxSharedBlob {
-			continue // docket fetches every file filed: a shared machine's are bounded
 		}
 		if err := s.AddEvidence(store.Evidence{SHA256: ev.SHA256, ItemID: id, Name: ev.Name, Mime: ev.Mime, Size: ev.Size}); err != nil {
 			return err

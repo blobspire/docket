@@ -39,7 +39,7 @@ func (s *Server) ingestOptions() ingest.Options {
 			l, _ := s.cfg.Lead(lead)
 			return l.Machine
 		},
-		MayWork: s.mayWork}
+		MayWork: s.mayWork, Own: s.machinesWhere(false), Shared: s.machinesWhere(true)}
 }
 
 // MaxMessage bounds what one agent can send another (characters).
@@ -171,6 +171,17 @@ func (s *Server) sharedProjects(m Machine) map[string]bool {
 	return mine
 }
 
+// machinesWhere is the configured machines that are shared, or not.
+func (s *Server) machinesWhere(shared bool) []string {
+	var out []string
+	for _, m := range s.cfg.Machines {
+		if m.Shared == shared {
+			out = append(out, m.Name)
+		}
+	}
+	return out
+}
+
 // isShared reports a machine other people use.
 func (s *Server) isShared(machine string) bool {
 	m, _ := s.cfg.Machine(machine)
@@ -283,7 +294,7 @@ func (s *Server) agentMessage(r record.Record) error {
 	if utf8.RuneCountInString(text) > MaxMessage {
 		text = string([]rune(text)[:MaxMessage]) + "…"
 	}
-	to := cleanLine(clipRunes(p.To, 1000), 200)
+	to := plain.Address(clipRunes(p.To, 1000), 200)
 	// A sender docket doesn't know on this machine is anonymous: it gets no
 	// name, no reply address and no notices.
 	if _, ok := s.sender(r); !ok {
@@ -388,12 +399,6 @@ func quoteMessage(text string) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
-// docketTag and tagLike match what could pass for a docket tag.
-var (
-	docketTag = plain.DocketTag
-	tagLike   = plain.TagLike
-)
 
 // breakTags breaks anything that could pass for a docket tag.
 func breakTags(t string) string { return plain.BreakTags(t) }

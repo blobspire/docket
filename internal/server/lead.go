@@ -11,7 +11,6 @@ import (
 	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Leads are event-driven: they sleep until an answer arrives (delivery wakes
@@ -140,7 +139,7 @@ func (s *Server) watchJobs(ctx context.Context) {
 // jobNote is a job's last note as docket passes it on: one line, its
 // docket tags broken, so it can't pose as docket's own text.
 func jobNote(note string) string {
-	return breakTags(clipRunes(plain.Line(norm.NFKC.String(note)), 500))
+	return plain.Label(note, 500)
 }
 
 // leadPriority is used when ranking a lead's items.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
   processed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_todo ON events(processed, id);
+CREATE INDEX IF NOT EXISTS events_todo_by_machine ON events(processed, machine, id);
 CREATE INDEX IF NOT EXISTS events_by_machine ON events(machine, event, ts);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   nudges INTEGER NOT NULL DEFAULT 0,
   nudge_hits INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS sessions_by_machine ON sessions(machine, last_event_at);
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -632,13 +635,30 @@ func (s *Store) Machines() ([]Machine, error) {
 
 // Unprocessed returns events not yet turned into items, oldest first.
 //
-// Up to limit from each machine with any, machine by machine: one that sends
-// a flood (or ids that sort first) waits its turn behind the others'.
-func (s *Store) Unprocessed(limit int) ([]RawEvent, error) {
-	rows, err := s.DB.Query(`SELECT id, machine, ts, event, session_id, body FROM (
-		SELECT id, machine, COALESCE(ts,'') AS ts, COALESCE(event,'') AS event, COALESCE(session_id,'') AS session_id, body,
-			ROW_NUMBER() OVER (PARTITION BY machine ORDER BY id) AS n
-		FROM events WHERE processed=0) WHERE n<=? ORDER BY n, id`, limit)
+// With machines named, those in first go before those in later (shared
+// machines, so that one sending a flood, or ids that sort first, waits
+// behind the others), and any other machine's after both. Within each group
+// events go in id order: the order they happened, across machines too.
+func (s *Store) Unprocessed(limit int, groups ...[]string) ([]RawEvent, error) {
+	for _, g := range groups {
+		var out []RawEvent
+		for _, m := range g {
+			evs, err := s.unprocessed(`WHERE processed=0 AND machine=? ORDER BY id LIMIT ?`, m, limit)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, evs...)
+		}
+		if len(out) > 0 {
+			sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+			return out[:min(limit, len(out))], nil
+		}
+	}
+	return s.unprocessed(`WHERE processed=0 ORDER BY id LIMIT ?`, limit)
+}
+
+func (s *Store) unprocessed(where string, args ...any) ([]RawEvent, error) {
+	rows, err := s.DB.Query(`SELECT id, machine, COALESCE(ts,''), COALESCE(event,''), COALESCE(session_id,''), body FROM events `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -703,11 +723,27 @@ var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // SessionIDOK reports a well-formed session id.
 func SessionIDOK(id string) bool { return sessionIDRe.MatchString(id) }
 
-// LiveSessions counts the sessions docket knows running on a machine.
-func (s *Store) LiveSessions(machine string) int {
+// UnprocessedOn counts a machine's records still to process.
+func (s *Store) UnprocessedOn(machine string) int {
 	var n int
-	s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE machine=? AND COALESCE(state,'') != 'ended'`, machine).Scan(&n)
+	s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE processed=0 AND machine=?`, machine).Scan(&n)
 	return n
+}
+
+// MakeRoomForSession keeps a machine to at most max running sessions (one
+// more coming), taking its least recently active ones for ended, and to a
+// bounded history: its oldest ended sessions past 4*max are forgotten.
+func (s *Store) MakeRoomForSession(machine string, max int) {
+	var n, all int
+	s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(COALESCE(state,'') != 'ended'),0) FROM sessions WHERE machine=?`, machine).Scan(&all, &n)
+	if n >= max {
+		s.DB.Exec(`UPDATE sessions SET state='ended', ended_at=? WHERE id IN (
+			SELECT id FROM sessions WHERE machine=? AND COALESCE(state,'') != 'ended' ORDER BY COALESCE(last_event_at,0) LIMIT ?)`, now(), machine, n-max+1)
+	}
+	if all >= 5*max {
+		s.DB.Exec(`DELETE FROM sessions WHERE id IN (
+			SELECT id FROM sessions WHERE machine=? AND state='ended' ORDER BY COALESCE(last_event_at,0) DESC LIMIT -1 OFFSET ?)`, machine, 4*max)
+	}
 }
 
 // SessionMachine is the machine docket knows a session on ("" if none yet).

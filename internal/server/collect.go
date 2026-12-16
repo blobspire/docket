@@ -163,7 +163,13 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 	}
 	pages := 100
 	if m.Shared {
-		pages = 10 // what one pull takes from a shared machine; the rest waits for the next
+		// What one pull takes from a shared machine; the rest waits for the
+		// next, and none is taken while docket is still working through a
+		// backlog from it.
+		pages = 10
+		if s.st.UnprocessedOn(m.Name) >= maxSharedBacklog {
+			pages = 0
+		}
 	}
 	for page := 0; page < pages; page++ {
 		out, err := s.remote(ctx, m, nil, "spool", "export", "--cursor", cur, "--max", exportBudget)
@@ -175,6 +181,10 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 		if err != nil {
 			s.st.MachineError(m.Name, err.Error())
 			return err
+		}
+		if m.Shared && len(evs) > maxSharedPage {
+			s.log.Printf("%s: an export page of %d records; taking the first %d", m.Name, len(evs), maxSharedPage)
+			evs = evs[:maxSharedPage]
 		}
 		n, err := s.st.IngestBatch(m.Name, evs, tr.Cursor)
 		if err != nil {
@@ -205,9 +215,15 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 }
 
 // applySessions merges a machine's live-session registry into the store.
-// maxSharedBlobsDay is how much evidence the server takes from a shared
-// machine a day.
-const maxSharedBlobsDay = 1 << 30
+// Bounds on what the server takes from a shared machine: evidence a day,
+// records an export page (a real page of hook records holds a few
+// thousand), and the backlog of its records still to process before it
+// pulls more.
+const (
+	maxSharedBlobsDay = 1 << 30
+	maxSharedPage     = 20000
+	maxSharedBacklog  = 50000
+)
 
 // maxSharedSessions bounds what a shared machine's session registry can
 // list at once.
@@ -303,6 +319,13 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 			break
 		}
 		data, err := s.remote(ctx, m, nil, "spool", "blob", sha)
+		if err != nil && m.Shared {
+			// A failed fetch costs what it may have sent; one too big is gone.
+			s.st.Set(day, strconv.FormatInt(got+maxSharedOutput, 10))
+			if strings.Contains(err.Error(), "sent more than") {
+				s.st.BlobGone(m.Name, sha)
+			}
+		}
 		if err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)
 			// Gone for good: asking again every pull only repeats this.
