@@ -1,10 +1,10 @@
 # docket
 
-**One dashboard of what your agents actually need from you.**
+**One dashboard of what your agents actually need from you, and one way for them to reach each other.**
 
 > Status: **pre-alpha**, built in the open and used daily by its author across a laptop, a home server and a lab machine. It works, but expect rough edges and changes.
 
-If you run several coding agents across projects and machines, the things only you can do get buried:
+If you run several coding agents (Claude Code, Codex, OpenCode) across projects and machines, the things only you can do get buried:
 - an approval an agent is holding
 - a permission prompt
 - an expired login
@@ -13,7 +13,7 @@ If you run several coding agents across projects and machines, the things only y
 
 You find out days later, when you ask "do you need anything from me?".
 
-docket gives your agents one place to bring you what really needs you: results you're waiting on, decisions they can't make, things only you can do, and things that broke. It groups them by project, puts anything urgent at the top, pushes your phone only when something can't wait, and delivers your answer back to the agent right away so the work continues.
+docket gives your agents one place to bring you what really needs you: results you're waiting on, decisions they can't make, things only you can do, and things that broke. It groups them by project, puts anything urgent at the top, pushes your phone only when something can't wait, and delivers your answer back to the agent right away so the work continues. Your agents can also message each other through it, whatever machine, account or agent CLI each one runs on.
 
 ![A docket: one urgent problem at the top, then decisions, results with charts, and tasks by project](docs/images/docket.png)
 
@@ -26,16 +26,16 @@ curl -fsSL https://raw.githubusercontent.com/blobspire/docket/main/scripts/insta
 docket demo          # then open http://127.0.0.1:7799
 ```
 
-**Use it on one computer.** You need [Claude Code](https://code.claude.com), and tmux if answers should restart sessions that have ended.
+**Use it on one computer.** You need an agent CLI: [Claude Code](https://code.claude.com), [Codex](https://github.com/openai/codex) or [OpenCode](https://opencode.ai) ([docs/adapters.md](docs/adapters.md) says what each one gets), and tmux if answers should restart sessions that have ended.
 
 ```sh
-docket init --agent --person Sam        # tells your agents about docket (a short block in ~/.claude/CLAUDE.md)
-claude plugin marketplace add blobspire/docket && claude plugin install docket@docket
+docket init --agent --person Sam        # tells your agents about docket (a short block in ~/.claude/CLAUDE.md, and Codex's AGENTS.md and hooks)
+claude plugin marketplace add blobspire/docket && claude plugin install docket@docket   # Claude Code only
 docket init --server --person Sam       # writes ~/.config/docket/docket.toml
 docket serve                            # leave it running, and open http://127.0.0.1:7788
 ```
 
-Start a new Claude Code session and ask it to file something in docket. Items show up within a minute.
+Start a new agent session and ask it to file something in docket. Items show up within a minute.
 
 **Use it from your phone and several computers.** Run the server on a machine that's always on and reach it over [Tailscale](https://tailscale.com). [docs/setup.md](docs/setup.md) walks through it. `docket uninstall` takes docket back out and lists what's left to delete.
 
@@ -44,7 +44,7 @@ Start a new Claude Code session and ask it to file something in docket. Items sh
 - **Agents decide what reaches you.** No scraping of chat text and no model vetting. A short instruction in every agent's context explains why your attention is scarce, sets the bar, and has agents write a title you can scan in a second.
   - Agents file with a non-blocking CLI (`docket ask`, `task`, `review`, `issue`), choosing a **project**, an optional **component**, a **place** for things you do in person, an **urgency** (`now`, `soon`, `normal`), a deadline and an expiry.
   - When you answer in chat instead, the agent closes the item itself.
-  - Claude Code hooks catch only what an agent can't file itself: an expired Claude login, a stuck unattended lead.
+  - Hooks catch only what an agent can't file itself: an expired login, a stuck unattended lead.
 - **A docket you can read quickly:**
   - a project sidebar (or chips on a phone)
   - a red **Act now** band at the top
@@ -76,7 +76,8 @@ Start a new Claude Code session and ask it to file something in docket. Items sh
   - **Work an email asks for** (a feature, a fix) becomes a proposal in that project's section. Build it, and the reply updates itself to say it shipped.
 
   Corrections ("needs a reply", "not worth my time") teach the triage, and "not worth my time" asks why in an optional note that triage keeps reading. See [docs/email.md](docs/email.md).
-- **Agents can message each other across machines** (`docket send`, `docket peers`), even where Claude Code's own messaging can't reach: a lab computer and a laptop signed in to different Claude accounts. A machine other people use sees only your sessions in the projects you give it, and can't speak for sessions elsewhere.
+- **Agents message each other across machines, accounts and CLIs** (`docket send`, `docket peers`): a Codex session on your laptop can ask a Claude Code session on a lab computer signed in to a different Claude account. Messages arrive quoted and labelled with the sender's address, as a teammate's request, never as your instructions. See [docs/adapters.md](docs/adapters.md).
+- **Shared machines are kept to their own.** Mark a computer other people use (a lab machine) `shared`, and it sees only your sessions in the projects you give it; what it sends can't speak for your other machines, name your other repositories, flood the server or forge docket's own tags.
 - **Leads:** one long-running agent per area, woken by your answers, job events or schedules that survive reboots.
 - **Job liveness:** a job that stops sending heartbeats becomes an alert, and its lead is woken.
 - **Watchdog:** unreachable machines, expired logins, usage limits per account, which lead is spending. It never answers anything for you.
@@ -96,16 +97,16 @@ Email is written by strangers, and some of it is written to fool an AI that read
 
 The limit: your other agents on the server run as you, so they could read those files and docket's database, as they could anything else of yours. If that matters, run docket's server as its own user or on a machine without other agents.
 
-Details, and what's still on you, are in [SECURITY.md](SECURITY.md#email).
+The same care goes into what other agents and machines send: a message from another agent is quoted and labelled, and a machine marked `shared` is treated as though anyone on it could write what it sends. Details, and what's still on you, are in [SECURITY.md](SECURITY.md).
 
 ## How it works
 
 ```
- each machine (laptop, servers, lab box)          one always-on server
- Claude Code ─hooks─▶ docket hook ─┐              docket serve
- agent ──────────▶ docket ask ─────┼─▶ spool ◀──ssh── collector ─▶ SQLite ─▶ queue (tailnet HTTPS)
-                                   │                                        └─▶ phone push
- answers ◀───── mailbox · wake · resume ◀──────── deliver ◀── you decide
+ each machine (laptop, servers, lab box)                one always-on server
+ Claude Code, Codex ─hooks─▶ docket hook ─┐              docket serve
+ any agent ─▶ docket ask, docket send ────┼─▶ spool ◀──ssh── collector ─▶ SQLite ─▶ queue (tailnet HTTPS)
+                                          │                                         └─▶ phone push
+ answers, messages ◀── mailbox · wake · resume ◀── deliver ◀── you decide, or an agent sends
 ```
 
 It's one static Go binary: server, CLI, hooks and an embedded web UI, with pure-Go SQLite. Each machine appends to a local spool. The server pulls over SSH, and laptops push with `docket sync`, so no machine has to accept inbound connections.
