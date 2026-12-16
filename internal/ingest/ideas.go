@@ -74,6 +74,13 @@ func mayWorkOn(s *store.Store, ideaID, sid string, r record.Record) bool {
 	return helperFrom(s, sid, r) == "" && !s.CalledOff(store.Session{ID: sid, Idea: ideaID, Run: r.Env["DOCKET_RUN"]})
 }
 
+// ideaOn reports an idea docket placed on this machine: a shared machine's
+// records touch only those.
+func ideaOn(s *store.Store, id, machine string) bool {
+	i, ok, _ := s.GetIdea(id)
+	return ok && i.Machine != "" && i.Machine == machine
+}
+
 // linkProposal ties a `docket propose` item to its idea: the idea now waits
 // on the human. A newer proposal replaces the old one.
 func linkProposal(s *store.Store, r record.Record, ideaID, itemID, sid, machine string) error {

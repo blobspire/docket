@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
@@ -56,6 +57,92 @@ type Options struct {
 	// HelperClosed hears that an agent docket started to answer a question
 	// closed an item (the agent that filed it doesn't know).
 	HelperClosed func(it store.Item, note string)
+	// Message routes an agent's docket send (nil: dropped).
+	Message func(r record.Record) error
+	// Machine is what the server's config says of a machine: known (still
+	// configured) and shared (other people use it). Nil: every machine is
+	// trusted alike, and no session moves between machines.
+	Machine func(name string) (known, shared bool)
+	// LeadMachine is the machine a configured lead runs on ("" for none):
+	// only that machine's records speak for the lead.
+	LeadMachine func(lead string) string
+	// MayWork reports whether a machine may work on a project: any of them
+	// on your own machines; on a shared one, only those its config gives it.
+	// Nil: any.
+	MayWork func(machine, project string) bool
+	// Your own machines, and the shared ones: ingest takes the first's
+	// records before the second's (nil: all in one queue).
+	Own, Shared []string
+}
+
+// mayWork is MayWork, or yes without one.
+func (o Options) mayWork(machine, project string) bool {
+	return o.MayWork == nil || o.MayWork(machine, project)
+}
+
+// A shared machine's evidence: at most this many files an item, each at
+// most this big.
+const (
+	maxSharedEvidence = 10
+	maxSharedBlob     = 8 << 20
+)
+
+// sharedEvidence is what docket takes of the files a shared machine attaches
+// to an item: docket fetches every file filed, so they're bounded, in
+// number for the item and in size each.
+func sharedEvidence(s *store.Store, itemID string, evs []record.Evidence) []record.Evidence {
+	have, _ := s.Evidence(itemID)
+	var out []record.Evidence
+	for _, ev := range evs {
+		if len(have)+len(out) >= maxSharedEvidence {
+			break
+		}
+		if ev.Size > 0 && ev.Size <= maxSharedBlob {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// MaxSharedSessions bounds the running sessions a shared machine can have
+// docket track: more than anyone runs, so the rest is noise. (A variable
+// only so tests can make the floods that reach it smaller.)
+var MaxSharedSessions = 300
+
+// shared reports a machine other people use: its records are trusted only
+// with what is its own.
+func (o Options) shared(machine string) bool {
+	if o.Machine == nil {
+		return false
+	}
+	_, sh := o.Machine(machine)
+	return sh
+}
+
+// mayMove reports whether a record from machine to may speak for a session
+// docket knows on machine owner: a session can move between your own
+// machines, or off one no longer configured, but never to or from a shared
+// one (whose records could name any id).
+func (o Options) mayMove(owner, to string) bool {
+	if o.Machine == nil {
+		return false
+	}
+	known, sh := o.Machine(owner)
+	if !known {
+		return !o.shared(to)
+	}
+	return !sh && !o.shared(to)
+}
+
+// agentKey is an agent's --key as docket stores it. A shared machine's keys
+// are its own: they can't merge into, rewrite or close another machine's
+// item.
+func (o Options) agentKey(key, machine string) string {
+	k := keyNorm(key)
+	if o.shared(machine) {
+		k = "@" + machine + ":" + k
+	}
+	return k
 }
 
 func (o Options) system() string {
@@ -73,7 +160,7 @@ func Process(s *store.Store, batch int) (int, error) { return ProcessWith(s, bat
 func ProcessWith(s *store.Store, batch int, o Options) (int, error) {
 	total := 0
 	for {
-		evs, err := s.Unprocessed(batch)
+		evs, err := s.Unprocessed(batch, o.Own, o.Shared)
 		if err != nil {
 			return total, err
 		}
@@ -143,6 +230,33 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	sid := firstNonEmpty(r.SessionID, p.SessionID)
 	cwd := firstNonEmpty(r.Cwd, p.Cwd)
 	at := parseTS(r.TS)
+	// A record can name any session id. A malformed one is dropped, and one
+	// docket knows on another machine isn't this record's: it must not move
+	// that session here, end it, or file and send in its name.
+	if sid != "" && !store.SessionIDOK(sid) {
+		sid = ""
+	}
+	if owner := s.SessionMachine(sid); sid != "" && owner != "" && owner != r.Machine && !o.mayMove(owner, r.Machine) {
+		if !strings.HasPrefix(r.Event, "cli.") {
+			return nil
+		}
+		sid = ""
+	}
+	r.SessionID = sid
+	// Only a lead's own machine speaks for it (its jobs, items, sessions).
+	if r.Lead != "" && o.LeadMachine != nil && o.LeadMachine(r.Lead) != r.Machine {
+		r.Lead = ""
+	}
+	shared := o.shared(r.Machine)
+	// A shared machine can't make docket track sessions without end: past
+	// the cap, its least recently active session is taken for ended.
+	if shared && sid != "" && !strings.HasPrefix(r.Event, "cli.") && s.SessionMachine(sid) == "" {
+		s.MakeRoomForSession(r.Machine, MaxSharedSessions)
+	}
+	// Nor can it date itself in the future (the newest sessions come first).
+	if now := time.Now().Unix(); at > now {
+		at = now
+	}
 
 	// Every event refreshes what we know about its session.
 	if sid != "" && !strings.HasPrefix(r.Event, "cli.") && !strings.HasPrefix(r.Event, "backfill.") {
@@ -160,7 +274,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			patch.Tmux = store.Str(pane)
 		}
 		idea := r.Env["DOCKET_IDEA"]
+		if idea != "" && shared && !ideaOn(s, idea, r.Machine) {
+			idea = ""
+		}
 		help := r.Env["DOCKET_HELP"]
+		if _, ok := ownRun(s, r); help != "" && shared && !ok {
+			help = "" // a shared machine's session is a helper only by a run docket started there
+		}
 		if by := firstNonEmpty(idea, help); by != "" {
 			patch.Idea = store.Str(by)
 			if run := r.Env["DOCKET_RUN"]; run != "" {
@@ -197,8 +317,11 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		_ = json.Unmarshal(r.Payload, &a)
 		it, ok, _ := s.ResolveItem(a.ItemID)
-		if !ok {
+		if !ok || (shared && it.Machine != r.Machine) {
 			return nil
+		}
+		if shared {
+			a.Evidence = sharedEvidence(s, it.ID, a.Evidence)
 		}
 		// (An agent that's only answering questions leaves another's as it is.)
 		if rec := recordLine(a.Record); rec != "" && (sid != "" && it.SessionID == sid || helperFrom(s, sid, r) == "") {
@@ -233,39 +356,52 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		case d.Key != "" && helperFrom(s, sid, r) != "":
 			it, ok = s.CurrentByKey(helperKey(helperFrom(s, sid, r), sid, d.Key)) // only what it filed itself
 		case d.Key != "":
-			k := keyNorm(d.Key)
-			if p := store.Slug(d.Project); p != "" {
-				it, ok = s.ActiveByKey("key:" + p + ":" + k)
+			byKey := func(k string) (it store.Item, ok bool) {
+				if p := store.Slug(d.Project); p != "" {
+					it, ok = s.ActiveByKey("key:" + p + ":" + k)
+				}
+				if !ok {
+					it, ok = s.MovedByKey(k, store.Slug(d.Project), sid, r.Machine)
+				}
+				// The project resolved now may differ from the one at filing time
+				// (a folder default vs. an explicit --project then); only an
+				// explicitly named project rules out looking elsewhere.
+				pk := ""
+				if p := store.Slug(d.Project); p != "" {
+					pk = "key:" + p + ":" + k
+				}
+				// This session's own first (open, then an answer it has and
+				// hasn't closed), then the machine's.
+				if !ok && !d.Explicit {
+					it, ok = s.ActiveByAgentKey(k, sid, "")
+				}
+				if !ok {
+					it, ok = s.DeliveredBySession(pk, k, sid, !d.Explicit)
+				}
+				// The exact project-scoped key before a bare key in another
+				// project, so a shared key (tests, ci, deploy) closes this
+				// project's item first. (The machine-wide fallback below can
+				// still reach another session's open item when nothing else
+				// matches, as it always has.)
+				if !ok {
+					it, ok = s.DeliveredOnMachine(pk, r.Machine)
+				}
+				if !ok && !d.Explicit {
+					it, ok = s.ActiveByAgentKey(k, "", r.Machine)
+				}
+
+				return it, ok
 			}
-			if !ok {
-				it, ok = s.MovedByKey(k, store.Slug(d.Project), sid, r.Machine)
+			it, ok = byKey(o.agentKey(d.Key, r.Machine))
+			if !ok && shared {
+				// Filed before keys were scoped by machine: its own only.
+				if old, found := byKey(keyNorm(d.Key)); found && old.Machine == r.Machine {
+					it, ok = old, true
+				}
 			}
-			// The project resolved now may differ from the one at filing time
-			// (a folder default vs. an explicit --project then); only an
-			// explicitly named project rules out looking elsewhere.
-			pk := ""
-			if p := store.Slug(d.Project); p != "" {
-				pk = "key:" + p + ":" + k
-			}
-			// This session's own first (open, then an answer it has and
-			// hasn't closed), then the machine's.
-			if !ok && !d.Explicit {
-				it, ok = s.ActiveByAgentKey(k, sid, "")
-			}
-			if !ok {
-				it, ok = s.DeliveredBySession(pk, k, sid, !d.Explicit)
-			}
-			// The exact project-scoped key before a bare key in another
-			// project, so a shared key (tests, ci, deploy) closes this
-			// project's item first. (The machine-wide fallback below can
-			// still reach another session's open item when nothing else
-			// matches, as it always has.)
-			if !ok {
-				it, ok = s.DeliveredOnMachine(pk, r.Machine)
-			}
-			if !ok && !d.Explicit {
-				it, ok = s.ActiveByAgentKey(k, "", r.Machine)
-			}
+		}
+		if shared && it.Machine != r.Machine {
+			return nil // a shared machine closes only its own items
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
@@ -313,7 +449,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if err := confirmReceipts(s, p.Prompt, sid); err != nil {
 			return err
 		}
-		if pr := strings.TrimSpace(p.Prompt); pr != "" && !strings.HasPrefix(pr, "[docket") && correctionRe.MatchString(pr) {
+		// Other people type on a shared machine: their words aren't the
+		// human's corrections.
+		if pr := strings.TrimSpace(p.Prompt); !shared && pr != "" && !strings.HasPrefix(pr, "[docket") && correctionRe.MatchString(pr) {
 			if err := s.AddCorrection(at, clip(pr, 600), filepath.Base(cwd)); err != nil {
 				return err
 			}
@@ -333,6 +471,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(r.Payload, &pr)
+		if shared {
+			pr.Description = "" // every machine's agents read descriptions
+		}
 		_ = s.EnsureProject(store.Slug(pr.Name), clip(oneLine(pr.Description, 200), 200))
 		return nil
 
@@ -394,6 +535,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	case "docket.nudge", "backfill.candidate", "PermissionDenied":
 		return nil // older versions guessed asks from chat text; ignored now
 
+	case "cli.send":
+		if o.Message == nil {
+			return nil
+		}
+		r.SessionID = sid
+		return o.Message(r)
+
 	case "docket.receipt":
 		var rc struct {
 			Nonce string `json:"nonce"`
@@ -406,6 +554,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return nil
 
 	case "cli.idea":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(r.Payload, &p)
+		if shared && !ideaOn(s, p.ID, r.Machine) {
+			return nil
+		}
 		return ideaRecord(s, r, sid)
 
 	case "session.started":
@@ -486,6 +641,22 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if it.Project == "" {
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
+	shared, foreignID := o.shared(base.Machine), false
+	if shared {
+		// Every machine's agents read components and places: one line,
+		// tags broken, and only in the projects it works on.
+		it.Component, it.Place = plain.Label(it.Component, 60), store.Slug(plain.Label(it.Place, 60))
+		if !o.mayWork(base.Machine, it.Project) {
+			it.Component, it.Place = "", ""
+		}
+		// An id (or alias) another machine's item has is that item's: this
+		// filing gets its own (the same every time, so a resend is one item),
+		// and the id it gave stays the other's.
+		if s.ItemElsewhere(it.ID, base.Machine) {
+			sum := sha256.Sum256([]byte(base.Machine + "\x00" + it.ID))
+			it.ID, foreignID = "dk-"+hex.EncodeToString(sum[:])[:12], true
+		}
+	}
 	// What a helper files is its own: its keys are apart from other agents',
 	// so it can't change, take over, move or close anything of theirs by
 	// filing it again.
@@ -497,8 +668,17 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 			it.DedupeKey = helperKey(helper, it.SessionID, in.Key)
 		}
 	} else if in.Key != "" && !progress {
-		k := keyNorm(in.Key)
+		k := o.agentKey(in.Key, base.Machine)
 		it.DedupeKey = "key:" + it.Project + ":" + k
+		if shared {
+			// Filed before keys were scoped by machine: still this item.
+			legacy := "key:" + it.Project + ":" + keyNorm(in.Key)
+			if _, ok := s.ActiveByKey(it.DedupeKey); !ok {
+				if hit, ok := s.ActiveByKey(legacy); ok && hit.Machine == base.Machine {
+					it.DedupeKey = legacy
+				}
+			}
+		}
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
 			// An older docket scoped keys by folder: when that scope happens to
 			// be this project's name, the old item is this one; give it the project.
@@ -532,24 +712,35 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		return err
 	}
 	// Bookkeeping is best effort: a failure here must never stop ingest.
-	if id != in.ID {
+	if id != in.ID && !foreignID {
 		_ = s.AddAlias(in.ID, id, base.Machine, it.SessionID) // the agent was told in.ID
 	}
 	if explicit != "" {
-		_ = s.EnsureProject(explicit, clip(oneLine(in.NewProject, 200), 200))
+		desc := clip(oneLine(in.NewProject, 200), 200)
+		if o.shared(base.Machine) {
+			desc = "" // every machine's agents read descriptions
+		}
+		_ = s.EnsureProject(explicit, desc)
 		// A project the agent named votes for the folder's default; one the
 		// CLI filled in from that default confirms it.
-		if in.Root != "" {
+		// A shared machine's folders count only for its own projects: they
+		// decide where ideas run and which repository docket clones.
+		if in.Root != "" && o.mayWork(base.Machine, explicit) {
 			_ = s.LearnDir(base.Machine, in.Root, explicit, in.Explicit)
 		}
 	}
-	if in.Root != "" && in.Remote != "" {
+	// A shared machine's repositories are never cloned (docket clones only
+	// from your own machines' remotes), so they aren't recorded.
+	if in.Root != "" && in.Remote != "" && !shared {
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
-	if in.Idea != "" && !progress {
+	if in.Idea != "" && !progress && (!o.shared(base.Machine) || ideaOn(s, in.Idea, base.Machine)) {
 		if err := linkProposal(s, r, in.Idea, id, it.SessionID, base.Machine); err != nil {
 			return err
 		}
+	}
+	if shared {
+		in.Evidence = sharedEvidence(s, id, in.Evidence)
 	}
 	for _, ev := range in.Evidence {
 		if progress {

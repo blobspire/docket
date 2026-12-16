@@ -380,8 +380,8 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	if run != "" && i.SessionName != "" && run != i.SessionName {
 		return false, nil // an earlier run of this idea; the current one is another session
 	}
-	if i.SessionName != "" && i.Machine != "" && machine != i.Machine {
-		return false, nil // not where docket started it
+	if i.Machine != "" && machine != i.Machine && (machine != "" || i.SessionName != "") {
+		return false, nil // docket placed it, or started it, on another machine
 	}
 	if s.CalledOff(Session{ID: sessionID, Idea: ideaID, Run: run}) {
 		return false, nil // it can't take up what was called off

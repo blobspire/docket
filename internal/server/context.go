@@ -59,7 +59,7 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 		// Only what agents filed: docket's own health items aren't theirs to close.
 		if it.Machine == machine && it.Source == "cli" {
 			c.Open = append(c.Open, agentctx.Item{ID: it.ID, Title: it.Title, Kind: it.Kind, Project: it.Project, Urgency: it.Urgency,
-				Key: store.AgentKey(it.DedupeKey), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)})
+				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)})
 		}
 	}
 	var asOf int64
@@ -102,6 +102,14 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 			c.Ideas = append(c.Ideas, agentctx.Idea{ID: i.ID, Project: i.Project, Title: i.Title, Body: clipStr(i.Body, 1500), Note: clipStr(i.Note, 600), CreatedAt: i.CreatedAt})
 			c.AsOf = max(c.AsOf, i.UpdatedAt)
 		}
+	}
+	// The running sessions its agents can message (docket send), on every
+	// machine (a shared one sees fewer). No busy/idle state: the file would
+	// change at every turn.
+	c.Peers, c.Machines = s.contextPeers(machine)
+	if m, ok := s.cfg.Machine(machine); ok && m.Shared {
+		c.Shared = true
+		s.trimShared(machine, &c)
 	}
 	return json.Marshal(c)
 }

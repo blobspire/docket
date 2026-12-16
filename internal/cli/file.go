@@ -61,8 +61,8 @@ const (
 )
 
 var (
-	boolFlags  = map[string]bool{"blocking": true, "physical": true, "all": true}
-	valueFlags = map[string]bool{"options": true, "recommend": true, "why": true, "details": true, "blocks": true, "due": true, "key": true, "evidence": true,
+	boolFlags  = map[string]bool{"blocking": true, "physical": true, "all": true, "json": true}
+	valueFlags = map[string]bool{"machine": true, "options": true, "recommend": true, "why": true, "details": true, "blocks": true, "due": true, "key": true, "evidence": true,
 		"project": true, "new-project": true, "component": true, "place": true, "urgency": true, "expires": true, "idea": true, "record": true, "next": true}
 	// The flags each command takes; anything else is an error, not ignored.
 	fileFlags    = set("options", "recommend", "why", "details", "blocks", "due", "key", "evidence", "project", "new-project", "component", "place", "urgency", "expires", "blocking", "physical", "record")

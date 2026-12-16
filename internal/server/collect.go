@@ -14,11 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/agentctx"
+	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
@@ -26,6 +28,37 @@ import (
 )
 
 const exportBudget = "4000000"
+
+// What one call to a machine may print: plenty for an export page or an
+// evidence file, and a bound on what a machine (above all a shared one) can
+// make the server hold in memory.
+const (
+	maxRemoteOutput = 256 << 20
+	maxSharedOutput = 16 << 20
+)
+
+// capped collects a command's output up to max bytes; past that it stops
+// the command.
+type capped struct {
+	buf    bytes.Buffer
+	max    int
+	over   bool
+	cancel func()
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		if c.cancel != nil {
+			c.cancel()
+		}
+		return 0, errors.New("output too large")
+	}
+	return c.buf.Write(p)
+}
+
+func (c *capped) Bytes() []byte  { return c.buf.Bytes() }
+func (c *capped) String() string { return c.buf.String() }
 
 // remote runs `docket <args>` on a machine: directly for the server's own
 // machine, over the system ssh (so ~/.ssh/config, VPN routes and keys all
@@ -46,15 +79,24 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 			quoted[i] = shellQuote(a)
 		}
 		// The docket path is left unquoted so a leading ~ expands remotely.
+		// No agent or port forwarding: the machine at the other end must not
+		// be able to use the server's keys or reach back through the link.
 		cmd = exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
+			"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
 			m.SSH, m.Docket+" "+strings.Join(quoted, " "))
 	default:
 		return nil, fmt.Errorf("machine %s is a %s machine; the server can't reach it", m.Name, m.Mode)
 	}
 	cmd.Stdin = stdin
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	out, errb := &capped{max: maxRemoteOutput, cancel: cancel}, &capped{max: 1 << 20}
+	if m.Shared {
+		out.max = maxSharedOutput
+	}
+	cmd.Stdout, cmd.Stderr = out, errb
 	if err := cmd.Run(); err != nil {
+		if out.over {
+			return nil, fmt.Errorf("%s sent more than %d MB", m.Name, out.max>>20)
+		}
 		msg := strings.TrimSpace(errb.String())
 		lines := strings.Split(msg, "\n")
 		last := strings.TrimSpace(lines[len(lines)-1])
@@ -159,7 +201,17 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 	if err != nil {
 		return err
 	}
-	for page := 0; page < 100; page++ {
+	pages := 100
+	if m.Shared {
+		// What one pull takes from a shared machine; the rest waits for the
+		// next, and none is taken while docket is still working through a
+		// backlog from it.
+		pages = 10
+	}
+	for page := 0; page < pages; page++ {
+		if m.Shared && s.st.UnprocessedOn(m.Name) >= maxSharedBacklog {
+			break
+		}
 		out, err := s.remote(ctx, m, nil, "spool", "export", "--cursor", cur, "--max", exportBudget)
 		if err != nil {
 			s.st.MachineError(m.Name, err.Error())
@@ -169,6 +221,10 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 		if err != nil {
 			s.st.MachineError(m.Name, err.Error())
 			return err
+		}
+		if m.Shared && len(evs) > maxSharedPage {
+			s.log.Printf("%s: an export page of %d records; taking the first %d", m.Name, len(evs), maxSharedPage)
+			evs = evs[:maxSharedPage]
 		}
 		n, err := s.st.IngestBatch(m.Name, evs, tr.Cursor)
 		if err != nil {
@@ -199,13 +255,34 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 }
 
 // applySessions merges a machine's live-session registry into the store.
+// Bounds on what the server takes from a shared machine: evidence a day,
+// records an export page (a real page of hook records holds a few
+// thousand), and the backlog of its records still to process before it
+// pulls more.
+const (
+	maxSharedBlobsDay = 1 << 30
+	maxSharedPage     = 20000
+	maxSharedBacklog  = 50000
+)
+
 func (s *Server) applySessions(machine string, data []byte) {
 	var live []sessions.Live
 	if json.Unmarshal(data, &live) != nil {
 		return
 	}
 	seen := map[string]bool{}
+	if m, _ := s.cfg.Machine(machine); m.Shared && len(live) > ingest.MaxSharedSessions {
+		live = live[:ingest.MaxSharedSessions] // more than anyone runs: the rest is noise
+	}
 	for _, l := range live {
+		// A registry lists ids its machine wrote: a malformed one, or one
+		// docket knows on another machine, isn't moved here.
+		if !store.SessionIDOK(l.ID) {
+			continue
+		}
+		if owner := s.st.SessionMachine(l.ID); owner != "" && owner != machine {
+			continue
+		}
 		seen[l.ID] = true
 		prev, _, _ := s.st.GetSession(l.ID)
 		patch := store.SessionPatch{Machine: store.Str(machine), Cwd: store.Str(l.Cwd), Name: store.Str(l.Name),
@@ -249,7 +326,7 @@ func (s *Server) applySessions(machine string, data []byte) {
 		}
 	}
 	// Sessions of this machine that the registry no longer lists have exited.
-	known, err := s.st.Sessions(false, 500)
+	known, err := s.st.SessionsOn(machine, false, 5000)
 	if err != nil {
 		s.log.Printf("%s: sessions: %v", machine, err)
 	}
@@ -257,6 +334,9 @@ func (s *Server) applySessions(machine string, data []byte) {
 		if k.Machine == machine && !seen[k.ID] && time.Since(time.Unix(k.LastEventAt, 0)) > 2*time.Minute {
 			s.st.PatchSession(k.ID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
 		}
+	}
+	if m, _ := s.cfg.Machine(machine); m.Shared {
+		s.st.PruneSessions(machine, 4*ingest.MaxSharedSessions) // a bounded history, as its hooks get
 	}
 	s.st.Bump()
 }
@@ -269,8 +349,26 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 	if err != nil {
 		return
 	}
-	for _, sha := range missing {
+	day := "blobbytes:" + m.Name + ":" + time.Now().Format("2006-01-02")
+	for n, sha := range missing {
+		// A shared machine's files: a few a pull, and a daily total, so it
+		// can't fill the server's disk.
+		got, _ := strconv.ParseInt(s.st.Get(day), 10, 64)
+		if m.Shared && (n >= 5 || got >= maxSharedBlobsDay) {
+			break
+		}
 		data, err := s.remote(ctx, m, nil, "spool", "blob", sha)
+		if err != nil && m.Shared {
+			// A failed fetch costs what it sent; one too big costs the most a
+			// call may send, and is gone.
+			cost := int64(len(data))
+			if strings.Contains(err.Error(), "sent more than") {
+				cost = maxSharedOutput
+				s.st.BlobGone(m.Name, sha)
+			}
+			got += cost
+			s.st.Set(day, strconv.FormatInt(got, 10))
+		}
 		if err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)
 			// Gone for good: asking again every pull only repeats this.
@@ -282,6 +380,7 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 		if err := s.saveBlob(sha, bytes.NewReader(data)); err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)
 		}
+		s.st.Set(day, strconv.FormatInt(got+int64(len(data)), 10))
 	}
 }
 
@@ -371,8 +470,18 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			continue
 		}
 		sess, _, _ := s.st.GetSession(d.SessionID)
+		// Another agent's message waits for no resume: the session is running
+		// with docket's hooks, or it isn't delivered.
+		if d.Kind == messageKind && (sess.State == "ended" || !sess.HasPlugin) {
+			why := "that session has ended"
+			if sess.State != "ended" {
+				why = "that session doesn't have docket's plugin, so docket can't reach it"
+			}
+			s.messageUndeliverable(d, why)
+			continue
+		}
 		if why := s.movedOn(sess); why != "" {
-			s.st.DeliveryDropped(d.ID, why)
+			s.dropDelivery(d, why)
 			continue
 		}
 		// A live-only message (feedback, a notice) is for a running session
@@ -410,11 +519,11 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	if have.Rules == "-" {
 		// An older client: send rules when they changed, as before.
 		if v := s.st.Get("rules:version"); v != "" && s.st.Get("rules:sent:"+machine) != v {
-			md := s.RulesMarkdown()
+			md := s.RulesMarkdownFor(machine)
 			reply.Rules = &md
 			s.st.Set("rules:sent:"+machine, v)
 		}
-	} else if md := s.RulesMarkdown(); agentctx.Hash([]byte(md)) != have.Rules {
+	} else if md := s.RulesMarkdownFor(machine); agentctx.Hash([]byte(md)) != have.Rules {
 		reply.Rules = &md
 	}
 	if have.Context != "-" {

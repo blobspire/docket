@@ -36,6 +36,39 @@ type Context struct {
 	Open     []Item            `json:"open,omitempty"`  // this machine's open items only
 	Seen     []string          `json:"seen,omitempty"`  // ids (items, aliases, done/project records) from this machine the server has processed lately
 	Ideas    []Idea            `json:"ideas,omitempty"` // the human's saved ideas, every project (docket ideas)
+	Peers    []Peer            `json:"peers,omitempty"` // running sessions on every machine, for docket send (docket peers)
+	Machines []string          `json:"machines,omitempty"`
+	Shared   bool              `json:"shared,omitempty"` // other people use this machine
+}
+
+// Peer is a running agent session that docket send can reach, on this
+// machine or another one.
+type Peer struct {
+	Machine string `json:"machine"`
+	ID      string `json:"id"`             // the full session id
+	Name    string `json:"name,omitempty"` // its name, as Claude Code shows it ("" if unnamed)
+	Project string `json:"project,omitempty"`
+	Dir     string `json:"dir,omitempty"` // its working folder
+	// Shared: its machine is shared with other people, so what's sent there
+	// lands in files on a computer you don't control alone.
+	Shared bool `json:"shared,omitempty"`
+}
+
+// Ref is the short id docket prints for a session: the first 8 characters.
+func (p Peer) Ref() string {
+	if len(p.ID) > 8 {
+		return p.ID[:8]
+	}
+	return p.ID
+}
+
+// Address is how docket send names this session: machine:name, or
+// machine:ref when it has no name.
+func (p Peer) Address() string {
+	if p.Name != "" {
+		return p.Machine + ":" + p.Name
+	}
+	return p.Machine + ":" + p.Ref()
 }
 
 // Idea is one idea the human dictated and saved for later.
@@ -451,4 +484,101 @@ func (c Context) KeyTarget(k, project string, explicit bool, session string) (It
 		return best, true
 	}
 	return best, pick(func(Item) bool { return true })
+}
+
+// MatchID finds the peers an address names by id alone: a [ref] or a bare
+// id of at least 8 characters, after an optional "<machine>:". Names don't
+// count, so only someone who was given the address can use it.
+func MatchID(peers []Peer, machines []string, to string) []Peer {
+	machine, rest, ref := splitAddress(peers, machines, to)
+	id := ref
+	if id == "" {
+		id = strings.ToLower(rest)
+	}
+	if len(id) < 8 || strings.ContainsAny(id, " \t") {
+		return nil
+	}
+	var out []Peer
+	for _, p := range peers {
+		if (machine == "" || p.Machine == machine) && strings.HasPrefix(p.ID, id) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Reachable is the peers an address can match from a sender: from a machine
+// of your own, a session on a shared machine only by an address that names
+// that machine, so a session there named (or with an id starting) like one
+// of yours can't catch messages meant for it.
+func Reachable(peers []Peer, machines []string, to string, fromShared bool) []Peer {
+	if fromShared {
+		return peers
+	}
+	if m, _, _ := splitAddress(peers, machines, to); m != "" {
+		return peers
+	}
+	out := make([]Peer, 0, len(peers))
+	for _, p := range peers {
+		if !p.Shared {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// splitAddress takes an address apart: the machine (if it starts with a
+// known one and a colon), the rest, and a trailing " [ref]" (lowercased).
+func splitAddress(peers []Peer, machines []string, to string) (machine, rest, ref string) {
+	rest = strings.TrimSpace(to)
+	if m, r, ok := strings.Cut(rest, ":"); ok {
+		known := slices.Clone(machines)
+		for _, p := range peers {
+			known = append(known, p.Machine)
+		}
+		for _, name := range known {
+			if name != "" && strings.EqualFold(strings.TrimSpace(m), name) {
+				machine, rest = name, strings.TrimSpace(r)
+				break
+			}
+		}
+	}
+	if i := strings.LastIndex(rest, " ["); i > 0 && strings.HasSuffix(rest, "]") {
+		ref, rest = strings.ToLower(rest[i+2:len(rest)-1]), strings.TrimSpace(rest[:i])
+	} else if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+		ref, rest = strings.ToLower(rest[1:len(rest)-1]), ""
+	}
+	return machine, rest, ref
+}
+
+// Match finds the peers an address names. An address is a session's name, or
+// its id (the first 6 or more characters will do), either one optionally
+// after "<machine>:" and optionally followed by " [<ref>]" as docket peers
+// prints it. Names are compared without regard to case or surrounding
+// space. When a name and an id both match, the address is ambiguous: a
+// session named like another's id can't capture its messages.
+func Match(peers []Peer, machines []string, to string) []Peer {
+	machine, rest, ref := splitAddress(peers, machines, to)
+	if rest == "" {
+		if len(ref) >= 8 {
+			return MatchID(peers, machines, to)
+		}
+		return nil
+	}
+	var byName, byID []Peer
+	for _, p := range peers {
+		if machine != "" && p.Machine != machine {
+			continue
+		}
+		if ref != "" && !strings.HasPrefix(p.ID, ref) {
+			continue
+		}
+		switch {
+		case p.Name != "" && strings.EqualFold(strings.TrimSpace(p.Name), rest):
+			byName = append(byName, p)
+		case len(rest) >= 6 && strings.HasPrefix(p.ID, strings.ToLower(rest)):
+			byID = append(byID, p)
+		}
+	}
+	return append(byName, byID...)
 }

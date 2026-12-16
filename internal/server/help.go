@@ -1024,6 +1024,7 @@ func (s *Server) helperSpot(ctx context.Context, it store.Item, skip map[string]
 // alertSpot picks where a helper for one of docket's own alerts runs, with
 // docket's code: on the machine the alert is about, else on the server, else
 // (Claude is signed out there) on another machine that can reach it.
+// A shared machine runs it only if docket's project is one of its own.
 func (s *Server) alertSpot(ctx context.Context, it store.Item, skip map[string]string) (spot, string, error) {
 	local, hasLocal := s.localMachine()
 	about := it.Machine
@@ -1038,7 +1039,7 @@ func (s *Server) alertSpot(ctx context.Context, it store.Item, skip map[string]s
 	}
 	home := func(m Machine) (spot, bool) {
 		for _, h := range homes {
-			if h.Machine == m.Name {
+			if h.Machine == m.Name && s.mayWork(m.Name, s.cfg.Ask.DocketProject) {
 				return spot{m: m, dir: h.Dir, kind: "home", about: about}, true
 			}
 		}

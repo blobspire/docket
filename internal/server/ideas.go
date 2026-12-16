@@ -159,10 +159,13 @@ func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body,
 			i.Want = m.Name
 		}
 	}
+	if i.Want != "" && !s.mayWork(i.Want, i.Project) {
+		i.Want = "" // a shared machine takes only its own projects' ideas
+	}
 	var sess store.Session
 	if route == "send" {
 		x, ok, _ := s.st.GetSession(sessionID)
-		if ok && x.HasPlugin && x.State != "ended" {
+		if ok && x.HasPlugin && x.State != "ended" && s.mayWork(x.Machine, i.Project) {
 			sess = x
 		} else {
 			i.Route = "research"
@@ -371,9 +374,18 @@ func (s *Server) failedStarts(id string, since int64) map[string]string {
 // in avoid, which says why each can't take it, and only looks on want, if
 // it's given. A folder of the project on prefer comes first, if that machine
 // is always on. When it says to wait, sp.away is the laptop to wait for, if
-// there is one.
+// there is one. A shared machine takes only its own projects' work.
 func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, want, prefer string) (sp spot, wait bool, err error) {
-	homes, _ := s.st.ProjectHomes(project)
+	if want != "" && !s.mayWork(want, project) {
+		want = "" // never another project's work on a shared machine
+	}
+	all, _ := s.st.ProjectHomes(project)
+	var homes []store.Home
+	for _, h := range all {
+		if s.mayWork(h.Machine, project) {
+			homes = append(homes, h)
+		}
+	}
 	var known []spot // the project's folders, its leads' first
 	for _, l := range s.cfg.Leads {
 		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == project && l.On() {
@@ -401,7 +413,7 @@ func (s *Server) placeProject(ctx context.Context, project string, avoid map[str
 	}
 	remote := ""
 	for _, h := range homes {
-		if cloneableHere(h.Remote) {
+		if s.ownRemote(h) && cloneableHere(h.Remote) {
 			remote = h.Remote
 			break
 		}
@@ -467,6 +479,14 @@ func (s *Server) scratch(local Machine, name string) (spot, error) {
 		return spot{}, err
 	}
 	return spot{m: local, dir: dir, kind: "workspace"}, nil
+}
+
+// ownRemote reports a repository docket may clone for a folder: one one of
+// your own machines reported. A shared machine's (other people use it) is
+// never cloned: the server would run code someone else chose.
+func (s *Server) ownRemote(h store.Home) bool {
+	m, ok := s.cfg.Machine(h.Machine)
+	return ok && !m.Shared
 }
 
 // cloneMark is set in the git config of every clone docket makes. Nothing

@@ -835,7 +835,7 @@ func (s *Server) pageHealth(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, machineRow{Machine: store.Machine{Name: cm.Name}, Mode: cm.Mode, Status: "never seen"})
 		}
 	}
-	sess, _ := s.st.Sessions(false, 200)
+	sess := s.sessionsByMachine(100)
 	quotas, _ := s.st.Quotas()
 	b := s.backupStatus()
 	s.render(w, "health.html", page{Title: "Health", Nav: "health", Machines: rows, Sessions: sess, Quotas: quotas, Spend: s.LeadSpend(7), Backup: &b})
