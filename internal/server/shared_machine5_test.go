@@ -22,10 +22,11 @@ import (
 // Registry-only flood: the sessions table grows without bound; MakeRoom only
 // runs on a hook record with a new id.
 func TestShared5RegistryFlood(t *testing.T) {
+	smallSessionCap(t)
 	e := secSetup(t)
 	for pull := 0; pull < 20; pull++ {
 		var reg []map[string]any
-		for i := 0; i < 300; i++ {
+		for i := 0; i < ingest.MaxSharedSessions; i++ {
 			reg = append(reg, map[string]any{"session_id": fmt.Sprintf("reg-%03d-%04d", pull, i), "pid": 1, "cwd": "/home/c/robots", "name": "x", "kind": "interactive", "status": "idle"})
 		}
 		b, _ := json.Marshal(reg)
@@ -35,7 +36,7 @@ func TestShared5RegistryFlood(t *testing.T) {
 	}
 	var total int
 	e.s.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE machine='lab'`).Scan(&total)
-	if total > 5*maxSharedSessions || liveOn(e, "lab") > maxSharedSessions {
+	if total > 5*ingest.MaxSharedSessions || liveOn(e, "lab") > ingest.MaxSharedSessions {
 		t.Fatalf("after 20 registry pulls: lab rows %d, live %d", total, liveOn(e, "lab"))
 	}
 	r4batch(t, e, "lab", []record.Record{stopRec("hook-new-0001")})
@@ -179,4 +180,12 @@ func TestShared5MessageBypass(t *testing.T) {
 			}
 		}
 	}
+}
+
+// smallSessionCap lowers the shared machines' session cap for one test, so
+// the floods that reach it are small.
+func smallSessionCap(t *testing.T) {
+	old := ingest.MaxSharedSessions
+	ingest.MaxSharedSessions = 30
+	t.Cleanup(func() { ingest.MaxSharedSessions = old })
 }

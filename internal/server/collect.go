@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/agentctx"
+	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
@@ -225,18 +226,14 @@ const (
 	maxSharedBacklog  = 50000
 )
 
-// maxSharedSessions bounds what a shared machine's session registry can
-// list at once.
-const maxSharedSessions = 300
-
 func (s *Server) applySessions(machine string, data []byte) {
 	var live []sessions.Live
 	if json.Unmarshal(data, &live) != nil {
 		return
 	}
 	seen := map[string]bool{}
-	if m, _ := s.cfg.Machine(machine); m.Shared && len(live) > maxSharedSessions {
-		live = live[:maxSharedSessions] // more than anyone runs: the rest is noise
+	if m, _ := s.cfg.Machine(machine); m.Shared && len(live) > ingest.MaxSharedSessions {
+		live = live[:ingest.MaxSharedSessions] // more than anyone runs: the rest is noise
 	}
 	for _, l := range live {
 		// A registry lists ids its machine wrote: a malformed one, or one
@@ -300,7 +297,7 @@ func (s *Server) applySessions(machine string, data []byte) {
 		}
 	}
 	if m, _ := s.cfg.Machine(machine); m.Shared {
-		s.st.PruneSessions(machine, 4*maxSharedSessions) // a bounded history, as its hooks get
+		s.st.PruneSessions(machine, 4*ingest.MaxSharedSessions) // a bounded history, as its hooks get
 	}
 	s.st.Bump()
 }

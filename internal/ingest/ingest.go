@@ -100,9 +100,10 @@ func sharedEvidence(s *store.Store, itemID string, evs []record.Evidence) []reco
 	return out
 }
 
-// maxSharedSessions bounds the running sessions a shared machine can have
-// docket track: more than anyone runs, so the rest is noise.
-const maxSharedSessions = 300
+// MaxSharedSessions bounds the running sessions a shared machine can have
+// docket track: more than anyone runs, so the rest is noise. (A variable
+// only so tests can make the floods that reach it smaller.)
+var MaxSharedSessions = 300
 
 // shared reports a machine other people use: its records are trusted only
 // with what is its own.
@@ -246,7 +247,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	// A shared machine can't make docket track sessions without end: past
 	// the cap, its least recently active session is taken for ended.
 	if shared && sid != "" && !strings.HasPrefix(r.Event, "cli.") && s.SessionMachine(sid) == "" {
-		s.MakeRoomForSession(r.Machine, maxSharedSessions)
+		s.MakeRoomForSession(r.Machine, MaxSharedSessions)
 	}
 	// Nor can it date itself in the future (the newest sessions come first).
 	if now := time.Now().Unix(); at > now {

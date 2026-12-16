@@ -260,7 +260,7 @@ func TestShared3LegacyLabKey(t *testing.T) {
 // ingest works through them before anyone else's.
 func TestShared3IngestFloodDelaysOthers(t *testing.T) {
 	e := secSetup(t)
-	const n = 20000
+	const n = 1000 // five batches: enough to be behind
 	evs := make([]store.RawEvent, 0, n)
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("00000000000000000000%06d", i) // sorts before every real ULID

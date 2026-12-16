@@ -17,6 +17,7 @@ import (
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/cli"
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
@@ -323,7 +324,7 @@ func TestRegistryFloodStaysOnItsMachine(t *testing.T) {
 	for _, p := range e.s.allPeers() {
 		per[p.Machine]++
 	}
-	if per["laptop"] != 1 || per["box"] != 2 || per["lab"] > maxSharedSessions {
+	if per["laptop"] != 1 || per["box"] != 2 || per["lab"] > ingest.MaxSharedSessions {
 		t.Fatalf("peers per machine: %v", per)
 	}
 	l, _ := e.s.cfg.Lead("chief")
@@ -332,7 +333,7 @@ func TestRegistryFloodStaysOnItsMachine(t *testing.T) {
 	}
 	var n int
 	e.s.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE machine='lab'`).Scan(&n)
-	if n > maxSharedSessions {
+	if n > ingest.MaxSharedSessions {
 		t.Fatalf("%d lab sessions stored", n)
 	}
 }

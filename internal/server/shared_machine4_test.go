@@ -267,9 +267,10 @@ func stopRec(sid string) record.Record {
 // R4-S1: 300 sessions the lab makes up lock its real ones out of ingest; and
 // creating and ending them grows the sessions table without bound.
 func TestShared4SessionCapLockoutAndChurn(t *testing.T) {
+	smallSessionCap(t)
 	e := secSetup(t)
 	var recs []record.Record
-	for i := 0; i < 300; i++ {
+	for i := 0; i < ingest.MaxSharedSessions; i++ {
 		recs = append(recs, stopRec(fmt.Sprintf("fake-%04d", i)))
 	}
 	r4batch(t, e, "lab", recs)
@@ -282,7 +283,7 @@ func TestShared4SessionCapLockoutAndChurn(t *testing.T) {
 	// Churn: end all, make 300 more, end them, ...
 	for c := 0; c < 5; c++ {
 		var end, mk []record.Record
-		for i := 0; i < 300; i++ {
+		for i := 0; i < ingest.MaxSharedSessions; i++ {
 			sid := fmt.Sprintf("fake-%d-%04d", c, i)
 			if c == 0 {
 				sid = fmt.Sprintf("fake-%04d", i)
@@ -298,7 +299,7 @@ func TestShared4SessionCapLockoutAndChurn(t *testing.T) {
 	}
 	var total int
 	e.s.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE machine='lab'`).Scan(&total)
-	if liveOn(e, "lab") > 300 || total > 6*300 {
+	if n := ingest.MaxSharedSessions; liveOn(e, "lab") > n || total > 6*n {
 		t.Fatalf("after 5 churn cycles: lab live %d, lab rows in sessions %d", liveOn(e, "lab"), total)
 	}
 }
@@ -315,7 +316,7 @@ func liveOn(e *env, m string) int {
 func TestShared4UnprocessedScaling(t *testing.T) {
 	n, _ := strconv.Atoi(os.Getenv("R4N"))
 	if n == 0 {
-		n = 20000
+		n = 5000
 	}
 	e := secSetup(t)
 	evs := make([]store.RawEvent, 0, n)
