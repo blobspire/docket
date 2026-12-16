@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,9 +22,10 @@ import (
 var CodexEvents = []struct {
 	Name    string
 	Timeout int
+	Context bool // hands answers over as additionalContext
 }{
-	{"SessionStart", 10}, {"UserPromptSubmit", 10}, {"PermissionRequest", 10},
-	{"PostToolUse", 5}, {"Stop", 10}, {"SessionEnd", 10},
+	{"SessionStart", 10, true}, {"UserPromptSubmit", 10, true}, {"PermissionRequest", 10, false},
+	{"PostToolUse", 5, true}, {"Stop", 10, false}, {"SessionEnd", 10, false},
 }
 
 // CodexWriters are the docket commands an agent runs that write to
@@ -41,9 +44,6 @@ func CodexHome(home string) string {
 const rulesHeader = "# Managed by docket (`docket init --agent`; `docket uninstall` removes it).\n# Lets Codex agents file to docket and message other agents from the sandbox.\n"
 
 // isDocketHook reports a hook command docket installed.
-func isDocketHook(cmd string) bool {
-	return strings.Contains(cmd, "docket") && strings.Contains(cmd, " hook ") && strings.Contains(cmd, "--agent codex")
-}
 
 // HasCodex reports Codex set up on this machine (its home folder exists).
 func HasCodex(home string) bool {
@@ -59,33 +59,32 @@ func InstallCodex(home, docket string) (changed bool, err error) {
 		return false, nil
 	}
 	dir := CodexHome(home)
-	path := filepath.Join(dir, "hooks.json")
+	path := hooksPath(dir)
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	doc := map[string]any{}
-	if len(bytes.TrimSpace(old)) > 0 {
-		if err := json.Unmarshal(old, &doc); err != nil {
-			return false, fmt.Errorf("%s isn't valid JSON, so docket left it alone: %v", path, err)
-		}
-	}
-	hooks, _ := doc["hooks"].(map[string]any)
-	if hooks == nil {
-		hooks = map[string]any{}
+	doc, hooks, err := parseHooks(path, old)
+	if err != nil {
+		return false, err
 	}
 	stripDocket(hooks)
 	for _, e := range CodexEvents {
 		groups, _ := hooks[e.Name].([]any)
-		hooks[e.Name] = append(groups, map[string]any{"hooks": []any{map[string]any{
+		h := map[string]any{
 			"type":    "command",
 			"command": shq(docket) + " hook " + e.Name + " --agent codex",
 			"timeout": e.Timeout,
-		}}})
+		}
+		if e.Context {
+			// Codex puts context over 2,500 tokens in a file and shows a
+			// preview: a long message would arrive cut.
+			h["additionalContextLimit"] = 20000
+		}
+		hooks[e.Name] = append(groups, map[string]any{"hooks": []any{h}})
 	}
 	doc["hooks"] = hooks
-	b, _ := json.MarshalIndent(doc, "", "  ")
-	b = append(b, '\n')
+	b := marshal(doc)
 	if !bytes.Equal(b, old) {
 		if len(old) > 0 {
 			os.WriteFile(path+".docket-backup-"+time.Now().Format("20060102-150405"), old, 0o600)
@@ -100,6 +99,10 @@ func InstallCodex(home, docket string) (changed bool, err error) {
 	for _, c := range CodexWriters {
 		fmt.Fprintf(&r, "prefix_rule(pattern=[\"docket\", %q], decision=\"allow\")\n", c)
 	}
+	// Only docket itself: Codex resolves a command to the program it would
+	// run, and without this any program named docket (one the agent wrote
+	// in its workspace) would match.
+	r.WriteString(hostExecutable(docket))
 	rules := filepath.Join(dir, "rules", "docket.rules")
 	if cur, _ := os.ReadFile(rules); string(cur) != r.String() {
 		if err := os.MkdirAll(filepath.Dir(rules), 0o700); err != nil {
@@ -113,23 +116,31 @@ func InstallCodex(home, docket string) (changed bool, err error) {
 	return changed, nil
 }
 
+// hostExecutable pins the name docket to the binary at path (and where its
+// links lead).
+func hostExecutable(path string) string {
+	paths := []string{path}
+	if r, err := filepath.EvalSymlinks(path); err == nil && r != path {
+		paths = append(paths, r)
+	}
+	q := make([]string, len(paths))
+	for i, p := range paths {
+		q[i] = strconv.Quote(p)
+	}
+	return "host_executable(name=\"docket\", paths=[" + strings.Join(q, ", ") + "])\n"
+}
+
 // UninstallCodex takes docket's hooks and rule out of Codex's setup.
 func UninstallCodex(home string) (changed bool, err error) {
 	dir := CodexHome(home)
-	path := filepath.Join(dir, "hooks.json")
+	path := hooksPath(dir)
 	if old, err := os.ReadFile(path); err == nil {
-		doc := map[string]any{}
-		if json.Unmarshal(old, &doc) == nil {
-			if hooks, _ := doc["hooks"].(map[string]any); hooks != nil && stripDocket(hooks) {
-				changed = true
-				if len(hooks) == 0 && len(doc) == 1 {
-					os.Remove(path) // nothing but docket's was there
-				} else {
-					b, _ := json.MarshalIndent(doc, "", "  ")
-					if err := writeFile(path, append(b, '\n')); err != nil {
-						return false, err
-					}
-				}
+		if doc, hooks, err := parseHooks(path, old); err == nil && stripDocket(hooks) {
+			changed = true
+			if len(hooks) == 0 && len(doc) == 1 {
+				os.Remove(path) // nothing but docket's was there
+			} else if err := writeFile(path, marshal(doc)); err != nil {
+				return false, err
 			}
 		}
 	}
@@ -139,11 +150,16 @@ func UninstallCodex(home string) (changed bool, err error) {
 	return changed, nil
 }
 
-// stripDocket removes docket's hooks, and the groups and events left empty.
+// stripDocket removes docket's hooks, and the groups and events that only
+// held docket's.
 func stripDocket(hooks map[string]any) (changed bool) {
 	for ev, v := range hooks {
-		groups, _ := v.([]any)
+		groups, ok := v.([]any)
+		if !ok {
+			continue
+		}
 		var keep []any
+		removed := false
 		for _, g := range groups {
 			gm, _ := g.(map[string]any)
 			hs, _ := gm["hooks"].([]any)
@@ -151,33 +167,89 @@ func stripDocket(hooks map[string]any) (changed bool) {
 			for _, h := range hs {
 				hm, _ := h.(map[string]any)
 				if c, _ := hm["command"].(string); isDocketHook(c) {
-					changed = true
+					changed, removed = true, true
 					continue
 				}
 				left = append(left, h)
 			}
-			if len(left) == 0 && len(hs) > 0 {
-				continue
-			}
-			if gm != nil && len(hs) > 0 {
+			if len(left) < len(hs) {
+				if len(left) == 0 {
+					continue // only docket's
+				}
 				gm["hooks"] = left
 			}
 			keep = append(keep, g)
 		}
-		if len(keep) == 0 {
+		switch {
+		case !removed:
+		case len(keep) == 0:
 			delete(hooks, ev)
-		} else {
+		default:
 			hooks[ev] = keep
 		}
 	}
 	return changed
 }
 
+// docketHook is the command docket writes: the quoted path of a binary named
+// docket, then hook <Event> --agent codex.
+var docketHook = regexp.MustCompile(`^'(?:[^']|'\\'')*/docket' hook [A-Za-z]+ --agent codex$`)
+
+func isDocketHook(cmd string) bool { return docketHook.MatchString(cmd) }
+
+// hooksPath is Codex's hooks.json, or the file it links to (a dotfiles
+// repository's, say), which is where docket's hooks belong.
+func hooksPath(dir string) string {
+	p := filepath.Join(dir, "hooks.json")
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+// parseHooks reads hooks.json: an object, perhaps with a "hooks" object.
+// Anything else is left alone.
+func parseHooks(path string, b []byte) (doc, hooks map[string]any, err error) {
+	if len(bytes.TrimSpace(b)) > 0 {
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return nil, nil, fmt.Errorf("%s isn't valid JSON, so docket left it alone: %v", path, err)
+		}
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	switch h := doc["hooks"].(type) {
+	case nil:
+		hooks = map[string]any{}
+	case map[string]any:
+		hooks = h
+	default:
+		return nil, nil, fmt.Errorf("%s has \"hooks\" that isn't an object, so docket left it alone", path)
+	}
+	return doc, hooks, nil
+}
+
+// marshal writes JSON as people write it (no \u0026 for &).
+func marshal(v any) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	e.Encode(v)
+	return b.Bytes()
+}
+
+// writeFile replaces path atomically, keeping its permissions.
 func writeFile(path string, b []byte) error {
+	mode := os.FileMode(0o600)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
 	tmp := path + ".docket-tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.WriteFile(tmp, b, mode); err != nil {
 		return err
 	}
+	os.Chmod(tmp, mode) // past the umask
 	return os.Rename(tmp, path)
 }
 

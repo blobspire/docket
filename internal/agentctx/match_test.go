@@ -67,3 +67,26 @@ func TestRefsOfTimeOrderedIDs(t *testing.T) {
 		t.Fatalf("a Claude Code ref changed: %s", claude.Ref())
 	}
 }
+
+// The start of a time-ordered id says when its session began: a shared
+// machine could work it out, so it names nothing.
+func TestTimeOrderedIDsArentGuessable(t *testing.T) {
+	ses := Peer{Machine: "laptop", ID: "ses_d82e241e3ffeqKiL7eN2"}
+	v7 := Peer{Machine: "laptop", ID: "019b2a7e-1c3d-7a11-9f00-3c1d2e4f5a6b"}
+	peers := []Peer{ses, v7}
+	for _, to := range []string{"ses_d82e", "ses_d82e241e", "laptop:ses_d82e241e", "019b2a7e", "laptop:[019b2a7e]", "laptop:019b2a7e-1c3d"} {
+		if got := MatchID(peers, []string{"laptop"}, to); len(got) != 0 {
+			t.Errorf("%q matched %v", to, got)
+		}
+		if got := Match(peers, []string{"laptop"}, to); len(got) != 0 {
+			t.Errorf("Match %q matched %v", to, got)
+		}
+	}
+	for _, p := range peers {
+		for _, to := range []string{"laptop:[" + p.Ref() + "]", p.ID, "laptop:" + p.ID} {
+			if got := MatchID(peers, []string{"laptop"}, to); len(got) != 1 || got[0].ID != p.ID {
+				t.Errorf("%q matched %v", to, got)
+			}
+		}
+	}
+}

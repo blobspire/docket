@@ -326,7 +326,7 @@ func mailboxCmd(args []string, stdin io.Reader) error {
 		return err
 	}
 	if sessions.IsOpenCode(d.SessionID) {
-		hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, os.Getenv)
+		hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, d.SessionID)
 	}
 	return nil
 }
@@ -336,6 +336,9 @@ func sessionsCmd(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The server asks this every pull: what OpenCode's service couldn't
+	// take before (it was down) goes now.
+	hook.DeliverOpenCode(mailbox.Box{Dir: config.MailboxDir()}, spool.Spool{Dir: config.SpoolDir()}, nil, "")
 	if live == nil {
 		live = []sessions.Live{}
 	}
@@ -556,6 +559,7 @@ func initCmd(args []string, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
 	} else if changed {
 		fmt.Fprintf(stdout, "docket: Codex sessions report to docket now (hooks in %s, and a rule that lets them run docket's filing commands).\n", filepath.Join(agentsetup.CodexHome(home), "hooks.json"))
+		fmt.Fprintln(stdout, "  Codex runs no hook you haven't trusted: the next time you start codex, it lists docket's hooks; choose to trust them. Until then it can't take answers.")
 	}
 	fmt.Fprint(stdout, "If you haven't yet, install the Claude Code plugin:\n  claude plugin marketplace add blobspire/docket\n  claude plugin install docket@docket\n")
 	return nil
@@ -714,7 +718,7 @@ func syncCmd(args []string, stdout io.Writer) error {
 	if now, err := sessions.List(); err == nil { // as they are now, after this sync's starts and stops
 		hook.WakeIdle(now, box, sp, hook.Paster{}, os.Getenv)
 	}
-	hook.DeliverOpenCode(box, sp, nil, os.Getenv)
+	hook.DeliverOpenCode(box, sp, nil, "")
 	box.GC(7 * 24 * time.Hour)
 	if remotesTaken {
 		sentRemotes()

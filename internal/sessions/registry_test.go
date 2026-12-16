@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/blobspire/docket/internal/procs"
 )
 
 // The test binary stands in for the agent: its process is the hook's
@@ -16,7 +18,7 @@ func testAgent(t *testing.T) string {
 	old := hookParent
 	hookParent = os.Getpid
 	t.Cleanup(func() { hookParent = old })
-	name := strings.ToLower(filepath.Base(comm(os.Getpid())))
+	name := strings.ToLower(filepath.Base(procs.Comm(os.Getpid())))
 	if name == "" {
 		t.Skip("no ps here")
 	}
@@ -84,5 +86,53 @@ func TestHeadlessIsRemembered(t *testing.T) {
 	os.WriteFile(filepath.Join(RegistryDir(), id2+".json"), []byte("{}"), 0o600)
 	if Headless(agent, id2) {
 		t.Fatal("a registered session counted as a job")
+	}
+}
+
+func TestJobCommand(t *testing.T) {
+	for args, want := range map[string]bool{
+		"exec do it":       true,
+		"e do it":          true,
+		"-m o3 exec do it": true,
+		"-c check_for_update_on_startup=false review": true,
+		"":                 false,
+		"resume 019b":      false,
+		"-m exec":          false, // a model named exec
+		"fix the exec bug": false,
+		"-- exec":          false,
+	} {
+		if got := jobCommand(strings.Fields(args)); got != want {
+			t.Errorf("%q: %v", args, got)
+		}
+	}
+}
+
+func TestRegistryRejectsOddEntries(t *testing.T) {
+	agent := testAgent(t)
+	os.MkdirAll(RegistryDir(), 0o700)
+	write := func(name string, l Live) {
+		b, _ := json.Marshal(l)
+		os.WriteFile(filepath.Join(RegistryDir(), name), b, 0o600)
+	}
+	me := os.Getpid()
+	write("019b2a7e-1c3d-7a11-9f00-000000000001.json", Live{ID: "019b2a7e-1c3d-7a11-9f00-000000000001", Agent: "", PID: me})
+	write("other-name-000001.json", Live{ID: "019b2a7e-1c3d-7a11-9f00-000000000002", Agent: agent, PID: me})
+	write("019b2a7e-1c3d-7a11-9f00-000000000003.json", Live{ID: "019b2a7e-1c3d-7a11-9f00-000000000003", Agent: agent, PID: me, Started: "Thu Jan  1 00:00:00 1970"})
+	if got := listOwn(); len(got) != 0 {
+		t.Fatalf("listed %+v", got)
+	}
+}
+
+// A thread once run as a job and later resumed in a terminal is a session.
+func TestHeadlessMarkEndsWithItsJob(t *testing.T) {
+	testAgent(t)
+	id := "019b2a7e-1c3d-7a11-9f00-cccccccccccc"
+	os.MkdirAll(RegistryDir(), 0o700)
+	os.WriteFile(filepath.Join(RegistryDir(), id+".headless"), []byte("999999"), 0o600) // that job is over
+	if Headless("no-such-agent", id) {
+		t.Fatal("still a job")
+	}
+	if _, err := os.Stat(filepath.Join(RegistryDir(), id+".headless")); err == nil {
+		t.Fatal("stale mark kept")
 	}
 }

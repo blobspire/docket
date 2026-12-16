@@ -69,6 +69,9 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The server asks this every pull: what OpenCode's service couldn't
+		// take before (it was down) goes now.
+		hook.DeliverOpenCode(mailbox.Box{Dir: config.MailboxDir()}, spool.Spool{Dir: config.SpoolDir()}, nil, "")
 		if live == nil {
 			live = []sessions.Live{}
 		}
@@ -104,7 +107,7 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 			return nil, err
 		}
 		if sessions.IsOpenCode(d.SessionID) {
-			hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, os.Getenv)
+			hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, d.SessionID)
 		}
 		return nil, nil
 	case "session":

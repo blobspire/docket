@@ -48,7 +48,7 @@ func openCode(stdin []byte, args ...string) ([]byte, error) {
 	if bin == "" {
 		return nil, errors.New("OpenCode isn't installed here")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	st, err := exec.CommandContext(ctx, bin, "service", "status").Output()
 	// "stopped", or the running service's URL.
@@ -76,7 +76,9 @@ func listOpenCode() []Live {
 	if OpenCodeBin() == "" {
 		return nil
 	}
-	b, err := openCode(nil, "api", "session.list", "--param", "limit=100", "--param", "order=desc")
+	// Root sessions only, unarchived: a burst of subagent sessions can't
+	// push a person's out of the newest 100.
+	b, err := openCode(nil, "api", "session.list", "--param", "limit=100", "--param", "order=desc", "--param", "parentID=null", "--param", "archived=false")
 	if err != nil {
 		return nil
 	}
@@ -147,5 +149,11 @@ func SendOpenCode(id, key, text string, wake bool) error {
 		"resume":      wake,
 	})
 	_, err := openCode(nil, "api", "session.synthetic", "--param", "sessionID="+id, "--data", string(body))
+	if err != nil && (strings.Contains(err.Error(), "NotFound") || strings.Contains(err.Error(), "404")) {
+		return ErrGone
+	}
 	return err
 }
+
+// ErrGone: OpenCode has no such session (it was deleted).
+var ErrGone = errors.New("OpenCode has no such session")

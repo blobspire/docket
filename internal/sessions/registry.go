@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/procs"
 )
 
 // Agent CLIs other than Claude Code keep no registry of their running
@@ -37,10 +38,12 @@ func Register(agent, id, cwd, status, tmux string) error {
 			return nil // nothing new: the hot path writes nothing
 		}
 	} else {
-		l = Live{ID: id, Agent: agent, Kind: "interactive", PID: ancestor(agent, hookParent(), 6)}
+		l = Live{ID: id, Agent: agent, Kind: "interactive"}
+		l.PID, _ = procs.Nearest(hookParent(), 6, agent)
 		if l.PID <= 0 {
 			return errors.New("no " + agent + " process found")
 		}
+		l.Started = started(l.PID)
 	}
 	l.Cwd, l.Status, l.Tmux, l.Updated = cwd, status, tmux, time.Now().UnixMilli()
 	b, _ := json.Marshal(l)
@@ -71,13 +74,18 @@ func Headless(agent, id string) bool {
 		return false
 	}
 	mark := filepath.Join(RegistryDir(), id+".headless")
-	if _, err := os.Stat(mark); err == nil {
-		return true
+	// The job that was judged is still running: the same answer. (A thread
+	// a job ran can be resumed later in a terminal: judged again then.)
+	if b, err := os.ReadFile(mark); err == nil {
+		if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 0 && alive(pid) {
+			return true
+		}
+		os.Remove(mark)
 	}
 	if _, err := os.Stat(filepath.Join(RegistryDir(), id+".json")); err == nil {
 		return false
 	}
-	pid := ancestor(agent, hookParent(), 6)
+	pid, _ := procs.Nearest(hookParent(), 6, agent)
 	if pid <= 0 {
 		return false
 	}
@@ -90,12 +98,38 @@ func Headless(agent, id string) bool {
 		return false
 	}
 	noTTY := f[0] == "?" || f[0] == "??" || f[0] == "-"
-	if !noTTY && (len(f) < 3 || f[2] != "exec") {
+	if !noTTY && !jobCommand(f[2:]) {
 		return false
 	}
 	os.MkdirAll(RegistryDir(), 0o700)
-	os.WriteFile(mark, nil, 0o600)
+	os.WriteFile(mark, []byte(strconv.Itoa(pid)), 0o600)
 	return true
+}
+
+// jobCommand reports a Codex command line (its arguments) that runs a job,
+// not a conversation: its subcommand is exec (or e) or review.
+func jobCommand(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return false
+		case strings.HasPrefix(a, "-"):
+			if codexValueFlags[a] {
+				i++ // its value
+			}
+		default:
+			return a == "exec" || a == "e" || a == "review"
+		}
+	}
+	return false
+}
+
+// codexValueFlags are Codex's options that take a separate value.
+var codexValueFlags = map[string]bool{
+	"-c": true, "--config": true, "-m": true, "--model": true, "-p": true, "--profile": true,
+	"-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true, "-C": true, "--cd": true,
+	"-i": true, "--image": true, "--add-dir": true, "--local-provider": true, "--enable": true, "--disable": true,
 }
 
 // listOwn returns the sessions in docket's own registry whose process is
@@ -119,7 +153,9 @@ func listOwn() []Live {
 			continue
 		}
 		var l Live
-		if json.Unmarshal(b, &l) != nil || !idOK.MatchString(l.ID) || l.PID <= 0 || !alive(l.PID) || !strings.Contains(strings.ToLower(comm(l.PID)), l.Agent) {
+		if json.Unmarshal(b, &l) != nil || l.ID+".json" != e.Name() || !idOK.MatchString(l.ID) ||
+			l.Agent == "" || l.Agent == "claude" || l.PID <= 0 || !alive(l.PID) ||
+			!procs.Is(procs.Comm(l.PID), l.Agent) || (l.Started != "" && l.Started != started(l.PID)) {
 			os.Remove(p) // exited (or its pid went to another program)
 			continue
 		}
@@ -128,24 +164,10 @@ func listOwn() []Live {
 	return out
 }
 
-// ancestor is the nearest process up to n levels above pid whose command
-// names agent (a hook runs under the agent, perhaps through a shell).
-func ancestor(agent string, pid, n int) int {
-	for ; pid > 1 && n > 0; n-- {
-		if strings.Contains(strings.ToLower(filepath.Base(comm(pid))), agent) {
-			return pid
-		}
-		out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
-		if err != nil {
-			return 0
-		}
-		pid, _ = strconv.Atoi(strings.TrimSpace(string(out)))
-	}
-	return 0
-}
-
-func comm(pid int) string {
-	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+// started is when a process started, as ps says: with its pid, it names
+// the process, as a pid alone doesn't once it's reused.
+func started(pid int) string {
+	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return ""
 	}

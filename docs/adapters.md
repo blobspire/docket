@@ -17,6 +17,10 @@ What is left out on purpose:
 - **OpenCode on its own server** (`--standalone`, as the offload skill runs it in its sandbox) is out of docket's sight: docket reads only the background service a person's OpenCode uses.
 - docket starts new sessions (for ideas and leads) only with Claude Code.
 
+## Codex's hook trust
+
+Codex runs only hooks you have trusted. The first time you start `codex` after `docket init --agent`, it lists docket's hooks for review: trust them, or Codex sessions won't register with docket or take answers. A session docket resumes in tmux before then would stop at that review. Codex asks again only if the hooks change (a different path to docket, say).
+
 ## Codex's sandbox
 
 In `workspace-write`, Codex's default, commands can write only to the workspace, so `docket ask` couldn't reach docket's spool. docket's rule lets exactly the filing and messaging commands run outside the sandbox (`ask`, `review`, `task`, `issue`, `fyi`, `propose`, `progress`, `add`, `done`, `idea`, `job`, `send`); nothing else of docket's, and nothing else at all. Check it with:

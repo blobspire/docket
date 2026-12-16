@@ -34,6 +34,7 @@ type Live struct {
 	BridgeID string `json:"bridge_id,omitempty"`
 	Version  string `json:"version,omitempty"`
 	Updated  int64  `json:"updated_at,omitempty"`
+	Started  string `json:"started,omitempty"` // when its process started (docket's own registry)
 }
 
 type registryFile struct {

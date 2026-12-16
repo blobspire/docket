@@ -11,7 +11,7 @@ import (
 )
 
 var nameOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,60}$`)
-var idOK = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+var idOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`) // never an option
 var argOK = regexp.MustCompile(`^[A-Za-z0-9_./:=@,+-]{1,200}$`)
 var ideaOK = regexp.MustCompile(`^idea-[a-z0-9]{8}$`)
 

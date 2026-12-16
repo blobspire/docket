@@ -754,6 +754,14 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 		s.st.DeliveryFailed(d.ID, "the session has ended and its folder is unknown")
 		return
 	}
+	if sess.Agent != "" && sess.Agent != "codex" {
+		// OpenCode keeps its sessions in its own service: the answer waits
+		// there for the session's next run. docket never starts one, which
+		// would run under OpenCode's own permissions, not [resume]'s.
+		d.Quiet = true
+		s.mailbox(ctx, m, d)
+		return
+	}
 	if s.cfg.Resume.off() && sess.Idea == "" {
 		// The human reopens it: its SessionStart hook then finds the answer.
 		if sess.HasPlugin {
@@ -761,12 +769,6 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 		} else {
 			s.st.DeliveryFailed(d.ID, "the session has ended, and resuming is off ([resume] in docket.toml)")
 		}
-		return
-	}
-	if sess.Agent != "" && sess.Agent != "codex" {
-		// OpenCode keeps its sessions in its own service, where docket's
-		// plugin hands the answer over once the session runs again.
-		s.mailbox(ctx, m, d)
 		return
 	}
 	name, idea := s.resumeName(sess)

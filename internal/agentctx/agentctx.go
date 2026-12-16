@@ -76,13 +76,20 @@ func timeFirst(id string) bool {
 	return strings.HasPrefix(id, "ses_") || (len(id) == 36 && id[8] == '-' && id[14] == '7')
 }
 
-// RefMatch reports an id that ref (a [ref], or the start of the id) names,
-// regardless of case.
+// RefMatch reports an id that ref names, regardless of case: the whole id,
+// or its start (its end, as printed, for an id that starts with the time it
+// was made, which anyone can guess).
 func RefMatch(id, ref string) bool {
 	if ref == "" || len(ref) > len(id) {
 		return false
 	}
-	return strings.EqualFold(id[:len(ref)], ref) || (timeFirst(id) && len(ref) >= 6 && strings.EqualFold(id[len(id)-len(ref):], ref))
+	if strings.EqualFold(id, ref) {
+		return true
+	}
+	if timeFirst(id) {
+		return len(ref) >= 8 && strings.EqualFold(id[len(id)-len(ref):], ref)
+	}
+	return strings.EqualFold(id[:len(ref)], ref)
 }
 
 // Address is how docket send names this session: machine:name, or

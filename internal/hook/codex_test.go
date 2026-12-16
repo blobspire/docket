@@ -9,6 +9,7 @@ import (
 	"github.com/blobspire/docket/internal/config"
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/record"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
 )
 
@@ -58,7 +59,7 @@ func TestDeliverOpenCode(t *testing.T) {
 	n := DeliverOpenCode(box, sp, func(id, key, text string, wake bool) error {
 		calls = append(calls, call{id, key, wake})
 		return nil
-	}, func(string) string { return "" })
+	}, "")
 	if n != 1 || len(calls) != 2 || box.Pending("ses_abcdefgh12345678") || !box.Pending("claude-session-1234") {
 		t.Fatalf("reached %d, calls %+v", n, calls)
 	}
@@ -73,7 +74,7 @@ func TestDeliverOpenCode(t *testing.T) {
 	}
 	// The service is down: the deliveries wait.
 	box.Put(mailbox.Delivery{ID: "d4", SessionID: "ses_abcdefgh12345678", Nonce: "n4", Text: "later"})
-	DeliverOpenCode(box, sp, func(id, key, text string, wake bool) error { return errSent }, func(string) string { return "" })
+	DeliverOpenCode(box, sp, func(id, key, text string, wake bool) error { return errSent }, "")
 	if !box.Pending("ses_abcdefgh12345678") {
 		t.Fatal("lost a delivery the service didn't take")
 	}
@@ -100,3 +101,86 @@ var errSent = errFake("service down")
 type errFake string
 
 func (e errFake) Error() string { return string(e) }
+
+// Codex drops plain output that looks like JSON, as "[docket …" does.
+func TestCodexPromptAndStartGetJSON(t *testing.T) {
+	for _, ev := range []string{"UserPromptSubmit", "SessionStart"} {
+		t.Setenv("DOCKET_HOME", t.TempDir())
+		box := mailbox.Box{Dir: config.MailboxDir()}
+		box.Put(mailbox.Delivery{ID: "d1", SessionID: "019b-codex-thread", Nonce: "n1", Text: "[docket dk-1 #n1] ship it"})
+		var out bytes.Buffer
+		Run(ev, "codex", strings.NewReader(`{"session_id":"019b-codex-thread"}`), &out, &bytes.Buffer{}, func(string) string { return "" })
+		var got struct {
+			H struct {
+				Event   string `json:"hookEventName"`
+				Context string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.H.Event != ev || !strings.Contains(got.H.Context, "ship it") {
+			t.Fatalf("%s output %q", ev, out.String())
+		}
+	}
+}
+
+func TestCodexQuietAnswerDoesntBlockTheStop(t *testing.T) {
+	t.Setenv("DOCKET_HOME", t.TempDir())
+	box := mailbox.Box{Dir: config.MailboxDir()}
+	box.Put(mailbox.Delivery{ID: "d1", SessionID: "019b-codex-thread", Nonce: "n1", Text: "FYI: done", Quiet: true})
+	var out bytes.Buffer
+	Run("Stop", "codex", strings.NewReader(`{"session_id":"019b-codex-thread"}`), &out, &bytes.Buffer{}, func(string) string { return "" })
+	if out.Len() != 0 || !box.Pending("019b-codex-thread") {
+		t.Fatalf("a quiet answer blocked the stop: %q", out.String())
+	}
+}
+
+// Claude Code's hooks record Claude Code, whatever its environment
+// inherited from a Codex or OpenCode that started its tmux server.
+func TestClaudeHookIgnoresInheritedAgentVars(t *testing.T) {
+	t.Setenv("DOCKET_HOME", t.TempDir())
+	old := record.NearestAgent
+	record.NearestAgent = func() string { return "" } // as in CI: no agent above the test
+	t.Cleanup(func() { record.NearestAgent = old })
+	env := map[string]string{"CODEX_THREAD_ID": "019b-codex-thread", "OPENCODE_SESSION_ID": "ses_abcdefgh12345678"}
+	Run("SessionStart", "claude", strings.NewReader(`{"session_id":"4f1c2d3e-aaaa-4bbb-8ccc-0123456789ab"}`), &bytes.Buffer{}, &bytes.Buffer{}, func(k string) string { return env[k] })
+	recs := spoolRecords(t, spool.Spool{Dir: config.SpoolDir()})
+	if len(recs) != 1 || recs[0].Agent != "claude" || recs[0].SessionID != "4f1c2d3e-aaaa-4bbb-8ccc-0123456789ab" {
+		t.Fatalf("records %+v", recs)
+	}
+}
+
+func TestDeliverOpenCodeGoneAndDown(t *testing.T) {
+	t.Setenv("DOCKET_HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "%7")
+	t.Setenv("DOCKET_LEAD", "lead-x")
+	box := mailbox.Box{Dir: config.MailboxDir()}
+	sp := spool.Spool{Dir: config.SpoolDir()}
+	gone, a, b := "ses_0gonegonegone123", "ses_aaaaaaaa12345678", "ses_bbbbbbbb12345678"
+	for _, sid := range []string{gone, a, b} {
+		box.Put(mailbox.Delivery{ID: "d-" + sid, SessionID: sid, Nonce: "n" + sid[4:10], Text: "x"})
+	}
+	// Only the one session put asks for.
+	var tried []string
+	DeliverOpenCode(box, sp, func(id, key, text string, wake bool) error { tried = append(tried, id); return nil }, a)
+	if len(tried) != 1 || tried[0] != a {
+		t.Fatalf("tried %v", tried)
+	}
+	// A deleted session's deliveries are dropped; a service that's down
+	// stops the sweep and keeps the rest.
+	tried = nil
+	DeliverOpenCode(box, sp, func(id, key, text string, wake bool) error {
+		tried = append(tried, id)
+		if id == gone {
+			return sessions.ErrGone
+		}
+		return errSent
+	}, "")
+	if box.Pending(gone) || !box.Pending(b) || len(tried) > 2 {
+		t.Fatalf("tried %v; gone pending %v, b pending %v", tried, box.Pending(gone), box.Pending(b))
+	}
+	// Receipts aren't the caller's: no pane, no lead.
+	for _, r := range spoolRecords(t, sp) {
+		if r.Agent != "opencode" || r.Lead != "" || strings.Contains(string(r.Payload), "%7") || r.Env["TMUX_PANE"] != "" {
+			t.Fatalf("receipt %+v", r)
+		}
+	}
+}

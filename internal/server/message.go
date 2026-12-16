@@ -347,12 +347,16 @@ func (s *Server) agentMessage(r record.Record) error {
 		target = ms[0]
 	} else {
 		ms := agentctx.Match(byName, s.machineNames(), to)
+		unseen := false
 		if len(ms) == 0 && sm.Shared {
-			ms = agentctx.MatchID(all, s.machineNames(), to)
+			ms, unseen = agentctx.MatchID(all, s.machineNames(), to), true
 		}
 		switch {
 		case len(ms) == 1:
 			target = ms[0]
+		case len(ms) > 1 && unseen:
+			// Sessions outside a shared machine's view: never say which.
+			return refuse("ambiguous", fmt.Sprintf("your docket send to %q wasn't delivered: more than one session goes by that. Send it again with the whole [ref] you were given.", to))
 		case len(ms) > 1:
 			var names []string
 			for _, x := range ms {

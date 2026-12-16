@@ -45,6 +45,7 @@ type input struct {
 	AgentID        string `json:"agent_id"`
 	StopHookActive bool   `json:"stop_hook_active"`
 	LastMessage    string `json:"last_assistant_message"`
+	Source         string `json:"source"`
 }
 
 var sessionIDOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -70,6 +71,12 @@ func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 	}
 	box := mailbox.Box{Dir: config.MailboxDir()}
 	sp := spool.Spool{Dir: config.SpoolDir()}
+	if !record.AgentOK(agent) {
+		agent = "claude"
+	}
+	// The hook knows which CLI runs it; the environment may not (each
+	// CLI's variables reach whatever it starts).
+	getenv = withAgent(getenv, agent)
 	codex := agent == "codex"
 	if codex {
 		// `codex exec` runs a one-off job for a script or another agent:
@@ -77,7 +84,6 @@ func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		if in.AgentID == "" && sessions.Headless("codex", in.SessionID) {
 			return 0, nil
 		}
-		getenv = withAgent(getenv, agent)
 		track(event, in, getenv)
 	}
 
@@ -107,14 +113,26 @@ func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 	switch event {
 	case "SessionStart":
 		bindSession(in.SessionID, getenv)
-		deliverPlain(in.SessionID, box, sp, stdout, getenv, "session_start")
+		if codex {
+			// Codex takes plain output only if it doesn't look like JSON,
+			// and every delivery starts with "[docket".
+			deliver(in.SessionID, box, sp, stdout, getenv, "SessionStart", "session_start")
+		} else {
+			deliverPlain(in.SessionID, box, sp, stdout, getenv, "session_start")
+		}
 	case "UserPromptSubmit":
-		deliverPlain(in.SessionID, box, sp, stdout, getenv, "prompt")
+		if codex {
+			deliver(in.SessionID, box, sp, stdout, getenv, "UserPromptSubmit", "prompt")
+		} else {
+			deliverPlain(in.SessionID, box, sp, stdout, getenv, "prompt")
+		}
 	case "Stop":
 		if in.AgentID != "" || in.SessionID == "" {
 			return 0, nil
 		}
-		if codex && !in.StopHookActive && box.Pending(in.SessionID) {
+		// Blocking a stop makes Codex carry on: only for an answer worth
+		// a turn (a quiet one rides along with the next).
+		if codex && !in.StopHookActive && box.PendingLoud(in.SessionID) {
 			deliverBlock(in.SessionID, box, sp, stdout, getenv)
 		} else if !codex && box.Pending(in.SessionID) {
 			deliver(in.SessionID, box, sp, stdout, getenv, "Stop", "stop")
@@ -144,7 +162,12 @@ func track(event string, in input, getenv func(string) string) {
 	}
 	status := ""
 	switch event {
-	case "SessionStart", "Stop":
+	case "SessionStart":
+		status = "idle"
+		if in.Source == "compact" {
+			status = "busy" // mid-turn
+		}
+	case "Stop":
 		status = "idle"
 	case "UserPromptSubmit", "PostToolUse":
 		status = "busy"

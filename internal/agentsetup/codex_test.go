@@ -81,3 +81,82 @@ func TestInstallCodexLeavesBrokenJSONAlone(t *testing.T) {
 		t.Fatalf("changed: %s", b)
 	}
 }
+
+func TestInstallCodexOddFiles(t *testing.T) {
+	setup := func(t *testing.T, content string) (home, dir, path string) {
+		home = t.TempDir()
+		dir = filepath.Join(home, ".codex")
+		t.Setenv("CODEX_HOME", dir)
+		os.MkdirAll(dir, 0o700)
+		path = filepath.Join(dir, "hooks.json")
+		if content != "" {
+			os.WriteFile(path, []byte(content), 0o644)
+		}
+		return
+	}
+	t.Run("null", func(t *testing.T) {
+		home, _, path := setup(t, "null")
+		if _, err := InstallCodex(home, "/x/docket"); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(path); !strings.Contains(string(b), "hook Stop --agent codex") {
+			t.Fatalf("%s", b)
+		}
+	})
+	t.Run("hooks not an object", func(t *testing.T) {
+		home, _, path := setup(t, `{"hooks":[1,2]}`)
+		if _, err := InstallCodex(home, "/x/docket"); err == nil {
+			t.Fatal("no error")
+		}
+		if b, _ := os.ReadFile(path); string(b) != `{"hooks":[1,2]}` {
+			t.Fatalf("changed: %s", b)
+		}
+	})
+	t.Run("kept as written", func(t *testing.T) {
+		mine := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a && b > c"},{"type":"command","command":"/opt/docket-mirror/relay hook Stop --agent codex"}]}],"PreCompact":[]}}`
+		home, _, path := setup(t, mine)
+		InstallCodex(home, "/x/docket")
+		b, _ := os.ReadFile(path)
+		if !strings.Contains(string(b), `"a && b > c"`) {
+			t.Fatalf("escaped:\n%s", b)
+		}
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
+			t.Fatalf("mode %v", fi.Mode())
+		}
+		UninstallCodex(home)
+		b, _ = os.ReadFile(path)
+		var got, want any
+		json.Unmarshal(b, &got)
+		json.Unmarshal([]byte(mine), &want)
+		if gb, _ := json.Marshal(got); string(gb) != string(must(json.Marshal(want))) {
+			t.Fatalf("after uninstall:\n%s\nwant\n%s", gb, mine)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		home, dir, path := setup(t, "")
+		real := filepath.Join(home, "dotfiles-hooks.json")
+		os.WriteFile(real, []byte(`{"hooks":{}}`), 0o600)
+		os.Symlink(real, path)
+		InstallCodex(home, "/x/docket")
+		if fi, _ := os.Lstat(filepath.Join(dir, "hooks.json")); fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatal("the link was replaced")
+		}
+		if b, _ := os.ReadFile(real); !strings.Contains(string(b), "--agent codex") {
+			t.Fatalf("the linked file: %s", b)
+		}
+	})
+}
+
+func must(b []byte, _ error) []byte { return b }
+
+func TestCodexRuleIsPinnedToDocket(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".codex")
+	t.Setenv("CODEX_HOME", dir)
+	os.MkdirAll(dir, 0o700)
+	InstallCodex(home, "/x/bin/docket")
+	b, _ := os.ReadFile(filepath.Join(dir, "rules", "docket.rules"))
+	if !strings.Contains(string(b), `host_executable(name="docket", paths=["/x/bin/docket"])`) {
+		t.Fatalf("rules:\n%s", b)
+	}
+}

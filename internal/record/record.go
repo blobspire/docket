@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/procs"
 	"github.com/blobspire/docket/internal/ulid"
 )
 
@@ -105,14 +107,19 @@ func AgentOK(a string) bool {
 	return false
 }
 
-// AgentName is the agent CLI a command runs under: DOCKET_AGENT if docket
-// set it, else the CLI whose own session variable is set (Codex's and
-// OpenCode's first: one started from a Claude Code session inherits its
-// variables), else Claude Code.
+// AgentName is the agent CLI a command runs under: DOCKET_AGENT if docket's
+// hook set it, else the nearest agent CLI among the command's ancestor
+// processes (each CLI's variables are inherited by anything it starts, a
+// tmux server included, so they can't say which one is running it), else
+// the CLI whose own session variable is set, else Claude Code.
 func AgentName(getenv func(string) string) string {
+	if a := getenv("DOCKET_AGENT"); AgentOK(a) {
+		return a
+	}
+	if a := NearestAgent(); a != "" {
+		return a
+	}
 	switch {
-	case AgentOK(getenv("DOCKET_AGENT")):
-		return getenv("DOCKET_AGENT")
 	case getenv("CODEX_THREAD_ID") != "":
 		return "codex"
 	case getenv("OPENCODE_SESSION_ID") != "":
@@ -120,6 +127,20 @@ func AgentName(getenv func(string) string) string {
 	}
 	return "claude"
 }
+
+// NearestAgent is the agent CLI nearest above this process ("" if none):
+// looked up once. A variable so tests can say.
+var NearestAgent = func() string {
+	nearestOnce.Do(func() {
+		_, nearest = procs.Nearest(os.Getppid(), 10, Agents...)
+	})
+	return nearest
+}
+
+var (
+	nearestOnce sync.Once
+	nearest     string
+)
 
 // SessionID is the session a command runs in, as its agent CLI tells it:
 // Codex's thread, OpenCode's session, or Claude Code's (DOCKET_SESSION, set

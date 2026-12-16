@@ -144,7 +144,8 @@ func Peers(args []string, stdout io.Writer, getenv func(string) string) error {
 			where = strings.TrimSpace(where + "  " + p.Dir)
 		}
 		if p.Agent != "" {
-			name += " (" + p.Agent + ")"
+			// After the [ref], so the line up to it still works as an address.
+			where = strings.TrimSpace(p.Agent + "  " + where)
 		}
 		fmt.Fprintf(stdout, "%s %s [%s]  %s\n", mark, name, p.Ref(), where)
 	}
