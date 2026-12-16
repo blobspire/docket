@@ -106,7 +106,7 @@ func (s *Server) allPeers() []agentctx.Peer {
 		}
 		per[x.Machine]++
 		m, _ := s.cfg.Machine(x.Machine)
-		out = append(out, agentctx.Peer{Machine: x.Machine, ID: x.ID, Name: cleanLine(x.Name, 100), Project: s.sessionProject(x, dirs),
+		out = append(out, agentctx.Peer{Machine: x.Machine, ID: x.ID, Name: cleanLine(x.Name, 100), Agent: x.Agent, Project: s.sessionProject(x, dirs),
 			Dir: cleanLine(x.Cwd, 200), Shared: m.Shared})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -337,7 +337,7 @@ func (s *Server) agentMessage(r record.Record) error {
 		// altogether.
 		var ms []agentctx.Peer
 		for _, x := range all {
-			if x.ID == p.ToID || (sm.Shared && len(p.ToID) >= 8 && strings.HasPrefix(x.ID, p.ToID)) {
+			if x.ID == p.ToID || (sm.Shared && len(p.ToID) >= 8 && agentctx.RefMatch(x.ID, p.ToID)) {
 				ms = append(ms, x)
 			}
 		}
@@ -347,12 +347,16 @@ func (s *Server) agentMessage(r record.Record) error {
 		target = ms[0]
 	} else {
 		ms := agentctx.Match(byName, s.machineNames(), to)
+		unseen := false
 		if len(ms) == 0 && sm.Shared {
-			ms = agentctx.MatchID(all, s.machineNames(), to)
+			ms, unseen = agentctx.MatchID(all, s.machineNames(), to), true
 		}
 		switch {
 		case len(ms) == 1:
 			target = ms[0]
+		case len(ms) > 1 && unseen:
+			// Sessions outside a shared machine's view: never say which.
+			return refuse("ambiguous", fmt.Sprintf("your docket send to %q wasn't delivered: more than one session goes by that. Send it again with the whole [ref] you were given.", to))
 		case len(ms) > 1:
 			var names []string
 			for _, x := range ms {

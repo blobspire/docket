@@ -1,6 +1,8 @@
 package hook
 
 import (
+	"errors"
+	"os"
 	"time"
 
 	"github.com/blobspire/docket/internal/mailbox"
@@ -52,4 +54,65 @@ func WakeIdle(live []sessions.Live, box mailbox.Box, sp spool.Spool, p Paster, g
 		woke++
 	}
 	return woke
+}
+
+// OpenCodeSender hands text to an OpenCode session (sessions.SendOpenCode).
+type OpenCodeSender func(id, key, text string, wake bool) error
+
+// DeliverOpenCode hands waiting answers and messages to OpenCode sessions
+// through OpenCode's service: no hook of theirs takes them from the mailbox.
+// Loud ones wake an idle session; quiet ones wait for its next run. only
+// limits it to one session ("" for all). It stops at the first failure of
+// the service (down or slow: the rest wait for the next try), and drops what
+// was for a session OpenCode no longer has. It returns how many sessions it
+// reached.
+func DeliverOpenCode(box mailbox.Box, sp spool.Spool, send OpenCodeSender, only string) int {
+	if send == nil {
+		send = sessions.SendOpenCode
+	}
+	reached := 0
+	for _, sid := range box.Sessions() {
+		if (only != "" && sid != only) || !sessions.IsOpenCode(sid) || !box.Pending(sid) {
+			continue
+		}
+		ds, err := box.Claim(sid)
+		if err != nil || len(ds) == 0 {
+			continue
+		}
+		var sent []mailbox.Delivery
+		down := false
+		for i, d := range ds {
+			err := send(sid, d.ID, mailbox.Text([]mailbox.Delivery{d}), !d.Quiet)
+			if errors.Is(err, sessions.ErrGone) {
+				break // left claimed, for the mailbox's GC: nobody to give them to
+			}
+			if err != nil {
+				box.Unclaim(sid, ds[i:]) // next time
+				down = true
+				break
+			}
+			sent = append(sent, d)
+		}
+		if len(sent) > 0 {
+			// Written for the session, not for whoever ran this (its tmux
+			// pane, lead or idea aren't the session's).
+			receipts(sent, sp, openCodeEnv, "opencode")
+			reached++
+		}
+		if down {
+			break
+		}
+	}
+	return reached
+}
+
+// openCodeEnv is the environment OpenCode's receipts are written with.
+func openCodeEnv(k string) string {
+	switch k {
+	case "DOCKET_AGENT":
+		return "opencode"
+	case "USER", "HOME", "DOCKET_HOME", "DOCKET_MACHINE":
+		return os.Getenv(k)
+	}
+	return ""
 }

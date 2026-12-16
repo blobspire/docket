@@ -9,9 +9,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/procs"
 	"github.com/blobspire/docket/internal/ulid"
 )
 
@@ -92,6 +95,73 @@ type Done struct {
 	Note     string `json:"note,omitempty"`
 }
 
+// Agents are the agent CLIs docket works with.
+var Agents = []string{"claude", "codex", "opencode"}
+
+// AgentOK reports one of Agents.
+func AgentOK(a string) bool {
+	for _, x := range Agents {
+		if a == x {
+			return true
+		}
+	}
+	return false
+}
+
+// AgentName is the agent CLI a command runs under: DOCKET_AGENT if docket's
+// hook set it, else the nearest agent CLI among the command's ancestor
+// processes (each CLI's variables are inherited by anything it starts, a
+// tmux server included, so they can't say which one is running it), else
+// the CLI whose own session variable is set, else Claude Code.
+func AgentName(getenv func(string) string) string {
+	if a := getenv("DOCKET_AGENT"); AgentOK(a) {
+		return a
+	}
+	if a := NearestAgent(); a != "" {
+		return a
+	}
+	switch {
+	case getenv("CODEX_THREAD_ID") != "":
+		return "codex"
+	case getenv("OPENCODE_SESSION_ID") != "":
+		return "opencode"
+	}
+	return "claude"
+}
+
+// NearestAgent is the agent CLI nearest above this process ("" if none):
+// looked up once. A variable so tests can say.
+var NearestAgent = func() string {
+	if testing.Testing() {
+		return "" // a test's answer mustn't depend on who runs go test
+	}
+	nearestOnce.Do(func() {
+		_, nearest = procs.Nearest(os.Getppid(), 10, Agents...)
+	})
+	return nearest
+}
+
+var (
+	nearestOnce sync.Once
+	nearest     string
+)
+
+// SessionID is the session a command runs in, as its agent CLI tells it:
+// Codex's thread, OpenCode's session, or Claude Code's (DOCKET_SESSION, set
+// by docket's SessionStart hook, or CLAUDE_CODE_SESSION_ID).
+func SessionID(getenv func(string) string) string {
+	switch AgentName(getenv) {
+	case "codex":
+		return getenv("CODEX_THREAD_ID")
+	case "opencode":
+		return getenv("OPENCODE_SESSION_ID")
+	}
+	if s := getenv("DOCKET_SESSION"); s != "" {
+		return s
+	}
+	return getenv("CLAUDE_CODE_SESSION_ID")
+}
+
 // New starts a record for event with the fields every record shares.
 func New(event string, getenv func(string) string) Record {
 	now := time.Now()
@@ -101,7 +171,7 @@ func New(event string, getenv func(string) string) Record {
 		TS:      now.UTC().Format(time.RFC3339Nano),
 		Machine: config.Machine(),
 		User:    getenv("USER"),
-		Agent:   "claude",
+		Agent:   AgentName(getenv),
 		Event:   event,
 		Lead:    getenv("DOCKET_LEAD"),
 	}

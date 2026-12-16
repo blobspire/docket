@@ -10,7 +10,7 @@ The sheet shows who it's going to, and lets you pick someone else:
 
 1. **The agent you're already talking to** about the item, for a follow-up.
 2. **The agent that filed it**, which has the context. It's woken, or resumed if its session ended.
-3. **A new agent** that docket starts for this item. It's the default when docket filed the item itself (an alert, a proposed rule), and when the filing agent would only leave your question waiting: its session ended and docket doesn't resume it (it's on a laptop, or `[resume]` in the config is off), or its machine is asleep or can't be reached.
+3. **A new agent** that docket starts for this item. It's the default when docket filed the item itself (an alert, a proposed rule), and when the filing agent would only leave your question waiting: its session ended and docket doesn't resume it (it's on a laptop, it's OpenCode's, or `[resume]` in the config is off), or its machine is asleep or can't be reached.
 
 Nothing docket wrote from an email ever goes to a new agent. [Email](#email) says what that covers, and who takes those questions.
 

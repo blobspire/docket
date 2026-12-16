@@ -101,3 +101,29 @@ func TestInstallKeepsALinkedFileLinked(t *testing.T) {
 		t.Fatalf("the linked file wasn't updated:\n%s", b)
 	}
 }
+
+func TestCodexBlockAndCovered(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "AGENTS.md")
+	if Covered(path) {
+		t.Fatal("a missing file is covered")
+	}
+	os.WriteFile(path, []byte("# Mine\nRun the tests.\n"), 0o600)
+	if ch, err := InstallAt(path, CodexBlock("Sam")); !ch || err != nil {
+		t.Fatal(ch, err)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), "read ~/.docket/rules.md") || strings.Contains(string(b), "@~/") || !strings.Contains(string(b), "Run the tests.") {
+		t.Fatalf("AGENTS.md:\n%s", b)
+	}
+	if Covered(path) {
+		t.Fatal("docket's own block counts as someone else's")
+	}
+	if ch, _ := UninstallAt(path); !ch {
+		t.Fatal("not removed")
+	}
+	os.WriteFile(path, []byte("copied: docket ask \"x\" --project p\n"), 0o600)
+	if !Covered(path) {
+		t.Fatal("instructions copied by another tool aren't seen")
+	}
+}

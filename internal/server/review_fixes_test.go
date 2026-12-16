@@ -288,11 +288,11 @@ func TestNoiseFeedbackNeverWakesTheSession(t *testing.T) {
 	getenv := func(k string) string {
 		return map[string]string{"DOCKET_WAIT_POLL": "20ms", "DOCKET_WAIT_MAX": "400ms"}[k]
 	}
-	if code, _ := hook.Run("Wait", strings.NewReader(`{"session_id":"live"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv); code != 0 {
+	if code, _ := hook.Run("Wait", "claude", strings.NewReader(`{"session_id":"live"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv); code != 0 {
 		t.Fatalf("the noise feedback woke the idle session (code %d)", code)
 	}
 	var out bytes.Buffer
-	hook.Run("Stop", strings.NewReader(`{"session_id":"live","last_assistant_message":"ok"}`), &out, &bytes.Buffer{}, getenv)
+	hook.Run("Stop", "claude", strings.NewReader(`{"session_id":"live","last_assistant_message":"ok"}`), &out, &bytes.Buffer{}, getenv)
 	if !strings.Contains(out.String(), "no merged-PR reports") {
 		t.Fatalf("the next turn didn't get the feedback: %q", out.String())
 	}

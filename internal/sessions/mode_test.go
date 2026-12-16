@@ -21,7 +21,7 @@ func TestInMode(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
-	if err := Resume("0123456789", "/", "x", "", "bypassPermissions", "p", "/", nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
+	if err := Resume("claude", "0123456789", "/", "x", "", "bypassPermissions", "p", "/", nil); err == nil || !strings.Contains(err.Error(), "permission mode") {
 		t.Errorf("a mode that turns the checks off: %v", err)
 	}
 }

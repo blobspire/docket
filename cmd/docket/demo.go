@@ -471,7 +471,7 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 				return ""
 			}
 			var out bytes.Buffer
-			hook.Run("PostToolUse", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, env)
+			hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, env)
 			for _, d := range demoDeliveries(out.String()) {
 				later(pace.work, func() {
 					if !d.asks {

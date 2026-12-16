@@ -31,7 +31,7 @@ func getOK(t *testing.T, e *env, path string) string {
 func startAgent(t *testing.T) func(string) string {
 	t.Helper()
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1"})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/vlm","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", "claude", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/vlm","source":"startup"}`), io.Discard, io.Discard, agent)
 	return agent
 }
 

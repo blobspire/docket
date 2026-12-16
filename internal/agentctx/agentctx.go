@@ -45,8 +45,9 @@ type Context struct {
 // machine or another one.
 type Peer struct {
 	Machine string `json:"machine"`
-	ID      string `json:"id"`             // the full session id
-	Name    string `json:"name,omitempty"` // its name, as Claude Code shows it ("" if unnamed)
+	ID      string `json:"id"`              // the full session id
+	Name    string `json:"name,omitempty"`  // its name, as its agent CLI shows it ("" if unnamed)
+	Agent   string `json:"agent,omitempty"` // its agent CLI: "" (Claude Code), "codex" or "opencode"
 	Project string `json:"project,omitempty"`
 	Dir     string `json:"dir,omitempty"` // its working folder
 	// Shared: its machine is shared with other people, so what's sent there
@@ -54,12 +55,41 @@ type Peer struct {
 	Shared bool `json:"shared,omitempty"`
 }
 
-// Ref is the short id docket prints for a session: the first 8 characters.
-func (p Peer) Ref() string {
-	if len(p.ID) > 8 {
-		return p.ID[:8]
+// Ref is the short id docket prints for a session (RefOf).
+func (p Peer) Ref() string { return RefOf(p.ID) }
+
+// RefOf is the short id docket prints for a session: 8 characters of its id,
+// the first, or the last for an id that starts with the time it was made
+// (OpenCode's ses_…, Codex's time-ordered UUIDs), where sessions started
+// close together share the first.
+func RefOf(id string) string {
+	if len(id) <= 8 {
+		return id
 	}
-	return p.ID
+	if timeFirst(id) {
+		return strings.ToLower(id[len(id)-8:])
+	}
+	return id[:8]
+}
+
+func timeFirst(id string) bool {
+	return strings.HasPrefix(id, "ses_") || (len(id) == 36 && id[8] == '-' && id[14] == '7')
+}
+
+// RefMatch reports an id that ref names, regardless of case: the whole id,
+// or its start (its end, as printed, for an id that starts with the time it
+// was made, which anyone can guess).
+func RefMatch(id, ref string) bool {
+	if ref == "" || len(ref) > len(id) {
+		return false
+	}
+	if strings.EqualFold(id, ref) {
+		return true
+	}
+	if timeFirst(id) {
+		return len(ref) >= 8 && strings.EqualFold(id[len(id)-len(ref):], ref)
+	}
+	return strings.EqualFold(id[:len(ref)], ref)
 }
 
 // Address is how docket send names this session: machine:name, or
@@ -500,7 +530,7 @@ func MatchID(peers []Peer, machines []string, to string) []Peer {
 	}
 	var out []Peer
 	for _, p := range peers {
-		if (machine == "" || p.Machine == machine) && strings.HasPrefix(p.ID, id) {
+		if (machine == "" || p.Machine == machine) && RefMatch(p.ID, id) {
 			out = append(out, p)
 		}
 	}
@@ -570,13 +600,13 @@ func Match(peers []Peer, machines []string, to string) []Peer {
 		if machine != "" && p.Machine != machine {
 			continue
 		}
-		if ref != "" && !strings.HasPrefix(p.ID, ref) {
+		if ref != "" && !RefMatch(p.ID, ref) {
 			continue
 		}
 		switch {
 		case p.Name != "" && strings.EqualFold(strings.TrimSpace(p.Name), rest):
 			byName = append(byName, p)
-		case len(rest) >= 6 && strings.HasPrefix(p.ID, strings.ToLower(rest)):
+		case len(rest) >= 6 && RefMatch(p.ID, rest):
 			byID = append(byID, p)
 		}
 	}

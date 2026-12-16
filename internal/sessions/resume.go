@@ -13,7 +13,7 @@ import (
 )
 
 var nameOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,60}$`)
-var idOK = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+var idOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`) // never an option
 var argOK = regexp.MustCompile(`^[A-Za-z0-9_./:=@,+-]{1,200}$`)
 var ideaOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}$`)
 
@@ -36,8 +36,10 @@ func Tmux() string {
 	return "tmux"
 }
 
-// StartOpts describes a Claude Code session docket starts in tmux.
+// StartOpts describes a session docket starts in tmux: Claude Code's, or a
+// Codex session it resumes.
 type StartOpts struct {
+	Agent    string   // "" or "claude"; "codex" only to resume
 	Name     string   // tmux session name (rc-compatible, so `rc <computer>` lists it)
 	Cwd      string   // folder to start in
 	ResumeID string   // optional: resume this conversation
@@ -64,6 +66,12 @@ func Start(o StartOpts) error {
 	if o.Idea != "" && !ideaOK.MatchString(o.Idea) {
 		return fmt.Errorf("bad idea id %q", o.Idea)
 	}
+	if o.Agent == "claude" {
+		o.Agent = ""
+	}
+	if o.Agent != "" && (o.Agent != "codex" || o.ResumeID == "") {
+		return fmt.Errorf("docket starts only Claude Code sessions, and resumes Codex ones (not %q)", o.Agent)
+	}
 	for _, a := range o.Args {
 		if !argOK.MatchString(a) {
 			return fmt.Errorf("unsupported claude argument %q", a)
@@ -81,11 +89,15 @@ func Start(o StartOpts) error {
 	if exec.Command(Tmux(), "has-session", "-t", "="+o.Name).Run() == nil {
 		return fmt.Errorf("a tmux session named %s is already running", o.Name)
 	}
-	claude, err := exec.LookPath("claude")
+	bin := "claude"
+	if o.Agent != "" {
+		bin = o.Agent
+	}
+	claude, err := exec.LookPath(bin)
 	if err != nil {
-		claude = filepath.Join(o.Home, ".local", "bin", "claude")
+		claude = filepath.Join(o.Home, ".local", "bin", bin)
 		if _, err := os.Stat(claude); err != nil {
-			return errors.New("claude isn't installed on this machine")
+			return errors.New(bin + " isn't installed on this machine")
 		}
 	}
 	// Someone is waiting for this one's answer, and a signed-out claude
@@ -137,6 +149,16 @@ func Script(o StartOpts, claude, promptFile, exitedFile string) string {
 		fmt.Fprintf(&b, "export %s=%s DOCKET_RUN=%s\n", env, shq(o.Idea), shq(o.Name))
 	}
 	fmt.Fprintf(&b, "%s", shq(claude))
+	if o.Agent == "codex" {
+		// No update prompt: it would stand between the session and its
+		// first message.
+		fmt.Fprintf(&b, " -c check_for_update_on_startup=false resume %s", shq(o.ResumeID))
+		for _, a := range o.Args {
+			fmt.Fprintf(&b, " %s", shq(a))
+		}
+		fmt.Fprintf(&b, " \"$(cat %s)\"\necho $? > %s\n", shq(promptFile), shq(exitedFile))
+		return b.String()
+	}
 	if o.ResumeID != "" {
 		fmt.Fprintf(&b, " --resume %s", shq(o.ResumeID))
 	}
@@ -216,14 +238,18 @@ func PermissionModeOK(m string) bool {
 	return m == "auto" || m == "default" || m == "acceptEdits" || m == "plan"
 }
 
-// Resume restarts a finished session with prompt as its first message. idea
-// is what docket started it for (its DOCKET_IDEA or DOCKET_HELP), and args
-// are the claude flags it was started with; both are empty for a session
-// docket didn't start. mode is the permission mode it must run in, whatever
-// args says; "" leaves that to args, or is auto without any.
-func Resume(id, cwd, name, idea, mode, prompt, home string, args []string) error {
+// Resume restarts a finished session of agent ("" or "claude", or "codex")
+// with prompt as its first message. idea is what docket started it for (its
+// DOCKET_IDEA or DOCKET_HELP), and args are the claude flags it was started
+// with; both are empty for a session docket didn't start. mode is the
+// permission mode it must run in, whatever args says; "" leaves that to args,
+// or is auto without any. A Codex session keeps its own settings.
+func Resume(agent, id, cwd, name, idea, mode, prompt, home string, args []string) error {
 	if !idOK.MatchString(id) {
 		return fmt.Errorf("bad session id %q", id)
+	}
+	if agent == "codex" {
+		return Start(StartOpts{Agent: agent, Name: name, Cwd: cwd, ResumeID: id, Idea: idea, Prompt: prompt, Home: home})
 	}
 	if mode == "" && len(args) == 0 {
 		mode = "auto"

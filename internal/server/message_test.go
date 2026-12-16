@@ -62,7 +62,7 @@ func (e *env) laptopSync(export string) SyncReply {
 // machine and names it, as Claude Code's registry would.
 func (e *env) startSession(id, name, cwd string) func(string) string {
 	agent := getenv(map[string]string{"DOCKET_SESSION": id})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"`+id+`","cwd":"`+cwd+`","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", "claude", strings.NewReader(`{"session_id":"`+id+`","cwd":"`+cwd+`","source":"startup"}`), io.Discard, io.Discard, agent)
 	e.msgCycle()
 	e.s.st.PatchSession(id, store.SessionPatch{Name: store.Str(name)})
 	return agent
@@ -71,7 +71,7 @@ func (e *env) startSession(id, name, cwd string) func(string) string {
 func mailboxText(t *testing.T, sid string, agent func(string) string) string {
 	t.Helper()
 	var out bytes.Buffer
-	hook.Run("PostToolUse", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, agent)
+	hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, agent)
 	if out.Len() == 0 {
 		return ""
 	}

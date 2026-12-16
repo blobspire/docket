@@ -384,3 +384,27 @@ func TestWhoADictatedQuestionGoesTo(t *testing.T) {
 		t.Fatalf("tried again: %+v", q)
 	}
 }
+
+// An OpenCode session that has ended is never started for a question (it
+// would run under OpenCode's own permissions), so a new agent is the
+// default. (What's sent there anyway waits in OpenCode: agents_test.go.)
+func TestAskingAnEndedOpenCodeSession(t *testing.T) {
+	e := newEnv(t, askCfg)
+	st := e.s.st
+	e.captureStarts()
+	work := t.TempDir()
+	st.SetDir("box", work, "site")
+	st.PatchSession("ses_opencode01", store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str(work), Agent: store.Str("opencode")})
+	e.file(t, "ses_opencode01", record.Item{ID: "dk-opencode1", Kind: "ask", Title: "Ship?", Project: "site"})
+	st.PatchSession("ses_opencode01", store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
+	var offered []string
+	for _, x := range e.s.askTargets(mustItem(t, e, "dk-opencode1")) {
+		offered = append(offered, x.Via)
+		if x.Via == store.ViaOwn && !strings.Contains(x.Detail, "OpenCode") {
+			t.Errorf("its agent: %q", x.Detail)
+		}
+	}
+	if strings.Join(offered, " ") != "new own" {
+		t.Fatalf("offered %v", offered)
+	}
+}

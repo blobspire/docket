@@ -399,6 +399,7 @@ var added = []struct{ table, column, ddl string }{
 	{"project_dirs", "remote", "TEXT NOT NULL DEFAULT ''"},
 	{"project_dirs", "clone", "INTEGER NOT NULL DEFAULT 0"},
 	{"sessions", "idea", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "agent", "TEXT NOT NULL DEFAULT ''"},
 	{"ideas", "reset_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"email_threads", "idea_id", "TEXT NOT NULL DEFAULT ''"},
 	{"email_threads", "idea_status", "TEXT NOT NULL DEFAULT ''"},
@@ -722,14 +723,18 @@ type Session struct {
 	WaitingSince      int64
 	Idea              string // the idea docket started it for (DOCKET_IDEA), or the helper (DOCKET_HELP)
 	Run               string // the name docket started it under (DOCKET_RUN): it outlasts the session's id
+	Agent             string // its agent CLI: "" (Claude Code), "codex" or "opencode"
 }
 
-const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, run`
+const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, run, agent`
 
 func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var x Session
 	var plugin int
-	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Run)
+	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Run, &x.Agent)
+	if x.Agent == "claude" {
+		x.Agent = ""
+	}
 	x.HasPlugin = plugin != 0
 	return x, err
 }
@@ -787,9 +792,9 @@ func (s *Store) GetSession(id string) (Session, bool, error) {
 
 // SessionPatch updates only the fields that are set.
 type SessionPatch struct {
-	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Run *string
-	PID, StartedAt, LastEventAt, EndedAt, WaitingSince                                                                           *int64
-	HasPlugin                                                                                                                    *bool
+	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Run, Agent *string
+	PID, StartedAt, LastEventAt, EndedAt, WaitingSince                                                                                  *int64
+	HasPlugin                                                                                                                           *bool
 }
 
 func Str(s string) *string { return &s }
@@ -807,7 +812,7 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 	var sets []string
 	var args []any
 	add := func(col string, v any) { sets = append(sets, col+"=?"); args = append(args, v) }
-	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "run": p.Run} {
+	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "run": p.Run, "agent": p.Agent} {
 		if v != nil {
 			add(col, *v)
 		}

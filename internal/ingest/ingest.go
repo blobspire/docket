@@ -261,6 +261,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	// Every event refreshes what we know about its session.
 	if sid != "" && !strings.HasPrefix(r.Event, "cli.") && !strings.HasPrefix(r.Event, "backfill.") {
 		patch := store.SessionPatch{Machine: store.Str(r.Machine), LastEventAt: store.Int(at), HasPlugin: store.Bool(true)}
+		if record.AgentOK(r.Agent) {
+			patch.Agent = store.Str(r.Agent)
+		}
 		if cwd != "" {
 			patch.Cwd = store.Str(cwd)
 		}

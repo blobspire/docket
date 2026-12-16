@@ -143,8 +143,12 @@ func Peers(args []string, stdout io.Writer, getenv func(string) string) error {
 		if p.Dir != "" {
 			where = strings.TrimSpace(where + "  " + p.Dir)
 		}
+		if p.Agent != "" {
+			// After the [ref], so the line up to it still works as an address.
+			where = strings.TrimSpace(p.Agent + "  " + where)
+		}
 		fmt.Fprintf(stdout, "%s %s [%s]  %s\n", mark, name, p.Ref(), where)
 	}
-	fmt.Fprintln(stdout, "\nSend one: docket send \"<machine>:<name>\" \"<message>\". On this machine Claude Code's SendMessage works too.\nWhen you leave work on another machine (a queued job, a run folder), leave your address with its [ref] there, so agents there can reach you.")
+	fmt.Fprintln(stdout, "\nSend one: docket send \"<machine>:<name>\" \"<message>\". Claude Code sessions on one account can also use SendMessage.\nWhen you leave work on another machine (a queued job, a run folder), leave your address with its [ref] there, so agents there can reach you.")
 	return nil
 }

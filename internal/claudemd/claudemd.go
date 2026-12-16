@@ -45,9 +45,29 @@ Not docket items: progress updates, merged-PR reports, problems you can fix your
 docket is for reaching ` + person + `, not for keeping the work: keep results and reports in the project, the way it already keeps its records, and file a summary written for them, with ` + "`--record`" + ` saying where the full version is. You and later agents can't read docket back.
 If ` + person + ` is in the conversation with you right now, just ask in chat. File anyway when it would matter if they stepped away (it blocks work beyond this conversation, it's urgent, or it's results they'll want later), and close the item yourself with ` + "`docket done <id>`" + ` once it's settled in chat.
 To file: ` + "`docket ask|task|review|issue \"<title>\" --project <p> --why \"<markdown>\"`" + `. Read the docket skill first (projects, urgency, how to write a title they can scan); ` + "`docket help`" + ` lists the flags. Answers arrive as messages tagged ` + "`[docket dk-…]`" + `.
-To message an agent session on another machine, which SendMessage can't reach when it runs on another claude.ai account: ` + "`docket send \"<machine>:<name>\" \"<message>\"`" + `; ` + "`docket peers`" + ` lists them and your own address.
+To message another agent session (on another machine or claude.ai account, or in Codex or OpenCode, which SendMessage can't reach): ` + "`docket send \"<machine>:<name>\" \"<message>\"`" + `; ` + "`docket peers`" + ` lists them and your own address.
 Approved preferences, and items ` + person + ` marked not worth their time: @~/.docket/rules.md
 ` + end
+}
+
+// CodexBlock is the block for Codex's AGENTS.md, which has no @imports.
+func CodexBlock(person string) string {
+	return strings.Replace(Block(person), "@~/.docket/rules.md", "read ~/.docket/rules.md before filing", 1)
+}
+
+// Covered reports a file that tells agents about docket outside docket's own
+// block (another tool copies Claude Code's instructions there, say), so a
+// block of docket's would say it twice.
+func Covered(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	doc := string(b)
+	if i, j, ok := span(doc); ok {
+		doc = doc[:i] + doc[j:]
+	}
+	return strings.Contains(doc, "docket ask")
 }
 
 // Installed reports whether the managed block is present.
@@ -57,13 +77,15 @@ func Installed() bool {
 }
 
 // Install adds or refreshes the block, backing the file up first.
-func Install(person string) (changed bool, err error) {
-	path := Path()
+func Install(person string) (changed bool, err error) { return InstallAt(Path(), Block(person)) }
+
+// InstallAt adds or refreshes block in the file at path.
+func InstallAt(path, block string) (changed bool, err error) {
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	next := upsert(string(old), Block(person))
+	next := upsert(string(old), block)
 	if next == string(old) {
 		return false, nil
 	}
@@ -77,8 +99,10 @@ func Install(person string) (changed bool, err error) {
 }
 
 // Uninstall removes the block, leaving everything else as it was.
-func Uninstall() (changed bool, err error) {
-	path := Path()
+func Uninstall() (changed bool, err error) { return UninstallAt(Path()) }
+
+// UninstallAt removes the block from the file at path.
+func UninstallAt(path string) (changed bool, err error) {
 	old, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, nil
