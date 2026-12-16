@@ -36,6 +36,12 @@ docket relays decisions between you and agents that can run commands on your mac
 - **A machine speaks only for its own sessions.** The server takes a record's machine from where it collected it. A record that names a session on another machine can't move, end or re-point it, and a message or filing through it is anonymous.
 - **Limits:** 16,000 characters a message; 30 messages an hour from one session and 120 from one machine, refused ones included; 60 an hour to one session.
 
+## Codex and OpenCode
+
+- **Codex's sandbox.** `docket init --agent` adds an exec-policy rule (`~/.codex/rules/docket.rules`) that lets Codex run docket's filing and messaging commands (`ask`, `review`, `task`, `issue`, `fyi`, `propose`, `progress`, `add`, `done`, `idea`, `job`, `send`) outside its sandbox without asking, because the sandbox would keep them from writing docket's spool. Nothing else is allowed: not `docket sync`, `serve`, `session` or `hook`, and no other program. A fooled Codex session could file items or send messages, as a fooled Claude Code session could; it can't answer them.
+- **Codex's hooks** run `docket hook … --agent codex`, the same code as Claude Code's, which reads its payload and writes docket's own files only. Jobs started with `codex exec` (no terminal) are left alone.
+- **OpenCode** is reached only through its background service on the same machine (`opencode api`), which already accepts anything its user runs. docket adds answers and messages to a session as synthetic messages, labelled like every other delivery. A standalone OpenCode server (the offload skill's sandboxed jobs) is never listed or reached.
+
 ## A machine other people use
 
 Mark it `shared = true` in the server's config, with `projects = [...]` for the projects it works on. docket then treats everything from it as possibly written by someone else, and keeps it to what is its own:
