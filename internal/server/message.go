@@ -106,7 +106,7 @@ func (s *Server) allPeers() []agentctx.Peer {
 		}
 		per[x.Machine]++
 		m, _ := s.cfg.Machine(x.Machine)
-		out = append(out, agentctx.Peer{Machine: x.Machine, ID: x.ID, Name: cleanLine(x.Name, 100), Project: s.sessionProject(x, dirs),
+		out = append(out, agentctx.Peer{Machine: x.Machine, ID: x.ID, Name: cleanLine(x.Name, 100), Agent: x.Agent, Project: s.sessionProject(x, dirs),
 			Dir: cleanLine(x.Cwd, 200), Shared: m.Shared})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -337,7 +337,7 @@ func (s *Server) agentMessage(r record.Record) error {
 		// altogether.
 		var ms []agentctx.Peer
 		for _, x := range all {
-			if x.ID == p.ToID || (sm.Shared && len(p.ToID) >= 8 && strings.HasPrefix(x.ID, p.ToID)) {
+			if x.ID == p.ToID || (sm.Shared && len(p.ToID) >= 8 && agentctx.RefMatch(x.ID, p.ToID)) {
 				ms = append(ms, x)
 			}
 		}

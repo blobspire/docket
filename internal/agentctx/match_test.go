@@ -46,3 +46,24 @@ func TestMatchAddresses(t *testing.T) {
 		t.Errorf("an unnamed session's address is %s", a)
 	}
 }
+
+func TestRefsOfTimeOrderedIDs(t *testing.T) {
+	a := Peer{Machine: "box", ID: "ses_d82f8651cffeJQTz5qUyGYaI60"}
+	b := Peer{Machine: "box", ID: "ses_d82f894d4ffer1aIv2eUaiiSxS"}
+	c := Peer{Machine: "box", ID: "019b2a7e-1c3d-7a11-9f00-3c1d2e4f5a6b"}
+	d := Peer{Machine: "box", ID: "019b2a7e-1c3d-7b22-8e00-aabbccddeeff"}
+	if a.Ref() == b.Ref() || c.Ref() == d.Ref() {
+		t.Fatalf("refs collide: %s %s %s %s", a.Ref(), b.Ref(), c.Ref(), d.Ref())
+	}
+	peers := []Peer{a, b, c, d}
+	for _, p := range peers {
+		got := Match(peers, []string{"box"}, "box:["+p.Ref()+"]")
+		if len(got) != 1 || got[0].ID != p.ID {
+			t.Fatalf("[%s] matched %+v", p.Ref(), got)
+		}
+	}
+	claude := Peer{Machine: "box", ID: "4f1c2d3e-aaaa-4bbb-8ccc-0123456789ab"}
+	if claude.Ref() != "4f1c2d3e" {
+		t.Fatalf("a Claude Code ref changed: %s", claude.Ref())
+	}
+}
