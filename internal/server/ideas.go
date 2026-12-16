@@ -392,7 +392,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	hasLocal = hasLocal && allowed(local)
 	remote := ""
 	for _, h := range homes {
-		if s.ownRemote(h) && cloneableHere(h.Remote) && (!filepath.IsAbs(h.Remote) || h.Machine == local.Name) {
+		if s.ownRemote(h) && cloneableHere(h.Remote) {
 			remote = h.Remote
 			break
 		}

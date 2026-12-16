@@ -274,7 +274,8 @@ func TestShared3IngestFloodDelaysOthers(t *testing.T) {
 	if _, err := e.s.st.IngestBatch("box", []store.RawEvent{{ID: "01ZZZZBOXEVENT0000000000", Event: "Stop", SessionID: "box-1", Body: body}}, "b1"); err != nil {
 		t.Fatal(err)
 	}
-	first, _ := e.s.st.Unprocessed(200)
+	o := e.s.ingestOptions()
+	first, _ := e.s.st.Unprocessed(200, o.Own, o.Shared)
 	boxFirst := false
 	for _, ev := range first {
 		boxFirst = boxFirst || ev.Machine == "box"
