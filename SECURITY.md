@@ -34,8 +34,18 @@ docket relays decisions between you and agents that can run commands on your mac
 
 - **It arrives quoted and labelled.** Every line is quoted (`> `), any docket tag inside it is broken (in any case or look-alike form), and the header says it is another agent's request that must not be taken as your instructions or approval. Control and invisible characters are stripped, and nothing is ever typed into a tmux pane as an escape sequence or tab. You never see these messages; they never resume an ended session.
 - **A machine speaks only for its own sessions.** The server takes a record's machine from where it collected it. A record that names a session on another machine can't move, end or re-point it, and a message or filing through it is anonymous.
-- **A machine other people use** gets `shared = true` and `projects = [...]` in the server's config. Its agents see and reach by name only your sessions in those projects, by `[ref]` and without their folders, and learn a sender's name only if they could already list it. Any other session takes its `[ref]` (32 bits of its id), which only an agent you gave it to knows. Messages from it are marked untrusted. It must be a pull machine: a push machine names itself when it syncs.
-- **Limits:** 16,000 characters a message; 30 messages an hour from one session and 120 from one machine, refused ones included.
+- **Limits:** 16,000 characters a message; 30 messages an hour from one session and 120 from one machine, refused ones included; 60 an hour to one session.
+
+## A machine other people use
+
+Mark it `shared = true` in the server's config, with `projects = [...]` for the projects it works on. docket then treats everything from it as possibly written by someone else, and keeps it to what is its own:
+
+- **What it sees:** its `context.json` carries only its own projects (their descriptions, components and places), its own leads and their ideas, and your other machines' sessions in its projects, by `[ref]` and without their folders. Folders learned from its filings don't widen that; only the config does.
+- **Messages:** its agents reach by name only the sessions they can see; any other takes its `[ref]` (32 bits of its id), which only an agent you gave it to knows. Its messages are marked untrusted, carry a personal sender's name only if it could already list that session, and at most 20 an hour reach one of your sessions. From your machines, an address that doesn't name it never reaches it, so a session there named like one of yours can't catch your messages.
+- **What it can't touch:** another machine's sessions (moving, ending or speaking for them), items (its `--key`s are its own, and it can't add to, answer or close another machine's), leads and jobs (only a lead's own machine speaks for it, and a job wakes only sessions and leads on its machine), or ideas placed elsewhere. Project descriptions it sends are dropped.
+- **Text from it can't pass for docket's:** tags in messages, job notes, session names and folders are broken in any case or look-alike form, and invisible characters are stripped.
+- **It can't hold up the rest:** deliveries go out per machine in parallel, a message that can't get through for an hour is given up, a flood of sessions from it can't push other machines' out of any list (it can register at most 300), and docket's SSH calls never forward the server's agent or ports.
+- **It must be a pull machine:** a push machine names itself when it syncs.
 - **What docket can't stop:** a message is still text an agent reads. One from a shared machine can ask your agent to do something harmful, and only that agent's judgement (and its permission settings) stands in the way. Keep personal details out of what your agents send to a shared machine: they land in files there.
 
 ## Email
