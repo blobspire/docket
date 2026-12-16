@@ -50,6 +50,26 @@ Approved preferences, and items ` + person + ` marked not worth their time: @~/.
 ` + end
 }
 
+// CodexBlock is the block for Codex's AGENTS.md, which has no @imports.
+func CodexBlock(person string) string {
+	return strings.Replace(Block(person), "@~/.docket/rules.md", "read ~/.docket/rules.md before filing", 1)
+}
+
+// Covered reports a file that tells agents about docket outside docket's own
+// block (another tool copies Claude Code's instructions there, say), so a
+// block of docket's would say it twice.
+func Covered(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	doc := string(b)
+	if i, j, ok := span(doc); ok {
+		doc = doc[:i] + doc[j:]
+	}
+	return strings.Contains(doc, "docket ask")
+}
+
 // Installed reports whether the managed block is present.
 func Installed() bool {
 	b, err := os.ReadFile(Path())
@@ -57,13 +77,15 @@ func Installed() bool {
 }
 
 // Install adds or refreshes the block, backing the file up first.
-func Install(person string) (changed bool, err error) {
-	path := Path()
+func Install(person string) (changed bool, err error) { return InstallAt(Path(), Block(person)) }
+
+// InstallAt adds or refreshes block in the file at path.
+func InstallAt(path, block string) (changed bool, err error) {
 	old, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	next := upsert(string(old), Block(person))
+	next := upsert(string(old), block)
 	if next == string(old) {
 		return false, nil
 	}
@@ -77,8 +99,10 @@ func Install(person string) (changed bool, err error) {
 }
 
 // Uninstall removes the block, leaving everything else as it was.
-func Uninstall() (changed bool, err error) {
-	path := Path()
+func Uninstall() (changed bool, err error) { return UninstallAt(Path()) }
+
+// UninstallAt removes the block from the file at path.
+func UninstallAt(path string) (changed bool, err error) {
 	old, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return false, nil

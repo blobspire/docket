@@ -535,6 +535,18 @@ func initCmd(args []string, stdout io.Writer) error {
 		if changed {
 			fmt.Fprintf(stdout, "docket: the docket block is in %s. `docket uninstall` takes it out; a file that was already there is backed up next to it.\n", claudemd.Path())
 		}
+		// Codex reads AGENTS.md, unless something else (agent-sync, say)
+		// already copies these instructions there.
+		if home, _ := os.UserHomeDir(); agentsetup.HasCodex(home) {
+			path := filepath.Join(agentsetup.CodexHome(home), "AGENTS.md")
+			if !claudemd.Covered(path) {
+				if changed, err := claudemd.InstallAt(path, claudemd.CodexBlock(p)); err != nil {
+					fmt.Fprintf(stdout, "docket: Codex's AGENTS.md: %v\n", err)
+				} else if changed {
+					fmt.Fprintf(stdout, "docket: the docket block is in %s too, for Codex.\n", path)
+				}
+			}
+		}
 	}
 	home, _ := os.UserHomeDir()
 	if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil {
@@ -571,6 +583,9 @@ func uninstallCmd(stdout io.Writer) error {
 		fmt.Fprintf(stdout, "docket: removed the docket block from %s.\n", claudemd.Path())
 	}
 	home, _ := os.UserHomeDir()
+	if changed, _ := claudemd.UninstallAt(filepath.Join(agentsetup.CodexHome(home), "AGENTS.md")); changed {
+		fmt.Fprintln(stdout, "docket: removed the docket block from Codex's AGENTS.md.")
+	}
 	if changed, err := agentsetup.UninstallCodex(home); err != nil {
 		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
 	} else if changed {

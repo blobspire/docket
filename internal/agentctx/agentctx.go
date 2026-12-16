@@ -45,8 +45,8 @@ type Context struct {
 // machine or another one.
 type Peer struct {
 	Machine string `json:"machine"`
-	ID      string `json:"id"`             // the full session id
-	Name    string `json:"name,omitempty"` // its name, as its agent CLI shows it ("" if unnamed)
+	ID      string `json:"id"`              // the full session id
+	Name    string `json:"name,omitempty"`  // its name, as its agent CLI shows it ("" if unnamed)
 	Agent   string `json:"agent,omitempty"` // its agent CLI: "" (Claude Code), "codex" or "opencode"
 	Project string `json:"project,omitempty"`
 	Dir     string `json:"dir,omitempty"` // its working folder

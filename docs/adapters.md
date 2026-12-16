@@ -10,7 +10,7 @@ docket works with three agent CLIs. Their sessions file to the same queue, get y
 | Answer to a busy session | at its next tool call (hook context) | at its next tool call (hook context), or as it stops (the stop is blocked with the answer, which Codex carries on with) | before its next model call (a synthetic message) |
 | Answer to an idle session | a background waiter wakes it; else typed into its tmux pane | typed into its tmux pane (outside tmux, it waits for the session's next turn) | the service starts it with the answer |
 | Answer to an ended session | resumed in tmux (`claude --resume`) | resumed in tmux (`codex resume`) | waits in the service until the session runs again |
-| Instructions | docket's block in `~/.claude/CLAUDE.md`, and the skill | `~/.codex/AGENTS.md` and `~/.codex/skills` (agent-sync, or copy them) | reads `~/.claude/CLAUDE.md` when it has no `AGENTS.md` of its own |
+| Instructions | docket's block in `~/.claude/CLAUDE.md`, and the skill | docket's block in `~/.codex/AGENTS.md` (left out when that file already tells Codex about docket); the skill if you link it into `~/.codex/skills` | reads `~/.claude/CLAUDE.md` when it has no `AGENTS.md` of its own |
 
 What is left out on purpose:
 - **`codex exec` jobs** (run by a script or another agent, without a terminal) are not tracked or reached: their hooks record nothing. They can still file with `docket ask`.

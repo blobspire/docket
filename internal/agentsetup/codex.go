@@ -45,14 +45,20 @@ func isDocketHook(cmd string) bool {
 	return strings.Contains(cmd, "docket") && strings.Contains(cmd, " hook ") && strings.Contains(cmd, "--agent codex")
 }
 
+// HasCodex reports Codex set up on this machine (its home folder exists).
+func HasCodex(home string) bool {
+	fi, err := os.Stat(CodexHome(home))
+	return err == nil && fi.IsDir()
+}
+
 // InstallCodex adds docket's hooks to Codex's hooks.json (keeping any
 // others, and a backup of the file as it was) and writes docket's rule. It
 // does nothing where Codex isn't set up. docket is the docket binary's path.
 func InstallCodex(home, docket string) (changed bool, err error) {
-	dir := CodexHome(home)
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+	if !HasCodex(home) {
 		return false, nil
 	}
+	dir := CodexHome(home)
 	path := filepath.Join(dir, "hooks.json")
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
