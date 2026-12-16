@@ -359,6 +359,9 @@ func (s *Store) IdeaSessionSeen(ideaID, sessionID, machine, run string) (bool, e
 	if run != "" && i.SessionName != "" && run != i.SessionName {
 		return false, nil // an earlier run of this idea; the current one is another session
 	}
+	if i.Machine != "" && machine != "" && machine != i.Machine {
+		return false, nil // docket placed it on another machine
+	}
 	_, err = s.EditIdea(ideaID, func(i *Idea) error {
 		if i.SessionID != "" {
 			return nil

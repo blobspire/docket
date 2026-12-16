@@ -72,6 +72,12 @@ project, and say where with --record. Neither you nor later agents can read dock
   docket projects                         projects, components and places in use
   docket projects add <name> --why "<one-line description>"   create a project
 
+Messaging another agent (any machine; for agents, not the human):
+  docket send <machine>:<name> "<message>"   message a running session, even one Claude Code's
+      own messaging can't reach (another machine, another claude.ai account). Its reply comes
+      back to you as a message tagged [docket #…]. "-" as the message reads it from stdin.
+  docket peers [--machine <m>] [--json]      the running sessions you can message, and your own address
+
 Ideas the human dictated (docket starts a session per idea; its first message says what to do):
   docket propose "<what you'd build>" --idea <idea-id> --project <p> --why "<markdown>" [--recommend "Save for later"]
       Your plan for the idea, with the options Build it | Save for later. Run it again to revise.
@@ -166,6 +172,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		err = cli.Ideas(rest, stdout, os.Getenv)
 	case cmd == "projects":
 		err = cli.Projects(rest, stdout, os.Getenv)
+	case cmd == "send":
+		err = cli.Send(rest, stdin, stdout, os.Getenv)
+	case cmd == "peers":
+		err = cli.Peers(rest, stdout, os.Getenv)
 	case cmd == "context":
 		if len(rest) != 1 || rest[0] != "put" {
 			err = errors.New("usage: docket context put  (reads ~/.docket/context.json content on stdin)")

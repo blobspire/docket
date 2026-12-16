@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
   processed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_todo ON events(processed, id);
+CREATE INDEX IF NOT EXISTS events_todo_by_machine ON events(processed, machine, id);
 CREATE INDEX IF NOT EXISTS events_by_machine ON events(machine, event, ts);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   nudges INTEGER NOT NULL DEFAULT 0,
   nudge_hits INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS sessions_by_machine ON sessions(machine, last_event_at);
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -398,6 +402,8 @@ var added = []struct{ table, column, ddl string }{
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"ideas", "want", "TEXT NOT NULL DEFAULT ''"},
 	{"ideas", "blocked", "TEXT NOT NULL DEFAULT ''"},
+	{"deliveries", "from_machine", "TEXT NOT NULL DEFAULT ''"},
+	{"deliveries", "from_session", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -628,8 +634,31 @@ func (s *Store) Machines() ([]Machine, error) {
 }
 
 // Unprocessed returns events not yet turned into items, oldest first.
-func (s *Store) Unprocessed(limit int) ([]RawEvent, error) {
-	rows, err := s.DB.Query(`SELECT id, machine, COALESCE(ts,''), COALESCE(event,''), COALESCE(session_id,''), body FROM events WHERE processed=0 ORDER BY id LIMIT ?`, limit)
+//
+// With machines named, those in first go before those in later (shared
+// machines, so that one sending a flood, or ids that sort first, waits
+// behind the others), and any other machine's after both. Within each group
+// events go in id order: the order they happened, across machines too.
+func (s *Store) Unprocessed(limit int, groups ...[]string) ([]RawEvent, error) {
+	for _, g := range groups {
+		var out []RawEvent
+		for _, m := range g {
+			evs, err := s.unprocessed(`WHERE processed=0 AND machine=? ORDER BY id LIMIT ?`, m, limit)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, evs...)
+		}
+		if len(out) > 0 {
+			sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+			return out[:min(limit, len(out))], nil
+		}
+	}
+	return s.unprocessed(`WHERE processed=0 ORDER BY id LIMIT ?`, limit)
+}
+
+func (s *Store) unprocessed(where string, args ...any) ([]RawEvent, error) {
+	rows, err := s.DB.Query(`SELECT id, machine, COALESCE(ts,''), COALESCE(event,''), COALESCE(session_id,''), body FROM events `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -687,6 +716,48 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	return x, err
 }
 
+// sessionIDRe is what a session id may look like: Claude Code's are UUIDs.
+// Anything else (control characters, spaces, a megabyte) is refused.
+var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionIDOK reports a well-formed session id.
+func SessionIDOK(id string) bool { return sessionIDRe.MatchString(id) }
+
+// UnprocessedOn counts a machine's records still to process.
+func (s *Store) UnprocessedOn(machine string) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE processed=0 AND machine=?`, machine).Scan(&n)
+	return n
+}
+
+// MakeRoomForSession keeps a machine to at most max running sessions (one
+// more coming), taking its least recently active ones for ended, and to a
+// bounded history: its oldest ended sessions past 4*max are forgotten.
+func (s *Store) MakeRoomForSession(machine string, max int) {
+	var n, all int
+	s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(COALESCE(state,'') != 'ended'),0) FROM sessions WHERE machine=?`, machine).Scan(&all, &n)
+	if n >= max {
+		s.DB.Exec(`UPDATE sessions SET state='ended', ended_at=? WHERE id IN (
+			SELECT id FROM sessions WHERE machine=? AND COALESCE(state,'') != 'ended' ORDER BY COALESCE(last_event_at,0) LIMIT ?)`, now(), machine, n-max+1)
+	}
+	if all >= 5*max {
+		s.PruneSessions(machine, 4*max)
+	}
+}
+
+// PruneSessions forgets a machine's oldest ended sessions past keep.
+func (s *Store) PruneSessions(machine string, keep int) {
+	s.DB.Exec(`DELETE FROM sessions WHERE id IN (
+		SELECT id FROM sessions WHERE machine=? AND state='ended' ORDER BY COALESCE(last_event_at,0) DESC LIMIT -1 OFFSET ?)`, machine, keep)
+}
+
+// SessionMachine is the machine docket knows a session on ("" if none yet).
+func (s *Store) SessionMachine(id string) string {
+	var m string
+	s.DB.QueryRow(`SELECT COALESCE(machine,'') FROM sessions WHERE id=?`, id).Scan(&m)
+	return m
+}
+
 // GetSession returns the session, or ok=false.
 func (s *Store) GetSession(id string) (Session, bool, error) {
 	x, err := scanSession(s.DB.QueryRow(`SELECT `+sessionCols+` FROM sessions WHERE id=?`, id))
@@ -741,12 +812,18 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 
 // Sessions lists sessions, most recently active first.
 func (s *Store) Sessions(includeEnded bool, limit int) ([]Session, error) {
-	q := `SELECT ` + sessionCols + ` FROM sessions`
+	return s.SessionsOn("", includeEnded, limit)
+}
+
+// SessionsOn is Sessions on one machine ("" for every machine), so one
+// machine with many sessions can't push another's out of the list.
+func (s *Store) SessionsOn(machine string, includeEnded bool, limit int) ([]Session, error) {
+	q := `SELECT ` + sessionCols + ` FROM sessions WHERE (?='' OR machine=?)`
 	if !includeEnded {
-		q += ` WHERE COALESCE(state,'') != 'ended'`
+		q += ` AND COALESCE(state,'') != 'ended'`
 	}
 	q += ` ORDER BY COALESCE(last_event_at,0) DESC LIMIT ?`
-	rows, err := s.DB.Query(q, limit)
+	rows, err := s.DB.Query(q, machine, machine, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1306,21 +1383,57 @@ type Delivery struct {
 	// when the agent's answer was added to the item (0: not yet).
 	Question   string
 	AnsweredAt int64
+	// FromMachine and FromSession are the agent that sent a message (kind
+	// "message", from docket send); Question is then the address it used.
+	FromMachine, FromSession string
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question)
+	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession)
+	return err
+}
+
+// MessagesSince counts the messages (docket send) one session sent since t
+// (unix seconds), delivered or not.
+func (s *Store) MessagesSince(machine, session string, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND from_session=? AND created_at>=?`, machine, session, t).Scan(&n)
+	return n
+}
+
+// MachineMessagesSince counts the messages every session on one machine
+// sent since t, refused ones included.
+func (s *Store) MachineMessagesSince(machine string, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND created_at>=?`, machine, t).Scan(&n)
+	return n
+}
+
+// MessagesTo counts the messages queued for one session since t: from one
+// machine (onlyFrom), or from everyone.
+func (s *Store) MessagesTo(machine, session, from string, onlyFrom bool, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND machine=? AND session_id=? AND (? = 0 OR from_machine=?) AND created_at>=?`,
+		machine, session, boolInt(onlyFrom), from, t).Scan(&n)
+	return n
+}
+
+// RefuseMessage records a message docket didn't pass on (it counts toward
+// the sender's limits, like one it did).
+func (s *Store) RefuseMessage(id, fromMachine, fromSession, to, why string) error {
+	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, error, created_at, kind, question, from_machine, from_session) VALUES (?,'','','','','','dropped',?,?,'message',?,?,?)`,
+		id, why, now(), to, fromMachine, fromSession)
 	return err
 }
 

@@ -577,22 +577,84 @@ func randomNonce() string {
 
 // deliverAll sends pending deliveries (once any hold for an undo is over) and
 // retries unconfirmed ones.
+//
+// Each machine's deliveries go out in turn on their own goroutine, so a
+// machine that is down or slow (every call can take minutes) holds up only
+// its own; a pass waits a little for them, then leaves a slow machine to
+// finish in the background (it's skipped until it has).
 func (s *Server) deliverAll(ctx context.Context) {
 	pending, err := s.st.DueDeliveries()
 	if err != nil {
 		s.log.Printf("deliver: %v", err)
 		return
 	}
+	type job struct {
+		d     store.Delivery
+		retry bool
+	}
+	work := map[string][]job{}
 	for _, d := range pending {
-		s.deliverOne(ctx, d, false)
+		work[d.Machine] = append(work[d.Machine], job{d, false})
 	}
 	sent, _ := s.st.Deliveries("sent")
 	for _, d := range sent {
 		if time.Since(time.Unix(d.SentAt, 0)) > unconfirmedAfter && d.Attempts < 4 {
-			s.deliverOne(ctx, d, true)
+			work[d.Machine] = append(work[d.Machine], job{d, true})
+		}
+	}
+	done := make(chan struct{}, len(work))
+	started := 0
+	for machine, jobs := range work {
+		s.deliverMu.Lock()
+		busy := s.delivering[machine]
+		if !busy {
+			s.delivering[machine] = true
+		}
+		s.deliverMu.Unlock()
+		if busy {
+			continue // an earlier pass is still at it
+		}
+		started++
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					s.log.Printf("deliver to %s: panic: %v", machine, r)
+				}
+				s.deliverMu.Lock()
+				delete(s.delivering, machine)
+				s.deliverMu.Unlock()
+				done <- struct{}{}
+			}()
+			for _, j := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				s.deliverOne(ctx, j.d, j.retry)
+			}
+		}()
+	}
+	wait := time.After(deliverWait)
+	for ; started > 0; started-- {
+		select {
+		case <-done:
+		case <-wait:
+			return
+		case <-ctx.Done():
+			return
 		}
 	}
 }
+
+// deliverWait is how long a delivery pass waits for a slow machine.
+const deliverWait = 20 * time.Second
+
+// An agent's message or a notice is given up after this many failed tries
+// over at least messageGiveUp (an answer is tried until it lands), so a
+// machine that's gone doesn't keep a pile of them retrying.
+const (
+	maxMessageAttempts = 6
+	messageGiveUp      = time.Hour
+)
 
 func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 	m, ok := s.cfg.Machine(d.Machine)
@@ -605,6 +667,19 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		return
 	}
 	sess, _, _ := s.st.GetSession(d.SessionID)
+	// Another agent's message is for a running session: docket never resumes
+	// one for it.
+	if d.Kind == messageKind && (sess.ID == "" || sess.State == "ended") {
+		s.messageUndeliverable(d, "that session has ended")
+		return
+	}
+	if giveUp := d.Attempts >= maxMessageAttempts && time.Since(time.Unix(d.CreatedAt, 0)) > messageGiveUp; giveUp && d.Kind == messageKind {
+		s.messageUndeliverable(d, "docket couldn't reach that session for an hour ("+clipRunes(d.Error, 200)+")")
+		return
+	} else if giveUp && d.Kind == "note" {
+		s.st.DeliveryDropped(d.ID, "gave up: "+clipRunes(d.Error, 200))
+		return
+	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}

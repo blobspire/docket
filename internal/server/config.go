@@ -82,6 +82,14 @@ type Machine struct {
 	Docket   string   `toml:"docket"`
 	Interval Duration `toml:"interval"`
 	Sleepy   bool     `toml:"sleepy"`
+	// Shared marks a machine other people use too (a lab computer). Its
+	// agents see, and reach by name, only your other machines' sessions in
+	// Projects (and its leads' projects), so your personal sessions' names
+	// never land there; any other session takes its [ref]. Only the config
+	// says which projects: folders learned from filings don't count, since
+	// anyone who can steer an agent there could file into any project.
+	Shared   bool     `toml:"shared"`
+	Projects []string `toml:"projects"`
 }
 
 // Lead is one long-running agent responsible for an area of work.
@@ -264,6 +272,14 @@ func LoadConfig(path string) (*Config, error) {
 			}
 		default:
 			return nil, fmt.Errorf("config: machine %s: mode must be local, pull or push", m.Name)
+		}
+		// A push machine names itself when it syncs (with a key that has a
+		// shell on the server): a shared one must be pulled instead.
+		if m.Shared && m.Mode == "push" {
+			return nil, fmt.Errorf("config: machine %s: a shared machine can't be a push machine (it would vouch for its own name); use mode = \"pull\"", m.Name)
+		}
+		if len(m.Projects) > 0 && !m.Shared {
+			return nil, fmt.Errorf("config: machine %s: projects only applies with shared = true", m.Name)
 		}
 		if m.Docket == "" {
 			m.Docket = "~/.local/bin/docket"

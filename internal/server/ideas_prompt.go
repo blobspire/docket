@@ -68,6 +68,9 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 		homes, _ := s.st.ProjectHomes(pr.Name)
 		var hs []string
 		for _, h := range homes {
+			if !s.mayWork(h.Machine, pr.Name) {
+				continue // another project's folder on a shared machine: never a place for its work
+			}
 			st := "always on"
 			if m, ok := s.cfg.Machine(h.Machine); ok && m.Mode == "push" {
 				st = "awake"
@@ -106,12 +109,17 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 	b.WriteString("\n## Sessions running now (last 48 hours)\n")
 	n := 0
 	cutoff := time.Now().Add(-48 * time.Hour).Unix()
-	sessions, _ := s.st.Sessions(false, 300)
+	// Your own machines' sessions first; a shared machine's (other people
+	// use it) only in its own projects, a few, without what they last said.
+	sessions := s.sessionsByMachine(100)
+	sort.SliceStable(sessions, func(i, j int) bool { return !s.isShared(sessions[i].Machine) && s.isShared(sessions[j].Machine) })
 	dirs, _ := s.st.ProjectDirs("")
+	sharedListed := 0
 	for _, x := range sessions {
 		if !x.HasPlugin || x.LastEventAt < cutoff {
 			continue
 		}
+		shared := s.isShared(x.Machine)
 		project := ""
 		if x.Lead != "" {
 			project = s.leadProject(x.Lead)
@@ -139,12 +147,18 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 				what = fmt.Sprintf("working on the idea %q", i.Title)
 			}
 		}
-		name := firstNonEmptyStr(x.Name, filepath.Base(x.Cwd))
+		if shared {
+			if !s.mayWork(x.Machine, project) || sharedListed >= 10 {
+				continue
+			}
+			sharedListed++
+		}
+		name := cleanLine(firstNonEmptyStr(x.Name, filepath.Base(x.Cwd)), 100)
 		fmt.Fprintf(&b, "- session_id %s · project %s · %s · %s · %s", x.ID, firstNonEmptyStr(project, "?"), x.Machine, firstNonEmptyStr(x.State, "?"), name)
 		if what != "" {
 			fmt.Fprintf(&b, " · %s", what)
 		}
-		if m := strings.TrimSpace(x.LastMessage); m != "" {
+		if m := strings.TrimSpace(x.LastMessage); m != "" && !shared {
 			fmt.Fprintf(&b, "\n  last said: %q", clipStr(strings.Join(strings.Fields(m), " "), 300))
 		}
 		b.WriteString("\n")

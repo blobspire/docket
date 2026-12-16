@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/ingest"
+	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
 )
@@ -19,7 +20,7 @@ import (
 
 // leadSession is the lead's most recent session, preferring a live one.
 func (s *Server) leadSession(l Lead) (store.Session, bool) {
-	all, _ := s.st.Sessions(true, 1000)
+	all, _ := s.st.SessionsOn(l.Machine, true, 1000)
 	var best store.Session
 	found := false
 	for _, x := range all {
@@ -120,19 +121,25 @@ func (s *Server) watchJobs(ctx context.Context) {
 				Body:  "It was expected to beat every " + (time.Duration(j.Every) * time.Second).String() + ". Last note: " + j.Note})
 			s.st.Bump()
 			if !hasLead || l.WakesOn("job_stale") {
-				s.wakeFor(ctx, j, l, hasLead, fmt.Sprintf("Job %q has not sent a heartbeat for %s (expected every %s). Check whether it is still running and fix or report it.", j.Name, age(now, j.LastBeatAt), time.Duration(j.Every)*time.Second))
+				s.wakeFor(ctx, j, l, hasLead, fmt.Sprintf("Job %q has not sent a heartbeat for %s (expected every %s). Check whether it is still running and fix or report it.", plain.Line(j.Name), age(now, j.LastBeatAt), time.Duration(j.Every)*time.Second))
 			}
 		case (j.Status == "done" || j.Status == "failed") && j.Notified == "":
 			s.st.SetJobState(j.Scope, j.Name, j.Status, "ended")
 			s.resolveKey(key, "the job ended")
 			if !hasLead || l.WakesOn("job_done") {
-				s.wakeFor(ctx, j, l, hasLead, fmt.Sprintf("Job %q finished: %s.%s", j.Name, j.Status, comment(j.Note)))
+				s.wakeFor(ctx, j, l, hasLead, fmt.Sprintf("Job %q finished: %s.%s", plain.Line(j.Name), j.Status, comment(jobNote(j.Note))))
 			}
 		case j.Status == "running" && j.Notified == "stale":
 			s.st.SetJobState(j.Scope, j.Name, "running", "")
 			s.resolveKey(key, "the job is beating again")
 		}
 	}
+}
+
+// jobNote is a job's last note as docket passes it on: one line, its
+// docket tags broken, so it can't pose as docket's own text.
+func jobNote(note string) string {
+	return plain.Label(note, 500)
 }
 
 // leadPriority is used when ranking a lead's items.
@@ -162,8 +169,13 @@ func (s *Server) leadOf(it store.Item, sess store.Session) string {
 
 // wakeFor tells the session that registered a job, or else its lead.
 func (s *Server) wakeFor(ctx context.Context, j store.Job, l Lead, hasLead bool, text string) {
+	// A job's own machine reported it: its word reaches only that machine's
+	// sessions and leads (ingest takes a lead's name only from its machine).
+	if hasLead && l.Machine != j.Machine {
+		hasLead = false
+	}
 	if j.SessionID != "" {
-		if sess, ok, _ := s.st.GetSession(j.SessionID); ok && sess.State != "ended" {
+		if sess, ok, _ := s.st.GetSession(j.SessionID); ok && sess.State != "ended" && sess.Machine == j.Machine {
 			nonce := randomNonce()
 			s.st.AddDelivery(store.Delivery{ID: ulid.New(time.Now()), Machine: sess.Machine, SessionID: sess.ID, Nonce: nonce, Text: fmt.Sprintf("[docket #%s] %s", nonce, text)})
 			s.kickDeliver()

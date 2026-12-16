@@ -68,6 +68,13 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 
 // linkProposal ties a `docket propose` item to its idea: the idea now waits
 // on the human. A newer proposal replaces the old one.
+// ideaOn reports an idea docket placed on this machine: a shared machine's
+// records touch only those.
+func ideaOn(s *store.Store, id, machine string) bool {
+	i, ok, _ := s.GetIdea(id)
+	return ok && i.Machine != "" && i.Machine == machine
+}
+
 func linkProposal(s *store.Store, ideaID, itemID, sid, machine string) error {
 	if _, ok, err := s.GetIdea(ideaID); err != nil || !ok {
 		return err

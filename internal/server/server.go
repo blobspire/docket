@@ -23,6 +23,8 @@ type Server struct {
 
 	processKick    chan struct{}
 	deliverKick    chan struct{}
+	deliverMu      sync.Mutex
+	delivering     map[string]bool // machines a delivery pass is still working on
 	transcribeKick chan struct{}
 	ideasKick      chan struct{}
 	emailKick      chan struct{}
@@ -53,7 +55,7 @@ func Open(cfg *Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, st: st, log: log.New(os.Stderr, "docket: ", log.LstdFlags),
-		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
+		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), delivering: map[string]bool{}, transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
 		pullKick: map[string]chan struct{}{}, hold: undoHold}
 	for _, m := range cfg.Machines {
 		s.pullKick[m.Name] = make(chan struct{}, 1)
@@ -143,7 +145,7 @@ func (s *Server) Run(ctx context.Context) error {
 		})
 	}
 	loop("ingest", 2*time.Second, s.processKick, func(context.Context) {
-		if n, err := ingest.ProcessWith(s.st, 200, ingest.Options{LeadProject: s.leadProject, SystemProject: s.cfg.SystemProject}); err != nil {
+		if n, err := ingest.ProcessWith(s.st, 200, s.ingestOptions()); err != nil {
 			s.log.Printf("ingest: %v", err)
 		} else if n > 0 {
 			s.kickDeliver()
