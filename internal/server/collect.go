@@ -20,6 +20,7 @@ import (
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/mailbox"
+	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
 	"github.com/blobspire/docket/internal/store"
@@ -248,6 +249,12 @@ func (s *Server) applySessions(machine string, data []byte) {
 		prev, _, _ := s.st.GetSession(l.ID)
 		patch := store.SessionPatch{Machine: store.Str(machine), Cwd: store.Str(l.Cwd), Name: store.Str(l.Name),
 			PID: store.Int(int64(l.PID)), Kind: store.Str(l.Kind)}
+		if record.AgentOK(l.Agent) {
+			patch.Agent = store.Str(l.Agent)
+		}
+		if l.Agent == "codex" || l.Agent == "opencode" {
+			patch.HasPlugin = store.Bool(true) // docket's hooks, or OpenCode's service, take its deliveries
+		}
 		state := l.Status
 		if state == "" {
 			// The registry didn't say: keep what the session's hooks reported

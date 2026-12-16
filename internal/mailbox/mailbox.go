@@ -75,6 +75,18 @@ func (b Box) Put(d Delivery) error {
 }
 
 // Pending reports whether a session has anything waiting.
+// Sessions lists the sessions with an inbox.
+func (b Box) Sessions() []string {
+	ents, _ := os.ReadDir(filepath.Join(b.Dir, "inbox"))
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && safe.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 func (b Box) Pending(sid string) bool {
 	if !safe.MatchString(sid) {
 		return false

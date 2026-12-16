@@ -21,6 +21,7 @@ import (
 	_ "time/tzdata" // dates in the human's time zone even where the system has no zoneinfo
 
 	"github.com/blobspire/docket/internal/agentctx"
+	"github.com/blobspire/docket/internal/agentsetup"
 	"github.com/blobspire/docket/internal/claudemd"
 	"github.com/blobspire/docket/internal/cli"
 	"github.com/blobspire/docket/internal/config"
@@ -140,11 +141,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 				code = 0
 			}
 		}()
-		event := ""
-		if len(rest) > 0 {
-			event = rest[0]
+		event, agent := "", "claude"
+		for i := 0; i < len(rest); i++ {
+			switch {
+			case rest[i] == "--agent" && i+1 < len(rest):
+				agent = rest[i+1]
+				i++
+			case event == "":
+				event = rest[i]
+			}
 		}
-		hc, err := hook.Run(event, stdin, stdout, stderr, os.Getenv)
+		hc, err := hook.Run(event, agent, stdin, stdout, stderr, os.Getenv)
 		if err != nil {
 			fmt.Fprintf(stderr, "docket hook: %v\n", err)
 		}
@@ -314,7 +321,14 @@ func mailboxCmd(args []string, stdin io.Reader) error {
 	if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&d); err != nil {
 		return fmt.Errorf("mailbox put: %w", err)
 	}
-	return mailbox.Box{Dir: config.MailboxDir()}.Put(d)
+	box := mailbox.Box{Dir: config.MailboxDir()}
+	if err := box.Put(d); err != nil {
+		return err
+	}
+	if sessions.IsOpenCode(d.SessionID) {
+		hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, os.Getenv)
+	}
+	return nil
 }
 
 func sessionsCmd(stdout io.Writer) error {
@@ -369,11 +383,12 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		name := fs.String("name", "", "name for the resumed session")
 		idea := fs.String("idea", "", "the idea it was started for")
 		mode := fs.String("permission-mode", "", "Claude Code permission mode (default auto)")
+		agent := fs.String("agent", "claude", "the session's agent CLI: claude or codex")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		home, _ := os.UserHomeDir()
-		return sessions.Resume(*id, *cwd, *name, *idea, *mode, string(text), home)
+		return sessions.Resume(*agent, *id, *cwd, *name, *idea, *mode, string(text), home)
 	case "stop":
 		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -521,8 +536,30 @@ func initCmd(args []string, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "docket: the docket block is in %s. `docket uninstall` takes it out; a file that was already there is backed up next to it.\n", claudemd.Path())
 		}
 	}
+	home, _ := os.UserHomeDir()
+	if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil {
+		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
+	} else if changed {
+		fmt.Fprintf(stdout, "docket: Codex sessions report to docket now (hooks in %s, and a rule that lets them run docket's filing commands).\n", filepath.Join(agentsetup.CodexHome(home), "hooks.json"))
+	}
 	fmt.Fprint(stdout, "If you haven't yet, install the Claude Code plugin:\n  claude plugin marketplace add blobspire/docket\n  claude plugin install docket@docket\n")
 	return nil
+}
+
+// docketPath is the docket binary hooks should run: the installed one, or
+// this one.
+func docketPath(home string) string {
+	p := filepath.Join(home, ".local", "bin", "docket")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	if exe, err := os.Executable(); err == nil {
+		if r, err := filepath.EvalSymlinks(exe); err == nil {
+			return r
+		}
+		return exe
+	}
+	return "docket"
 }
 
 func uninstallCmd(stdout io.Writer) error {
@@ -534,6 +571,11 @@ func uninstallCmd(stdout io.Writer) error {
 		fmt.Fprintf(stdout, "docket: removed the docket block from %s.\n", claudemd.Path())
 	}
 	home, _ := os.UserHomeDir()
+	if changed, err := agentsetup.UninstallCodex(home); err != nil {
+		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
+	} else if changed {
+		fmt.Fprintln(stdout, "docket: removed docket's hooks and rule from Codex.")
+	}
 	fmt.Fprint(stdout, "To remove the plugin too: claude plugin uninstall docket@docket\nStill here, and yours to delete:\n")
 	for _, p := range [][2]string{
 		{config.Home(), "what this machine's agents recorded (prompts included), and the mailbox"},
@@ -654,6 +696,7 @@ func syncCmd(args []string, stdout io.Writer) error {
 	if now, err := sessions.List(); err == nil { // as they are now, after this sync's starts and stops
 		hook.WakeIdle(now, box, sp, hook.Paster{}, os.Getenv)
 	}
+	hook.DeliverOpenCode(box, sp, nil, os.Getenv)
 	box.GC(7 * 24 * time.Hour)
 	if remotesTaken {
 		sentRemotes()

@@ -53,3 +53,39 @@ func WakeIdle(live []sessions.Live, box mailbox.Box, sp spool.Spool, p Paster, g
 	}
 	return woke
 }
+
+// OpenCodeSender hands text to an OpenCode session (sessions.SendOpenCode).
+type OpenCodeSender func(id, key, text string, wake bool) error
+
+// DeliverOpenCode hands waiting answers and messages to OpenCode sessions
+// through OpenCode's service: no hook of theirs takes them from the mailbox.
+// Loud ones wake an idle session; quiet ones wait for its next run. It
+// returns how many sessions it reached.
+func DeliverOpenCode(box mailbox.Box, sp spool.Spool, send OpenCodeSender, getenv func(string) string) int {
+	if send == nil {
+		send = sessions.SendOpenCode
+	}
+	reached := 0
+	for _, sid := range box.Sessions() {
+		if !sessions.IsOpenCode(sid) || !box.Pending(sid) {
+			continue
+		}
+		ds, err := box.Claim(sid)
+		if err != nil || len(ds) == 0 {
+			continue
+		}
+		var sent []mailbox.Delivery
+		for i, d := range ds {
+			if err := send(sid, d.ID, mailbox.Text([]mailbox.Delivery{d}), !d.Quiet); err != nil {
+				box.Unclaim(sid, ds[i:]) // the service is down: next time
+				break
+			}
+			sent = append(sent, d)
+		}
+		if len(sent) > 0 {
+			receipts(sent, sp, withAgent(getenv, "opencode"), "opencode")
+			reached++
+		}
+	}
+	return reached
+}

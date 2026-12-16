@@ -763,8 +763,17 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 		}
 		return
 	}
+	if sess.Agent != "" && sess.Agent != "codex" {
+		// OpenCode keeps its sessions in its own service, where docket's
+		// plugin hands the answer over once the session runs again.
+		s.mailbox(ctx, m, d)
+		return
+	}
 	name, idea := s.resumeName(sess)
 	args := []string{"session", "resume", "--id", d.SessionID, "--cwd", sess.Cwd, "--name", name}
+	if sess.Agent == "codex" {
+		args = append(args, "--agent", "codex")
+	}
 	if pm := s.cfg.Resume.PermissionMode; pm != "auto" { // an older docket there doesn't know the flag
 		args = append(args, "--permission-mode", pm)
 	}

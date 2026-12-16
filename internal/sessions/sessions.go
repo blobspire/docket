@@ -1,6 +1,7 @@
-// Package sessions reads Claude Code's live-session registry on this machine
-// (~/.claude/sessions/<pid>.json) and can type into a session's tmux pane
-// when no hook can deliver to it (sessions started before docket's plugin).
+// Package sessions reads the live sessions on this machine (Claude Code's
+// registry in ~/.claude/sessions/<pid>.json, and the one docket's hooks keep
+// for other agent CLIs) and can type into a session's tmux pane when no hook
+// can deliver to it.
 package sessions
 
 import (
@@ -19,8 +20,9 @@ import (
 	"time"
 )
 
-// Live is one running Claude Code session.
+// Live is one running agent session.
 type Live struct {
+	Agent    string `json:"agent,omitempty"` // "" is Claude Code
 	PID      int    `json:"pid"`
 	ID       string `json:"session_id"`
 	Cwd      string `json:"cwd"`
@@ -58,14 +60,14 @@ func registryDir() string {
 
 // List returns the sessions whose process is still alive.
 func List() ([]Live, error) {
+	out := append(listOwn(), listOpenCode()...)
 	ents, err := os.ReadDir(registryDir())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return out, nil
 	}
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	var out []Live
 	for _, e := range ents {
 		if !strings.HasSuffix(e.Name(), ".json") {
 			continue
@@ -102,9 +104,9 @@ var paneRe = regexp.MustCompile(`^%[0-9]+$`)
 // ErrUnsafe means typing into the pane now could interfere with a person.
 var ErrUnsafe = errors.New("unsafe to type into the pane")
 
-// SendTmux pastes text into a Claude Code session's tmux pane and presses
-// Enter, but only when it is safe: the pane runs Claude Code, nobody is
-// attached to its tmux session, and the input line is empty.
+// SendTmux pastes text into an agent session's tmux pane (Claude Code or
+// Codex) and presses Enter, but only when it is safe: the pane runs the
+// agent, nobody is attached to its tmux session, and the input line is empty.
 func SendTmux(pane, text string) error {
 	// A control character typed into the pane is a key press (an escape
 	// sequence could end the bracketed paste and press Shift+Tab or Esc in
@@ -131,8 +133,9 @@ func SendTmux(pane, text string) error {
 }
 
 // CheckTmux reports whether typing into the pane now is safe: the pane runs
-// Claude Code in the foreground, nobody is attached to its tmux session, and
-// the input line is empty. A nil error means a paste would go ahead.
+// Claude Code or Codex in the foreground, nobody is attached to its tmux
+// session, and the input line is empty. A nil error means a paste would go
+// ahead.
 func CheckTmux(pane string) error {
 	if !paneRe.MatchString(pane) {
 		return fmt.Errorf("bad pane id %q", pane)
@@ -164,7 +167,7 @@ func CheckTmux(pane string) error {
 		return fmt.Errorf("ps: %w", err)
 	}
 	if !claudeInForeground(string(ps), panePID) {
-		return fmt.Errorf("%w: pane %s isn't running Claude Code in the foreground", ErrUnsafe, pane)
+		return fmt.Errorf("%w: pane %s isn't running Claude Code or Codex in the foreground", ErrUnsafe, pane)
 	}
 	screen, err := tmux("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
@@ -176,7 +179,7 @@ func CheckTmux(pane string) error {
 	return nil
 }
 
-// claudeInForeground reports whether Claude Code runs in the pane, as the
+// claudeInForeground reports whether Claude Code or Codex runs in the pane, as the
 // pane's own process or a descendant of it, in the terminal's foreground
 // process group. tmux's pane_current_command isn't enough: launcher scripts
 // (rc's ~/.rc-sessions/<name>.sh, start scripts) run claude as a child in the
@@ -220,7 +223,7 @@ func claudeInForeground(ps string, panePID int) bool {
 		pid := queue[0]
 		queue = queue[1:]
 		p := procs[pid]
-		if (strings.Contains(p.comm, "claude") || p.comm == "node") && p.tpgid > 0 && p.pgid == p.tpgid {
+		if (strings.Contains(p.comm, "claude") || p.comm == "node" || p.comm == "codex") && p.tpgid > 0 && p.pgid == p.tpgid {
 			return true
 		}
 		for _, c := range children[pid] {
@@ -233,18 +236,20 @@ func claudeInForeground(ps string, panePID int) bool {
 	return false
 }
 
-// inputEmpty finds Claude Code's input prompt line ("❯") nearest the bottom
-// of the screen and reports whether nothing is typed after it. The screen is
-// captured with escapes (capture-pane -e) so that dim text, Claude Code's
-// greyed-out prompt suggestion, can be told apart from text a person typed.
+// inputEmpty finds the input prompt line (Claude Code's "❯", Codex's "›")
+// nearest the bottom of the screen and reports whether nothing is typed
+// after it. The screen is captured with escapes (capture-pane -e) so that
+// dim text, the greyed-out prompt suggestion both draw, can be told apart
+// from text a person typed.
 func inputEmpty(screen string) bool {
 	lines := strings.Split(strings.TrimRight(screen, "\n"), "\n")
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-12; i-- {
 		t := strings.TrimSpace(visibleText(lines[i], true))
-		if strings.HasPrefix(t, "❯") {
-			typed := strings.TrimSpace(visibleText(lines[i], false))
-			rest := strings.TrimSpace(strings.TrimPrefix(typed, "❯"))
-			return rest == ""
+		for _, prompt := range []string{"❯", "›"} {
+			if strings.HasPrefix(t, prompt) {
+				typed := strings.TrimSpace(visibleText(lines[i], false))
+				return strings.TrimSpace(strings.TrimPrefix(typed, prompt)) == ""
+			}
 		}
 	}
 	return false // no prompt visible (a dialog, or still busy): don't type

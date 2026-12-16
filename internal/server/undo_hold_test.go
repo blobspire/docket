@@ -19,12 +19,12 @@ import (
 func fileTask(t *testing.T, e *env) (string, func(string) string) {
 	t.Helper()
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1"})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/robot","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", "claude", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/robot","source":"startup"}`), io.Discard, io.Discard, agent)
 	var out bytes.Buffer
 	if err := cli.File("task", []string{"Fix the retry loop in the upload path", "--project", "robot"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
-	hook.Run("Stop", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)
+	hook.Run("Stop", "claude", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)
 	e.cycle()
 	now, _, _, _ := e.s.Queue()
 	if len(now) != 1 {
@@ -36,7 +36,7 @@ func fileTask(t *testing.T, e *env) (string, func(string) string) {
 // heard is what the agent's next tool call hands it from docket.
 func heard(agent func(string) string) string {
 	var out bytes.Buffer
-	hook.Run("PostToolUse", strings.NewReader(`{"session_id":"sess-1"}`), &out, io.Discard, agent)
+	hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"sess-1"}`), &out, io.Discard, agent)
 	return out.String()
 }
 

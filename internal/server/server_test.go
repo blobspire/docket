@@ -84,12 +84,12 @@ func (e *env) cycle() {
 func TestAskAnswerDeliverReceipt(t *testing.T) {
 	e := newEnv(t, "")
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1", "DOCKET_LEAD": "site"})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", "claude", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
 	var out bytes.Buffer
 	if err := cli.File("ask", []string{"Ship the redesign today?", "--options", "ship|wait", "--blocking"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
-	hook.Run("Stop", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed the question."}`), io.Discard, io.Discard, agent)
+	hook.Run("Stop", "claude", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed the question."}`), io.Discard, io.Discard, agent)
 	e.cycle()
 
 	now, _, _, _ := e.s.Queue()
@@ -104,7 +104,7 @@ func TestAskAnswerDeliverReceipt(t *testing.T) {
 
 	// The agent's next tool call picks the answer up.
 	var hookOut bytes.Buffer
-	hook.Run("PostToolUse", strings.NewReader(`{"session_id":"sess-1"}`), &hookOut, io.Discard, agent)
+	hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"sess-1"}`), &hookOut, io.Discard, agent)
 	if !strings.Contains(hookOut.String(), "Cole's answer to") || !strings.Contains(hookOut.String(), "Chose: ship. nice work") {
 		t.Fatalf("delivered %q", hookOut.String())
 	}

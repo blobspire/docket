@@ -398,7 +398,7 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 				return ""
 			}
 			var out bytes.Buffer
-			hook.Run("PostToolUse", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, env)
+			hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, env)
 			for _, m := range demoTag.FindAllStringSubmatch(out.String(), -1) {
 				text := out.String()
 				later(pace.work, func() { finishDemoItem(s, m[1], text, env) })

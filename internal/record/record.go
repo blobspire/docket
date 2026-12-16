@@ -92,6 +92,51 @@ type Done struct {
 	Note     string `json:"note,omitempty"`
 }
 
+// Agents are the agent CLIs docket works with.
+var Agents = []string{"claude", "codex", "opencode"}
+
+// AgentOK reports one of Agents.
+func AgentOK(a string) bool {
+	for _, x := range Agents {
+		if a == x {
+			return true
+		}
+	}
+	return false
+}
+
+// AgentName is the agent CLI a command runs under: DOCKET_AGENT if docket
+// set it, else the CLI whose own session variable is set (Codex's and
+// OpenCode's first: one started from a Claude Code session inherits its
+// variables), else Claude Code.
+func AgentName(getenv func(string) string) string {
+	switch {
+	case AgentOK(getenv("DOCKET_AGENT")):
+		return getenv("DOCKET_AGENT")
+	case getenv("CODEX_THREAD_ID") != "":
+		return "codex"
+	case getenv("OPENCODE_SESSION_ID") != "":
+		return "opencode"
+	}
+	return "claude"
+}
+
+// SessionID is the session a command runs in, as its agent CLI tells it:
+// Codex's thread, OpenCode's session, or Claude Code's (DOCKET_SESSION, set
+// by docket's SessionStart hook, or CLAUDE_CODE_SESSION_ID).
+func SessionID(getenv func(string) string) string {
+	switch AgentName(getenv) {
+	case "codex":
+		return getenv("CODEX_THREAD_ID")
+	case "opencode":
+		return getenv("OPENCODE_SESSION_ID")
+	}
+	if s := getenv("DOCKET_SESSION"); s != "" {
+		return s
+	}
+	return getenv("CLAUDE_CODE_SESSION_ID")
+}
+
 // New starts a record for event with the fields every record shares.
 func New(event string, getenv func(string) string) Record {
 	now := time.Now()
@@ -101,7 +146,7 @@ func New(event string, getenv func(string) string) Record {
 		TS:      now.UTC().Format(time.RFC3339Nano),
 		Machine: config.Machine(),
 		User:    getenv("USER"),
-		Agent:   "claude",
+		Agent:   AgentName(getenv),
 		Event:   event,
 		Lead:    getenv("DOCKET_LEAD"),
 	}
