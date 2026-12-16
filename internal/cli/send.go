@@ -52,7 +52,7 @@ func Send(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) 
 	me := sessionID(getenv)
 	ctx, hasCtx := agentctx.Load()
 	toID, said := "", ""
-	switch ms := agentctx.Match(ctx.Peers, ctx.Machines, to); {
+	switch ms := agentctx.Match(agentctx.Reachable(ctx.Peers, ctx.Machines, to, ctx.Shared), ctx.Machines, to); {
 	case len(ms) == 1:
 		if ms[0].ID == me {
 			return errors.New("that's this session")

@@ -102,7 +102,7 @@ func (s *Server) watchHealth(ctx context.Context) {
 	// A lead runs unattended, so a lead stuck on a dialog or a question can sit
 	// for hours with nobody watching. Interactive sessions are left alone:
 	// the human is usually right there, and anything that matters gets filed.
-	sessions, _ := s.st.Sessions(false, 500)
+	sessions := s.sessionsByMachine(500)
 	now := time.Now()
 	for _, x := range sessions {
 		key := "waiting:" + x.ID

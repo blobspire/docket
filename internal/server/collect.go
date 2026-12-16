@@ -44,7 +44,10 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 			quoted[i] = shellQuote(a)
 		}
 		// The docket path is left unquoted so a leading ~ expands remotely.
+		// No agent or port forwarding: the machine at the other end must not
+		// be able to use the server's keys or reach back through the link.
 		cmd = exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
+			"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
 			m.SSH, m.Docket+" "+strings.Join(quoted, " "))
 	default:
 		return nil, fmt.Errorf("machine %s is a %s machine; the server can't reach it", m.Name, m.Mode)
@@ -160,12 +163,19 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 }
 
 // applySessions merges a machine's live-session registry into the store.
+// maxSharedSessions bounds what a shared machine's session registry can
+// list at once.
+const maxSharedSessions = 300
+
 func (s *Server) applySessions(machine string, data []byte) {
 	var live []sessions.Live
 	if json.Unmarshal(data, &live) != nil {
 		return
 	}
 	seen := map[string]bool{}
+	if m, _ := s.cfg.Machine(machine); m.Shared && len(live) > maxSharedSessions {
+		live = live[:maxSharedSessions] // more than anyone runs: the rest is noise
+	}
 	for _, l := range live {
 		// A registry lists ids its machine wrote: a malformed one, or one
 		// docket knows on another machine, isn't moved here.
@@ -218,7 +228,7 @@ func (s *Server) applySessions(machine string, data []byte) {
 		}
 	}
 	// Sessions of this machine that the registry no longer lists have exited.
-	known, err := s.st.Sessions(false, 500)
+	known, err := s.st.SessionsOn(machine, false, 5000)
 	if err != nil {
 		s.log.Printf("%s: sessions: %v", machine, err)
 	}

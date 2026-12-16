@@ -38,6 +38,7 @@ type Context struct {
 	Ideas    []Idea            `json:"ideas,omitempty"` // the human's saved ideas, every project (docket ideas)
 	Peers    []Peer            `json:"peers,omitempty"` // running sessions on every machine, for docket send (docket peers)
 	Machines []string          `json:"machines,omitempty"`
+	Shared   bool              `json:"shared,omitempty"` // other people use this machine
 }
 
 // Peer is a running agent session that docket send can reach, on this
@@ -500,6 +501,26 @@ func MatchID(peers []Peer, machines []string, to string) []Peer {
 	var out []Peer
 	for _, p := range peers {
 		if (machine == "" || p.Machine == machine) && strings.HasPrefix(p.ID, id) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Reachable is the peers an address can match from a sender: from a machine
+// of your own, a session on a shared machine only by an address that names
+// that machine, so a session there named (or with an id starting) like one
+// of yours can't catch messages meant for it.
+func Reachable(peers []Peer, machines []string, to string, fromShared bool) []Peer {
+	if fromShared {
+		return peers
+	}
+	if m, _, _ := splitAddress(peers, machines, to); m != "" {
+		return peers
+	}
+	out := make([]Peer, 0, len(peers))
+	for _, p := range peers {
+		if !p.Shared {
 			out = append(out, p)
 		}
 	}

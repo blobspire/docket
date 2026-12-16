@@ -106,7 +106,7 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 	b.WriteString("\n## Sessions running now (last 48 hours)\n")
 	n := 0
 	cutoff := time.Now().Add(-48 * time.Hour).Unix()
-	sessions, _ := s.st.Sessions(false, 300)
+	sessions := s.sessionsByMachine(100)
 	dirs, _ := s.st.ProjectDirs("")
 	for _, x := range sessions {
 		if !x.HasPlugin || x.LastEventAt < cutoff {

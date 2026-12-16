@@ -5,7 +5,10 @@
 // hide what a reader sees.
 package plain
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // Text keeps newlines and tabs; every other control character, and the
 // invisible formatting characters, go. CR LF and lone CRs become newlines.
@@ -50,6 +53,11 @@ func dropped(r rune) bool {
 		return true
 	case r == 0x1d159, r >= 0x1d173 && r <= 0x1d17a: // invisible musical formatting
 		return true
+	case r >= 0xfff0 && r <= 0xfff8, r >= 0xe0080 && r <= 0xe0fff: // reserved invisible ranges
+		return true
 	}
-	return false
+	// Everything else Unicode calls formatting (Cf), ignorable by default or
+	// a variation selector: invisible, so it can hide or split what a reader
+	// (or a check for docket's tags) sees.
+	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }

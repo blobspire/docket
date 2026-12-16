@@ -758,12 +758,18 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 
 // Sessions lists sessions, most recently active first.
 func (s *Store) Sessions(includeEnded bool, limit int) ([]Session, error) {
-	q := `SELECT ` + sessionCols + ` FROM sessions`
+	return s.SessionsOn("", includeEnded, limit)
+}
+
+// SessionsOn is Sessions on one machine ("" for every machine), so one
+// machine with many sessions can't push another's out of the list.
+func (s *Store) SessionsOn(machine string, includeEnded bool, limit int) ([]Session, error) {
+	q := `SELECT ` + sessionCols + ` FROM sessions WHERE (?='' OR machine=?)`
 	if !includeEnded {
-		q += ` WHERE COALESCE(state,'') != 'ended'`
+		q += ` AND COALESCE(state,'') != 'ended'`
 	}
 	q += ` ORDER BY COALESCE(last_event_at,0) DESC LIMIT ?`
-	rows, err := s.DB.Query(q, limit)
+	rows, err := s.DB.Query(q, machine, machine, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1357,6 +1363,15 @@ func (s *Store) MessagesSince(machine, session string, t int64) int {
 func (s *Store) MachineMessagesSince(machine string, t int64) int {
 	var n int
 	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND created_at>=?`, machine, t).Scan(&n)
+	return n
+}
+
+// MessagesTo counts the messages queued for one session since t: from one
+// machine (onlyFrom), or from everyone.
+func (s *Store) MessagesTo(machine, session, from string, onlyFrom bool, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND machine=? AND session_id=? AND (? = 0 OR from_machine=?) AND created_at>=?`,
+		machine, session, boolInt(onlyFrom), from, t).Scan(&n)
 	return n
 }
 

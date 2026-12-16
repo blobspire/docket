@@ -54,6 +54,49 @@ type Options struct {
 	SystemProject string
 	// Message routes an agent's docket send (nil: dropped).
 	Message func(r record.Record) error
+	// Machine is what the server's config says of a machine: known (still
+	// configured) and shared (other people use it). Nil: every machine is
+	// trusted alike, and no session moves between machines.
+	Machine func(name string) (known, shared bool)
+	// LeadMachine is the machine a configured lead runs on ("" for none):
+	// only that machine's records speak for the lead.
+	LeadMachine func(lead string) string
+}
+
+// shared reports a machine other people use: its records are trusted only
+// with what is its own.
+func (o Options) shared(machine string) bool {
+	if o.Machine == nil {
+		return false
+	}
+	_, sh := o.Machine(machine)
+	return sh
+}
+
+// mayMove reports whether a record from machine to may speak for a session
+// docket knows on machine owner: a session can move between your own
+// machines, or off one no longer configured, but never to or from a shared
+// one (whose records could name any id).
+func (o Options) mayMove(owner, to string) bool {
+	if o.Machine == nil {
+		return false
+	}
+	known, sh := o.Machine(owner)
+	if !known {
+		return !o.shared(to)
+	}
+	return !sh && !o.shared(to)
+}
+
+// agentKey is an agent's --key as docket stores it. A shared machine's keys
+// are its own: they can't merge into, rewrite or close another machine's
+// item.
+func (o Options) agentKey(key, machine string) string {
+	k := keyNorm(key)
+	if o.shared(machine) {
+		k = "@" + machine + ":" + k
+	}
+	return k
 }
 
 func (o Options) system() string {
@@ -147,13 +190,18 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 	if sid != "" && !store.SessionIDOK(sid) {
 		sid = ""
 	}
-	if owner := s.SessionMachine(sid); sid != "" && owner != "" && owner != r.Machine {
+	if owner := s.SessionMachine(sid); sid != "" && owner != "" && owner != r.Machine && !o.mayMove(owner, r.Machine) {
 		if !strings.HasPrefix(r.Event, "cli.") {
 			return nil
 		}
 		sid = ""
 	}
 	r.SessionID = sid
+	// Only a lead's own machine speaks for it (its jobs, items, sessions).
+	if r.Lead != "" && o.LeadMachine != nil && o.LeadMachine(r.Lead) != r.Machine {
+		r.Lead = ""
+	}
+	shared := o.shared(r.Machine)
 	// Nor can it date itself in the future (the newest sessions come first).
 	if now := time.Now().Unix(); at > now {
 		at = now
@@ -175,6 +223,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			patch.Tmux = store.Str(pane)
 		}
 		idea := r.Env["DOCKET_IDEA"]
+		if idea != "" && shared && !ideaOn(s, idea, r.Machine) {
+			idea = ""
+		}
 		if idea != "" {
 			patch.Idea = store.Str(idea)
 		}
@@ -203,7 +254,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		_ = json.Unmarshal(r.Payload, &a)
 		it, ok, _ := s.ResolveItem(a.ItemID)
-		if !ok {
+		if !ok || (shared && it.Machine != r.Machine) {
 			return nil
 		}
 		if rec := recordLine(a.Record); rec != "" {
@@ -231,7 +282,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		case d.ItemID != "":
 			it, ok, _ = s.ResolveItem(d.ItemID)
 		case d.Key != "":
-			k := keyNorm(d.Key)
+			k := o.agentKey(d.Key, r.Machine)
 			if p := store.Slug(d.Project); p != "" {
 				it, ok = s.ActiveByKey("key:" + p + ":" + k)
 			}
@@ -264,6 +315,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			if !ok && !d.Explicit {
 				it, ok = s.ActiveByAgentKey(k, "", r.Machine)
 			}
+		}
+		if shared && it.Machine != r.Machine {
+			return nil // a shared machine closes only its own items
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
@@ -310,6 +364,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(r.Payload, &pr)
+		if shared {
+			pr.Description = "" // every machine's agents read descriptions
+		}
 		_ = s.EnsureProject(store.Slug(pr.Name), clip(oneLine(pr.Description, 200), 200))
 		return nil
 
@@ -390,6 +447,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return nil
 
 	case "cli.idea":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(r.Payload, &p)
+		if shared && !ideaOn(s, p.ID, r.Machine) {
+			return nil
+		}
 		return ideaRecord(s, r, sid)
 
 	case "session.started":
@@ -468,7 +532,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
 	if in.Key != "" && !progress {
-		k := keyNorm(in.Key)
+		k := o.agentKey(in.Key, base.Machine)
 		it.DedupeKey = "key:" + it.Project + ":" + k
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
 			// An older docket scoped keys by folder: when that scope happens to
@@ -505,7 +569,11 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		_ = s.AddAlias(in.ID, id, base.Machine, it.SessionID) // the agent was told in.ID
 	}
 	if explicit != "" {
-		_ = s.EnsureProject(explicit, clip(oneLine(in.NewProject, 200), 200))
+		desc := clip(oneLine(in.NewProject, 200), 200)
+		if o.shared(base.Machine) {
+			desc = "" // every machine's agents read descriptions
+		}
+		_ = s.EnsureProject(explicit, desc)
 		// A project the agent named votes for the folder's default; one the
 		// CLI filled in from that default confirms it.
 		if in.Root != "" {
@@ -515,7 +583,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if in.Root != "" && in.Remote != "" {
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
-	if in.Idea != "" && !progress {
+	if in.Idea != "" && !progress && (!o.shared(base.Machine) || ideaOn(s, in.Idea, base.Machine)) {
 		if err := linkProposal(s, in.Idea, id, it.SessionID, base.Machine); err != nil {
 			return err
 		}

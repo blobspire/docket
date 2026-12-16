@@ -107,6 +107,10 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 	// machine (a shared one sees fewer). No busy/idle state: the file would
 	// change at every turn.
 	c.Peers, c.Machines = s.contextPeers(machine)
+	if m, ok := s.cfg.Machine(machine); ok && m.Shared {
+		c.Shared = true
+		s.trimShared(machine, &c)
+	}
 	return json.Marshal(c)
 }
 

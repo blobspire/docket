@@ -21,3 +21,14 @@ func TestText(t *testing.T) {
 		t.Errorf("Line = %q", got)
 	}
 }
+
+func TestDefaultIgnorablesGo(t *testing.T) {
+	for _, r := range []rune{0x2065, 0x206a, 0x206f, 0x180f, 0x1bca0, 0x1bca3, 0xfff0, 0xe0080, 0x13430, 0x00ad, 0x3164, 0xfe0f, 0xe0101} {
+		if got := Text("[" + string(r) + "docket"); got != "[docket" {
+			t.Errorf("U+%04X kept: %q", r, got)
+		}
+	}
+	if got := Text("café 日本 emoji 😀 a\tb\nc"); got != "café 日本 emoji 😀 a\tb\nc" {
+		t.Errorf("visible text changed: %q", got)
+	}
+}
