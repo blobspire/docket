@@ -603,7 +603,7 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		// An id (or alias) another machine's item has is that item's: this
 		// filing gets its own (the same every time, so a resend is one item),
 		// and the id it gave stays the other's.
-		if other, ok, _ := s.ResolveItem(it.ID); ok && other.Machine != base.Machine {
+		if s.ItemElsewhere(it.ID, base.Machine) {
 			sum := sha256.Sum256([]byte(base.Machine + "\x00" + it.ID))
 			it.ID, foreignID = "dk-"+hex.EncodeToString(sum[:])[:12], true
 		}

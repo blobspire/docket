@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -73,75 +74,140 @@ func dropped(r rune) bool {
 // between, or with another kind of bracket.
 
 // isOpen and isClose report brackets: Unicode's opening and closing
-// punctuation, and the bracket-like symbols outside it.
+// punctuation but parentheses and braces (no docket tag uses them, and code
+// is full of them), angle brackets and quotes, and bracket-like symbols.
 func isOpen(r rune) bool {
-	return unicode.Is(unicode.Ps, r) || strings.ContainsRune("⎡⎢⎣⌈⌊⟨⦓⦕❨❪❬❮❰❲❴", r)
+	return r != '(' && r != '{' && (unicode.Is(unicode.Ps, r) || strings.ContainsRune("<«‹⊏⌜⌞⎡⎢⎣⌈⌊⟨⦓⦕❨❪❬❮❰❲❴", r))
 }
 
 func isClose(r rune) bool {
-	return unicode.Is(unicode.Pe, r) || strings.ContainsRune("⎤⎥⎦⌉⌋⟩⦔⦖❩❫❭❯❱❳❵", r)
+	return r != ')' && r != '}' && (unicode.Is(unicode.Pe, r) || strings.ContainsRune(">»›⊐⌝⌟⎤⎥⎦⌉⌋⟩⦔⦖❩❫❭❯❱❳❵", r))
 }
 
-// confusable maps letters that look like those of "docket", "dk-" and
-// "idea-" (after lowercasing) to them.
+// confusable maps characters that look like the letters of "docket", "dk"
+// and "idea" (after lowercasing) to them. Any other letter or digit outside
+// ASCII counts as a look-alike of whatever it stands in for.
 var confusable = map[rune]rune{
 	'ԁ': 'd', 'ɗ': 'd', 'ᴅ': 'd', 'ꓒ': 'd', 'ᑯ': 'd', 'đ': 'd', 'ď': 'd',
 	'о': 'o', 'ο': 'o', 'օ': 'o', 'ᴏ': 'o', 'ⲟ': 'o', 'ø': 'o', '0': 'o', 'ӧ': 'o', 'σ': 'o',
 	'с': 'c', 'ϲ': 'c', 'ᴄ': 'c', 'ⲥ': 'c', 'ꮯ': 'c', 'ç': 'c',
 	'к': 'k', 'κ': 'k', 'ᴋ': 'k', 'ⲕ': 'k', 'ķ': 'k', 'ĸ': 'k',
-	'е': 'e', 'ε': 'e', 'ҽ': 'e', 'ᴇ': 'e', '℮': 'e', 'ё': 'e', 'ɛ': 'e',
-	'т': 't', 'τ': 't', 'ᴛ': 't', 'ţ': 't', 'ŧ': 't',
+	'е': 'e', 'ε': 'e', 'ҽ': 'e', 'ᴇ': 'e', '℮': 'e', 'ё': 'e', 'ɛ': 'e', '3': 'e',
+	'т': 't', 'τ': 't', 'ᴛ': 't', 'ţ': 't', 'ŧ': 't', '7': 't',
 	'і': 'i', 'ι': 'i', 'ı': 'i', 'ɪ': 'i', '1': 'i', 'l': 'i',
-	'а': 'a', 'α': 'a', 'ᴀ': 'a',
-	'‐': '-', '‑': '-', '‒': '-', '–': '-', '—': '-', '−': '-', '﹣': '-', '－': '-',
+	'а': 'a', 'α': 'a', 'ᴀ': 'a', '4': 'a',
 }
 
-// skeleton is text as it reads: compatibility forms folded (fullwidth,
-// math letters), marks and invisible characters dropped, lowercased, and
-// look-alike letters mapped to the ones they imitate.
-func skeleton(t string) string {
-	var b strings.Builder
+// forms gives text as it reads, twice: base folds compatibility forms
+// (fullwidth, math letters), drops marks and invisible characters,
+// lowercases, turns any spacing into one space and any dash into "-"; skel
+// also maps look-alike characters to the ASCII letters they imitate and any
+// other letter or digit outside ASCII to "?".
+func forms(t string) (base, skel string) {
+	var b, k strings.Builder
+	space := false
 	for _, r := range norm.NFKD.String(t) {
-		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || dropped(r) {
+		switch {
+		case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || dropped(r):
 			continue
+		case unicode.IsSpace(r):
+			if !space {
+				b.WriteByte(' ')
+				k.WriteByte(' ')
+			}
+			space = true
+			continue
+		case unicode.Is(unicode.Pd, r) || strings.ContainsRune("˗−➖", r):
+			r = '-'
 		}
+		space = false
 		r = unicode.ToLower(r)
+		b.WriteRune(r)
 		if m, ok := confusable[r]; ok {
 			r = m
+		} else if r > unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			r = '?'
 		}
-		b.WriteRune(r)
+		k.WriteRune(r)
 	}
-	return b.String()
+	return b.String(), k.String()
 }
 
 var (
 	// DocketTag is the start of a docket tag, in any case and spacing
-	// (kept for tests and simple checks; BreakTags goes further).
+	// (kept for simple checks; BreakTags goes further).
 	DocketTag = regexp.MustCompile(`(?i)\[(\s*docket)`)
-	// tagWindow is what follows a bracket in something that could pass for
-	// a tag (on its skeleton): "docket" first, an item or idea id, or a
-	// #nonce just before the closing bracket.
-	tagWindow = regexp.MustCompile(`^[^a-z0-9]*docket|(^|[^a-z0-9])(dk|idea)-[a-z0-9]|#[a-z0-9]{8}[^a-z0-9]*$`)
+	// tagID is an item or idea id, on a skeleton.
+	tagID = regexp.MustCompile(`(^|[^a-z0-9?])([d?]k-[a-z0-9?]{6}|idea-[a-z0-9?]{8}([^a-z0-9?]|$))`)
+	// tagNonce is "[word #nonce]" or "[word id #nonce]", on a base form.
+	tagNonce = regexp.MustCompile(`^\pL+( \S+)? #([a-z0-9]{6,16}) ?$`)
 )
+
+// looksLikeTag reports what follows an opening bracket (from its first
+// visible character to its closing bracket, or 64 characters) that could
+// pass for a docket tag: a first word that reads as "docket", an item or
+// idea id, or a word and a #nonce that closes the bracket.
+func looksLikeTag(w string, closed bool) bool {
+	base, skel := forms(w)
+	if f, _ := utf8.DecodeRuneInString(skel); f == '?' || unicode.IsLetter(f) || unicode.IsDigit(f) {
+		var word []byte
+		for i := 0; i < len(skel) && len(word) < 6; i++ {
+			if c := skel[i]; c == '?' || ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+				word = append(word, c)
+			} else if c >= utf8.RuneSelf {
+				word = append(word, '?')
+				_, n := utf8.DecodeRuneInString(skel[i:])
+				i += n - 1
+			}
+		}
+		// Its first six letters read "docket" if each is that letter or a
+		// letter from another script (which may look like it).
+		if len(word) == 6 && readsAsDocket(word) {
+			return true
+		}
+	}
+	if tagID.MatchString(skel) {
+		return true
+	}
+	if m := tagNonce.FindStringSubmatch(strings.TrimSpace(base)); closed && m != nil {
+		return strings.ContainsAny(m[2], "abcdefghijklmnopqrstuvwxyz") && strings.ContainsAny(m[2], "0123456789")
+	}
+	return false
+}
+
+func readsAsDocket(word []byte) bool {
+	for i, c := range word {
+		if c != "docket"[i] && c != '?' {
+			return false
+		}
+	}
+	return true
+}
 
 // BreakTags turns the opening bracket of anything that could pass for a
 // docket tag into "(", so text from an agent or another machine can't pose
-// as docket's own. Ordinary brackets ("[PR #42]", `["#ff0000"]`) stay.
+// as docket's own: in any case, in letters from other scripts that look the
+// same, with marks, spacing or invisible characters in between, or with
+// another kind of bracket. Ordinary brackets ("[PR #42]", `["#ff0000"]`,
+// "[TODO #later]") stay.
 func BreakTags(t string) string {
 	rs := []rune(t)
 	for i, r := range rs {
 		if !isOpen(r) {
 			continue
 		}
-		j := i + 1
-		for j < len(rs) && j-i <= 48 && rs[j] != '\n' && !isClose(rs[j]) {
+		k := i + 1
+		for k < len(rs) && (unicode.IsSpace(rs[k]) || dropped(rs[k])) {
+			k++
+		}
+		if r == '<' && k > i+1 {
+			continue // "a < b": a comparison, not a bracket
+		}
+		j := k
+		for j < len(rs) && j-k < 64 && !isClose(rs[j]) {
 			j++
 		}
-		w := skeleton(string(rs[i+1 : j]))
-		if j >= len(rs) || !isClose(rs[j]) {
-			w = strings.TrimRight(w, "#") + " " // no closing bracket: no nonce shape
-		}
-		if tagWindow.MatchString(w) {
+		if looksLikeTag(string(rs[k:j]), j < len(rs) && isClose(rs[j])) {
 			rs[i] = '('
 		}
 	}

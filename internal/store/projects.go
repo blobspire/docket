@@ -259,6 +259,16 @@ func ProjectForDir(dirs []ProjectDir, cwd string) string {
 
 // AddAlias records that alias (an id an agent session on machine was told)
 // means itemID.
+// ItemElsewhere reports an id that belongs to another machine's item: its
+// own id, an alias of one, or merged into one.
+func (s *Store) ItemElsewhere(id, machine string) bool {
+	if it, ok, _ := s.GetItem(id); ok && it.Machine != machine {
+		return true
+	}
+	it, ok, _ := s.ResolveItem(id)
+	return ok && it.Machine != machine
+}
+
 func (s *Store) AddAlias(alias, itemID, machine, session string) error {
 	if alias == "" || alias == itemID {
 		return nil

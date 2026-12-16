@@ -167,11 +167,11 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 		// next, and none is taken while docket is still working through a
 		// backlog from it.
 		pages = 10
-		if s.st.UnprocessedOn(m.Name) >= maxSharedBacklog {
-			pages = 0
-		}
 	}
 	for page := 0; page < pages; page++ {
+		if m.Shared && s.st.UnprocessedOn(m.Name) >= maxSharedBacklog {
+			break
+		}
 		out, err := s.remote(ctx, m, nil, "spool", "export", "--cursor", cur, "--max", exportBudget)
 		if err != nil {
 			s.st.MachineError(m.Name, err.Error())
@@ -299,6 +299,9 @@ func (s *Server) applySessions(machine string, data []byte) {
 			s.st.PatchSession(k.ID, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(time.Now().Unix())})
 		}
 	}
+	if m, _ := s.cfg.Machine(machine); m.Shared {
+		s.st.PruneSessions(machine, 4*maxSharedSessions) // a bounded history, as its hooks get
+	}
 	s.st.Bump()
 }
 
@@ -320,11 +323,15 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 		}
 		data, err := s.remote(ctx, m, nil, "spool", "blob", sha)
 		if err != nil && m.Shared {
-			// A failed fetch costs what it may have sent; one too big is gone.
-			s.st.Set(day, strconv.FormatInt(got+maxSharedOutput, 10))
+			// A failed fetch costs what it sent; one too big costs the most a
+			// call may send, and is gone.
+			cost := int64(len(data))
 			if strings.Contains(err.Error(), "sent more than") {
+				cost = maxSharedOutput
 				s.st.BlobGone(m.Name, sha)
 			}
+			got += cost
+			s.st.Set(day, strconv.FormatInt(got, 10))
 		}
 		if err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)

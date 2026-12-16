@@ -741,9 +741,14 @@ func (s *Store) MakeRoomForSession(machine string, max int) {
 			SELECT id FROM sessions WHERE machine=? AND COALESCE(state,'') != 'ended' ORDER BY COALESCE(last_event_at,0) LIMIT ?)`, now(), machine, n-max+1)
 	}
 	if all >= 5*max {
-		s.DB.Exec(`DELETE FROM sessions WHERE id IN (
-			SELECT id FROM sessions WHERE machine=? AND state='ended' ORDER BY COALESCE(last_event_at,0) DESC LIMIT -1 OFFSET ?)`, machine, 4*max)
+		s.PruneSessions(machine, 4*max)
 	}
+}
+
+// PruneSessions forgets a machine's oldest ended sessions past keep.
+func (s *Store) PruneSessions(machine string, keep int) {
+	s.DB.Exec(`DELETE FROM sessions WHERE id IN (
+		SELECT id FROM sessions WHERE machine=? AND state='ended' ORDER BY COALESCE(last_event_at,0) DESC LIMIT -1 OFFSET ?)`, machine, keep)
 }
 
 // SessionMachine is the machine docket knows a session on ("" if none yet).
