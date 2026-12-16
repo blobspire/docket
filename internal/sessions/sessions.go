@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/blobspire/docket/internal/plain"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +106,10 @@ var ErrUnsafe = errors.New("unsafe to type into the pane")
 // Enter, but only when it is safe: the pane runs Claude Code, nobody is
 // attached to its tmux session, and the input line is empty.
 func SendTmux(pane, text string) error {
+	// A control character typed into the pane is a key press (an escape
+	// sequence could end the bracketed paste and press Shift+Tab or Esc in
+	// Claude Code): only plain text goes in.
+	text = plain.Text(text)
 	if strings.TrimSpace(text) == "" {
 		return errors.New("nothing to send")
 	}

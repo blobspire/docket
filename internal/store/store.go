@@ -1329,6 +1329,14 @@ func (s *Store) AddDelivery(d Delivery) error {
 	return err
 }
 
+// MessagesSince counts the messages (docket send) one session sent since t
+// (unix seconds), delivered or not.
+func (s *Store) MessagesSince(machine, session string, t int64) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE kind='message' AND from_machine=? AND from_session=? AND created_at>=?`, machine, session, t).Scan(&n)
+	return n
+}
+
 // DeliveryDropped gives up on a live-only delivery whose session is gone.
 func (s *Store) DeliveryDropped(id, why string) error {
 	_, err := s.DB.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)

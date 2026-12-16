@@ -59,6 +59,9 @@ func Send(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) 
 		}
 		toID = ms[0].ID
 		said = fmt.Sprintf("docket: sent to %s [%s]", ms[0].Address(), ms[0].Ref())
+		if ms[0].Shared {
+			said += fmt.Sprintf(" (%s is shared with other people: keep personal details out of what you send there)", ms[0].Machine)
+		}
 	case len(ms) > 1:
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d sessions go by %q; add the machine and the [ref]:", len(ms), to)
@@ -66,6 +69,8 @@ func Send(args []string, stdin io.Reader, stdout io.Writer, getenv func(string) 
 			fmt.Fprintf(&b, "\n  docket send %q ...", p.Address()+" ["+p.Ref()+"]")
 		}
 		return errors.New(b.String())
+	case strings.Contains(to, "[") && len(ctx.Peers) > 0:
+		said = "docket: sent by its [ref]; if no running session has it when it arrives, docket tells you here"
 	case !hasCtx:
 		said = "docket: sent; this machine has no list of sessions yet, so docket will match the name, and tell you here if no session has it"
 	default:
@@ -120,7 +125,11 @@ func Peers(args []string, stdout io.Writer, getenv func(string) string) error {
 				fmt.Fprintln(stdout)
 			}
 			machine = p.Machine
-			fmt.Fprintf(stdout, "%s\n", machine)
+			if p.Shared {
+				fmt.Fprintf(stdout, "%s (shared with other people: keep personal details out of what you send there)\n", machine)
+			} else {
+				fmt.Fprintf(stdout, "%s\n", machine)
+			}
 		}
 		name := p.Name
 		if name == "" {
@@ -136,6 +145,6 @@ func Peers(args []string, stdout io.Writer, getenv func(string) string) error {
 		}
 		fmt.Fprintf(stdout, "%s %s [%s]  %s\n", mark, name, p.Ref(), where)
 	}
-	fmt.Fprintln(stdout, "\nSend one: docket send \"<machine>:<name>\" \"<message>\". On this machine Claude Code's SendMessage works too.")
+	fmt.Fprintln(stdout, "\nSend one: docket send \"<machine>:<name>\" \"<message>\". On this machine Claude Code's SendMessage works too.\nWhen you leave work on another machine (a queued job, a run folder), leave your address with its [ref] there, so agents there can reach you.")
 	return nil
 }

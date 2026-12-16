@@ -48,6 +48,9 @@ type Peer struct {
 	Name    string `json:"name,omitempty"` // its name, as Claude Code shows it ("" if unnamed)
 	Project string `json:"project,omitempty"`
 	Dir     string `json:"dir,omitempty"` // its working folder
+	// Shared: its machine is shared with other people, so what's sent there
+	// lands in files on a computer you don't control alone.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // Ref is the short id docket prints for a session: the first 8 characters.
@@ -482,14 +485,31 @@ func (c Context) KeyTarget(k, project string, explicit bool, session string) (It
 	return best, pick(func(Item) bool { return true })
 }
 
-// Match finds the peers an address names. An address is a session's name, or
-// its id (the first 6 or more characters will do), either one optionally
-// after "<machine>:" and optionally followed by " [<ref>]" as docket peers
-// prints it. Names are compared without regard to case or surrounding
-// space. A name match wins over an id match.
-func Match(peers []Peer, machines []string, to string) []Peer {
-	rest := strings.TrimSpace(to)
-	machine := ""
+// MatchID finds the peers an address names by id alone: a [ref] or a bare
+// id of at least 8 characters, after an optional "<machine>:". Names don't
+// count, so only someone who was given the address can use it.
+func MatchID(peers []Peer, machines []string, to string) []Peer {
+	machine, rest, ref := splitAddress(peers, machines, to)
+	id := ref
+	if id == "" {
+		id = strings.ToLower(rest)
+	}
+	if len(id) < 8 || strings.ContainsAny(id, " \t") {
+		return nil
+	}
+	var out []Peer
+	for _, p := range peers {
+		if (machine == "" || p.Machine == machine) && strings.HasPrefix(p.ID, id) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// splitAddress takes an address apart: the machine (if it starts with a
+// known one and a colon), the rest, and a trailing " [ref]" (lowercased).
+func splitAddress(peers []Peer, machines []string, to string) (machine, rest, ref string) {
+	rest = strings.TrimSpace(to)
 	if m, r, ok := strings.Cut(rest, ":"); ok {
 		known := slices.Clone(machines)
 		for _, p := range peers {
@@ -502,11 +522,25 @@ func Match(peers []Peer, machines []string, to string) []Peer {
 			}
 		}
 	}
-	ref := ""
 	if i := strings.LastIndex(rest, " ["); i > 0 && strings.HasSuffix(rest, "]") {
 		ref, rest = strings.ToLower(rest[i+2:len(rest)-1]), strings.TrimSpace(rest[:i])
+	} else if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+		ref, rest = strings.ToLower(rest[1:len(rest)-1]), ""
 	}
+	return machine, rest, ref
+}
+
+// Match finds the peers an address names. An address is a session's name, or
+// its id (the first 6 or more characters will do), either one optionally
+// after "<machine>:" and optionally followed by " [<ref>]" as docket peers
+// prints it. Names are compared without regard to case or surrounding
+// space. A name match wins over an id match.
+func Match(peers []Peer, machines []string, to string) []Peer {
+	machine, rest, ref := splitAddress(peers, machines, to)
 	if rest == "" {
+		if len(ref) >= 8 {
+			return MatchID(peers, machines, to)
+		}
 		return nil
 	}
 	var byName, byID []Peer
