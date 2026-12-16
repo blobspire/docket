@@ -19,12 +19,12 @@ import (
 func TestHandOffReachesTheAgentAndItClosesTheItem(t *testing.T) {
 	e := newEnv(t, "")
 	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-1"})
-	hook.Run("SessionStart", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/clok","source":"startup"}`), io.Discard, io.Discard, agent)
+	hook.Run("SessionStart", "claude", strings.NewReader(`{"session_id":"sess-1","cwd":"/w/clok","source":"startup"}`), io.Discard, io.Discard, agent)
 	var out bytes.Buffer
 	if err := cli.File("task", []string{"Remove the hourly wake-up schedule in docket", "--project", "clok", "--new-project", "timekeeping"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
-	hook.Run("Stop", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)
+	hook.Run("Stop", "claude", strings.NewReader(`{"session_id":"sess-1","last_assistant_message":"Filed it."}`), io.Discard, io.Discard, agent)
 	e.cycle()
 	now, _, _, _ := e.s.Queue()
 	if len(now) != 1 {
@@ -49,7 +49,7 @@ func TestHandOffReachesTheAgentAndItClosesTheItem(t *testing.T) {
 
 	e.s.deliverAll(e.ctx)
 	var hookOut bytes.Buffer
-	hook.Run("PostToolUse", strings.NewReader(`{"session_id":"sess-1"}`), &hookOut, io.Discard, agent)
+	hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"sess-1"}`), &hookOut, io.Discard, agent)
 	got := hookOut.String()
 	for _, want := range []string{"Cole's answer to", "Handed back to you: do it yourself", "Cole's go-ahead",
 		"including steps outside this repository",                           // the go-ahead reaches past the repo

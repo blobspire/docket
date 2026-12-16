@@ -27,11 +27,12 @@ Some observations that shaped the design:
 
 ```
  each machine                                       server (always on)
- Claude Code hooks ─▶ docket hook ─┐                docket serve
- agents ──────────▶ docket ask ────┼─▶ spool/ ◀─ssh─ collector ─▶ SQLite ─▶ web UI (tailnet)
-                                   │                     ▲               └─▶ push (ntfy)
- mailbox/ ◀──────────────────────────────── ssh ──── deliver ◀── you answer
- tmux sessions ◀─────────────────────────── ssh ──── deliver / lead wake
+ Claude Code, Codex hooks ─▶ docket hook ─┐            docket serve
+ agents ─────▶ docket ask, docket send ───┼─▶ spool/ ◀─ssh─ collector ─▶ SQLite ─▶ web UI (tailnet)
+                                          │                    ▲               └─▶ push (ntfy)
+ mailbox/ ◀─────────────────────────────────────── ssh ──── deliver ◀── you answer, an agent sends
+ tmux sessions ◀─────────────────────────────────── ssh ──── deliver / lead wake
+ OpenCode's service ◀── docket (on that machine) ◀── mailbox/
 ```
 
 - **Spool:** hourly append-only JSONL segments, written under `flock`. Each record has a ULID id, the machine, the event, the session id, the working directory, tmux location, and the hook payload with long strings truncated. Evidence files are stored by content hash.
@@ -113,6 +114,8 @@ Agents sometimes file as a task something they could do themselves with the huma
 | Dead | Auto-resume with the answer (unless `[resume] ended = false`) |
 | Machine offline | Delivered as soon as it is reachable |
 
+The table is Claude Code's. Codex sessions get the same hooks (`docket init --agent` installs them in `~/.codex/hooks.json`) and are resumed with `codex resume`; Codex has no async waiter, so an idle one outside tmux takes its answer at its next turn. OpenCode has no hooks docket uses: docket on that machine hands each answer from the mailbox to OpenCode's background service as a synthetic message, which wakes an idle session; an ended one keeps it until it runs again, and docket never resumes one. The machine's docket keeps a small registry of live Codex sessions (`~/.docket/sessions/`), and lists OpenCode's from its service. [adapters.md](adapters.md) has the details.
+
 ## Agents messaging each other
 
 Claude Code's own messaging reaches sessions on the same machine, and sessions elsewhere only over Remote Control on the same claude.ai account; a lab machine on a team plan and a laptop on a personal plan never see each other. docket's delivery doesn't depend on the account, so it carries agents' messages too.
@@ -179,3 +182,6 @@ All of these have shipped in their first form:
   - act-now-only pushes;
   - "not worth my time" feedback;
   - the per-project dashboard.
+- **M8, ideas and email:** dictated ideas researched into plans and built on a tap; inbox triage with replies drafted in the human's voice, hardened against prompt injection.
+- **M9, agents messaging each other:** `docket send` and `docket peers` across machines and accounts; shared machines kept to their own projects.
+- **M10, other agent CLIs:** Codex and OpenCode sessions file, get answers and messages, and are listed as peers.

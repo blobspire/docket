@@ -12,6 +12,7 @@ import (
 
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/config"
+	"github.com/blobspire/docket/internal/hook"
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
@@ -68,6 +69,9 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The server asks this every pull: what OpenCode's service couldn't
+		// take before (it was down) goes now.
+		hook.DeliverOpenCode(mailbox.Box{Dir: config.MailboxDir()}, spool.Spool{Dir: config.SpoolDir()}, nil, "")
 		if live == nil {
 			live = []sessions.Live{}
 		}
@@ -98,7 +102,14 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		if err := json.NewDecoder(stdin).Decode(&d); err != nil {
 			return nil, err
 		}
-		return nil, mailbox.Box{Dir: config.MailboxDir()}.Put(d)
+		box := mailbox.Box{Dir: config.MailboxDir()}
+		if err := box.Put(d); err != nil {
+			return nil, err
+		}
+		if sessions.IsOpenCode(d.SessionID) {
+			hook.DeliverOpenCode(box, spool.Spool{Dir: config.SpoolDir()}, nil, d.SessionID)
+		}
+		return nil, nil
 	case "session":
 		text, _ := io.ReadAll(io.LimitReader(stdin, 256<<10))
 		flags := map[string]string{}
@@ -122,7 +133,7 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		}
 		if len(args) > 1 && args[1] == "resume" {
 			home, _ := os.UserHomeDir()
-			return nil, sessions.Resume(flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], flags["--permission-mode"], string(text), home)
+			return nil, sessions.Resume(flags["--agent"], flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], flags["--permission-mode"], string(text), home)
 		}
 		if len(args) > 1 && args[1] == "stop" {
 			return nil, sessions.Stop(flags["--name"])

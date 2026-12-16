@@ -745,7 +745,19 @@ func (s *Server) resumeName(sess store.Session) (name, idea string) {
 	return "docket-" + short(sess.ID), ""
 }
 
+// neverWoken reports an ended session docket never starts for an answer:
+// OpenCode's, which would run under OpenCode's own permissions, not
+// [resume]'s. Its answers wait quietly in OpenCode for its next run.
+func neverWoken(sess store.Session) bool {
+	return sess.State == "ended" && sess.Agent != "" && sess.Agent != "codex"
+}
+
 func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
+	if neverWoken(sess) {
+		d.Quiet = true
+		s.mailbox(ctx, m, d)
+		return
+	}
 	if sess.Kind != "" && sess.Kind != "interactive" && sess.Kind != "bg" {
 		s.st.DeliveryFailed(d.ID, "the session has ended and isn't resumable ("+sess.Kind+")")
 		return
@@ -765,6 +777,9 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	}
 	name, idea := s.resumeName(sess)
 	args := []string{"session", "resume", "--id", d.SessionID, "--cwd", sess.Cwd, "--name", name}
+	if sess.Agent == "codex" {
+		args = append(args, "--agent", "codex")
+	}
 	if pm := s.cfg.Resume.PermissionMode; pm != "auto" { // an older docket there doesn't know the flag
 		args = append(args, "--permission-mode", pm)
 	}

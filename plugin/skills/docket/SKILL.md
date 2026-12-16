@@ -137,7 +137,7 @@ They can come back to a result or progress entry later (on a call, say) and ask 
 
 ## Messaging another agent
 
-Claude Code's own messaging (SendMessage, ListAgents) reaches sessions on your machine, and sessions elsewhere only through Remote Control on the same claude.ai account. Machines signed in to different accounts (a lab computer on a team plan, a laptop on a personal plan) never see each other that way. docket reaches every session on every machine it collects from, whatever the account:
+Claude Code's own messaging (SendMessage, ListAgents) reaches sessions on your machine, and sessions elsewhere only through Remote Control on the same claude.ai account. Machines signed in to different accounts (a lab computer on a team plan, a laptop on a personal plan) never see each other that way, and it never reaches Codex or OpenCode. docket reaches every session on every machine it collects from, whatever the account and whichever of Claude Code, Codex and OpenCode runs it (`docket peers` names the CLI after a session that isn't Claude Code's):
 
 ```sh
 docket peers                                   # the running sessions you can message, and your own address

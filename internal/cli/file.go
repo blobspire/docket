@@ -809,11 +809,8 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// sessionID is the filing session: DOCKET_SESSION (set by docket's
-// SessionStart hook) or Claude Code's own CLAUDE_CODE_SESSION_ID.
-func sessionID(getenv func(string) string) string {
-	return firstNonEmpty(getenv("DOCKET_SESSION"), getenv("CLAUDE_CODE_SESSION_ID"))
-}
+// sessionID is the filing session (record.SessionID).
+func sessionID(getenv func(string) string) string { return record.SessionID(getenv) }
 
 // Job records a long-running job's lifecycle so docket can tell whether it is
 // really still running:

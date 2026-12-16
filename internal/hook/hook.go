@@ -1,4 +1,6 @@
-// Package hook handles Claude Code hook events on the agent's machine.
+// Package hook handles agent CLI hook events on the agent's machine: Claude
+// Code's, and Codex's (the same events and payloads, run as
+// `docket hook <Event> --agent codex`).
 //
 // Every event is recorded in the local spool. A few events also do work:
 //   - SessionStart: tells the session its id via CLAUDE_ENV_FILE
@@ -6,6 +8,8 @@
 //     waiting in the mailbox for this session
 //   - Wait (a background Stop hook with asyncRewake): sleeps until an answer
 //     arrives for this idle session, then wakes it by exiting 2
+//   - for Codex, which keeps no registry docket can read: records the session
+//     as running, and whether it is busy, in docket's own registry
 //
 // Hooks must never break a session, so everything is best effort.
 package hook
@@ -23,6 +27,7 @@ import (
 	"github.com/blobspire/docket/internal/config"
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/record"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
 	"github.com/blobspire/docket/internal/turnstate"
 )
@@ -40,13 +45,15 @@ type input struct {
 	AgentID        string `json:"agent_id"`
 	StopHookActive bool   `json:"stop_hook_active"`
 	LastMessage    string `json:"last_assistant_message"`
+	Source         string `json:"source"`
 }
 
 var sessionIDOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// Run handles one hook event and returns the process exit code. Only the
-// Wait event ever returns non-zero (2, to wake the session).
-func Run(event string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) (int, error) {
+// Run handles one hook event of agent ("claude" or "codex") and returns the
+// process exit code. Only the Wait event ever returns non-zero (2, to wake
+// the session).
+func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) (int, error) {
 	if getenv("DOCKET_INTERNAL") == "1" {
 		return 0, nil
 	}
@@ -64,6 +71,21 @@ func Run(event string, stdin io.Reader, stdout, stderr io.Writer, getenv func(st
 	}
 	box := mailbox.Box{Dir: config.MailboxDir()}
 	sp := spool.Spool{Dir: config.SpoolDir()}
+	if !record.AgentOK(agent) {
+		agent = "claude"
+	}
+	// The hook knows which CLI runs it; the environment may not (each
+	// CLI's variables reach whatever it starts).
+	getenv = withAgent(getenv, agent)
+	codex := agent == "codex"
+	if codex {
+		// `codex exec` runs a one-off job for a script or another agent:
+		// not a session for docket to track or reach.
+		if in.AgentID == "" && sessions.Headless("codex", in.SessionID) {
+			return 0, nil
+		}
+		track(event, in, getenv)
+	}
 
 	switch event {
 	case "Wait":
@@ -71,7 +93,7 @@ func Run(event string, stdin io.Reader, stdout, stderr io.Writer, getenv func(st
 	case "PostToolUse":
 		// Hot path: runs after every tool call, so record nothing unless an
 		// answer is waiting. Never deliver into a subagent's context.
-		if in.AgentID == "" && box.Pending(in.SessionID) {
+		if in.AgentID == "" && in.SessionID != "" && box.Pending(in.SessionID) {
 			deliver(in.SessionID, box, sp, stdout, getenv, "PostToolUse", "post_tool")
 		}
 		return 0, nil
@@ -91,18 +113,87 @@ func Run(event string, stdin io.Reader, stdout, stderr io.Writer, getenv func(st
 	switch event {
 	case "SessionStart":
 		bindSession(in.SessionID, getenv)
-		deliverPlain(in.SessionID, box, sp, stdout, getenv, "session_start")
+		if codex {
+			// Codex takes plain output only if it doesn't look like JSON,
+			// and every delivery starts with "[docket".
+			deliver(in.SessionID, box, sp, stdout, getenv, "SessionStart", "session_start")
+		} else {
+			deliverPlain(in.SessionID, box, sp, stdout, getenv, "session_start")
+		}
 	case "UserPromptSubmit":
-		deliverPlain(in.SessionID, box, sp, stdout, getenv, "prompt")
+		if codex {
+			deliver(in.SessionID, box, sp, stdout, getenv, "UserPromptSubmit", "prompt")
+		} else {
+			deliverPlain(in.SessionID, box, sp, stdout, getenv, "prompt")
+		}
 	case "Stop":
-		if in.AgentID != "" {
+		if in.AgentID != "" || in.SessionID == "" {
 			return 0, nil
 		}
-		if box.Pending(in.SessionID) {
+		// Blocking a stop makes Codex carry on: only for an answer worth
+		// a turn (a quiet one rides along with the next).
+		if codex && !in.StopHookActive && box.PendingLoud(in.SessionID) {
+			deliverBlock(in.SessionID, box, sp, stdout, getenv)
+		} else if !codex && box.Pending(in.SessionID) {
 			deliver(in.SessionID, box, sp, stdout, getenv, "Stop", "stop")
 		}
 	}
 	return 0, nil
+}
+
+// deliverBlock hands waiting answers to a Codex session as it stops: Codex
+// takes no context from a Stop hook, but one that blocks the stop gives its
+// reason to the model, which carries on with it.
+func deliverBlock(sid string, box mailbox.Box, sp spool.Spool, stdout io.Writer, getenv func(string) string) {
+	ds, err := box.Claim(sid)
+	if err != nil || len(ds) == 0 {
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"decision": "block", "reason": mailbox.Text(ds)})
+	fmt.Fprintln(stdout, string(out))
+	receipts(ds, sp, getenv, "stop")
+}
+
+// track keeps a Codex session in docket's registry: running from its start,
+// busy from a prompt until it stops, gone when it ends.
+func track(event string, in input, getenv func(string) string) {
+	if in.AgentID != "" || !sessionIDOK.MatchString(in.SessionID) {
+		return
+	}
+	status := ""
+	switch event {
+	case "SessionStart":
+		status = "idle"
+		if in.Source == "compact" {
+			status = "busy" // mid-turn
+		}
+	case "Stop":
+		status = "idle"
+	case "UserPromptSubmit", "PostToolUse":
+		status = "busy"
+	case "PermissionRequest":
+		status = "waiting"
+	case "SessionEnd":
+		sessions.Unregister(in.SessionID)
+		return
+	default:
+		return
+	}
+	tmux := ""
+	if getenv("TMUX") != "" {
+		tmux = getenv("TMUX_PANE")
+	}
+	sessions.Register("codex", in.SessionID, in.Cwd, status, tmux)
+}
+
+// withAgent is getenv with DOCKET_AGENT set, so records name the agent.
+func withAgent(getenv func(string) string, agent string) func(string) string {
+	return func(k string) string {
+		if k == "DOCKET_AGENT" {
+			return agent
+		}
+		return getenv(k)
+	}
 }
 
 // deliver hands waiting answers to the session as hook additionalContext.

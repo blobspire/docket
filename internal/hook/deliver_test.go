@@ -44,7 +44,7 @@ func TestPostToolUseDeliversWaitingAnswerOnce(t *testing.T) {
 	getenv := setup(t)
 	put(t, "s1", "[docket dk-12345678 #nonce1] Cole answered: ship it")
 	var out bytes.Buffer
-	Run("PostToolUse", strings.NewReader(`{"session_id":"s1","tool_name":"Bash"}`), &out, &bytes.Buffer{}, getenv)
+	Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"s1","tool_name":"Bash"}`), &out, &bytes.Buffer{}, getenv)
 	var resp struct {
 		H struct {
 			Event   string `json:"hookEventName"`
@@ -58,7 +58,7 @@ func TestPostToolUseDeliversWaitingAnswerOnce(t *testing.T) {
 		t.Fatal("no receipt recorded")
 	}
 	out.Reset()
-	Run("PostToolUse", strings.NewReader(`{"session_id":"s1"}`), &out, &bytes.Buffer{}, getenv)
+	Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"s1"}`), &out, &bytes.Buffer{}, getenv)
 	if out.Len() != 0 {
 		t.Fatal("delivered twice")
 	}
@@ -68,7 +68,7 @@ func TestPostToolUseNeverDeliversIntoSubagents(t *testing.T) {
 	getenv := setup(t)
 	put(t, "s1", "answer")
 	var out bytes.Buffer
-	Run("PostToolUse", strings.NewReader(`{"session_id":"s1","agent_id":"sub-1"}`), &out, &bytes.Buffer{}, getenv)
+	Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"s1","agent_id":"sub-1"}`), &out, &bytes.Buffer{}, getenv)
 	if out.Len() != 0 {
 		t.Fatal("delivered into a subagent")
 	}
@@ -76,7 +76,7 @@ func TestPostToolUseNeverDeliversIntoSubagents(t *testing.T) {
 
 func TestPostToolUseRecordsNothingWhenIdle(t *testing.T) {
 	getenv := setup(t)
-	Run("PostToolUse", strings.NewReader(`{"session_id":"s1"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
+	Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"s1"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
 	if n := len(records(t)); n != 0 {
 		t.Fatalf("recorded %d events on the hot path", n)
 	}
@@ -89,7 +89,7 @@ func TestWaiterWakesSessionWithAnswer(t *testing.T) {
 		put(t, "s2", "[docket dk-12345678 #nonce1] Cole answered: use option B")
 	}()
 	var stderr bytes.Buffer
-	code, _ := Run("Wait", strings.NewReader(`{"session_id":"s2"}`), &bytes.Buffer{}, &stderr, getenv)
+	code, _ := Run("Wait", "claude", strings.NewReader(`{"session_id":"s2"}`), &bytes.Buffer{}, &stderr, getenv)
 	if code != 2 || !strings.Contains(stderr.String(), "option B") {
 		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
@@ -99,7 +99,7 @@ func TestWaiterStepsAsideForNewerWaiter(t *testing.T) {
 	getenv := envWith(setup(t), map[string]string{"DOCKET_WAIT_POLL": "20ms", "DOCKET_WAIT_MAX": "5s"})
 	done := make(chan int)
 	go func() {
-		code, _ := Run("Wait", strings.NewReader(`{"session_id":"s3"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
+		code, _ := Run("Wait", "claude", strings.NewReader(`{"session_id":"s3"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
 		done <- code
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -118,7 +118,7 @@ func TestWaiterStepsAsideForNewerWaiter(t *testing.T) {
 func TestWaiterExitsWhenSessionDies(t *testing.T) {
 	getenv := envWith(setup(t), map[string]string{"DOCKET_WAIT_POLL": "20ms", "DOCKET_WAIT_MAX": "5s", "CLAUDE_PID": "999999"})
 	start := time.Now()
-	code, _ := Run("Wait", strings.NewReader(`{"session_id":"s4"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
+	code, _ := Run("Wait", "claude", strings.NewReader(`{"session_id":"s4"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv)
 	if code != 0 || time.Since(start) > time.Second {
 		t.Fatalf("code=%d after %v", code, time.Since(start))
 	}
@@ -128,7 +128,7 @@ func stop(t *testing.T, getenv func(string) string, sid, msg string) string {
 	t.Helper()
 	payload, _ := json.Marshal(map[string]any{"session_id": sid, "hook_event_name": "Stop", "last_assistant_message": msg})
 	var out bytes.Buffer
-	Run("Stop", bytes.NewReader(payload), &out, &bytes.Buffer{}, getenv)
+	Run("Stop", "claude", bytes.NewReader(payload), &out, &bytes.Buffer{}, getenv)
 	return out.String()
 }
 
@@ -150,7 +150,7 @@ func TestQuietDeliveryNeverWakes(t *testing.T) {
 	if err := box.Put(mailbox.Delivery{ID: "q1", SessionID: "s10", Nonce: "n1", Text: "[docket dk-12345678 #n1] feedback", Quiet: true}); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := Run("Wait", strings.NewReader(`{"session_id":"s10"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv); code != 0 {
+	if code, _ := Run("Wait", "claude", strings.NewReader(`{"session_id":"s10"}`), &bytes.Buffer{}, &bytes.Buffer{}, getenv); code != 0 {
 		t.Fatalf("a quiet delivery woke the session (code %d)", code)
 	}
 	if out := stop(t, getenv, "s10", "done"); !strings.Contains(out, "feedback") {
