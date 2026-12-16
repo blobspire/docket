@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,37 @@ import (
 )
 
 const exportBudget = "4000000"
+
+// What one call to a machine may print: plenty for an export page or an
+// evidence file, and a bound on what a machine (above all a shared one) can
+// make the server hold in memory.
+const (
+	maxRemoteOutput = 256 << 20
+	maxSharedOutput = 16 << 20
+)
+
+// capped collects a command's output up to max bytes; past that it stops
+// the command.
+type capped struct {
+	buf    bytes.Buffer
+	max    int
+	over   bool
+	cancel func()
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		if c.cancel != nil {
+			c.cancel()
+		}
+		return 0, errors.New("output too large")
+	}
+	return c.buf.Write(p)
+}
+
+func (c *capped) Bytes() []byte  { return c.buf.Bytes() }
+func (c *capped) String() string { return c.buf.String() }
 
 // remote runs `docket <args>` on a machine: directly for the server's own
 // machine, over the system ssh (so ~/.ssh/config, VPN routes and keys all
@@ -53,9 +85,15 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 		return nil, fmt.Errorf("machine %s is a %s machine; the server can't reach it", m.Name, m.Mode)
 	}
 	cmd.Stdin = stdin
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	out, errb := &capped{max: maxRemoteOutput, cancel: cancel}, &capped{max: 1 << 20}
+	if m.Shared {
+		out.max = maxSharedOutput
+	}
+	cmd.Stdout, cmd.Stderr = out, errb
 	if err := cmd.Run(); err != nil {
+		if out.over {
+			return nil, fmt.Errorf("%s sent more than %d MB", m.Name, out.max>>20)
+		}
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
 			msg = err.Error()
@@ -123,7 +161,11 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 	if err != nil {
 		return err
 	}
-	for page := 0; page < 100; page++ {
+	pages := 100
+	if m.Shared {
+		pages = 10 // what one pull takes from a shared machine; the rest waits for the next
+	}
+	for page := 0; page < pages; page++ {
 		out, err := s.remote(ctx, m, nil, "spool", "export", "--cursor", cur, "--max", exportBudget)
 		if err != nil {
 			s.st.MachineError(m.Name, err.Error())
@@ -163,6 +205,10 @@ func (s *Server) pull(ctx context.Context, m Machine) error {
 }
 
 // applySessions merges a machine's live-session registry into the store.
+// maxSharedBlobsDay is how much evidence the server takes from a shared
+// machine a day.
+const maxSharedBlobsDay = 1 << 30
+
 // maxSharedSessions bounds what a shared machine's session registry can
 // list at once.
 const maxSharedSessions = 300
@@ -248,7 +294,14 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 	if err != nil {
 		return
 	}
-	for _, sha := range missing {
+	day := "blobbytes:" + m.Name + ":" + time.Now().Format("2006-01-02")
+	for n, sha := range missing {
+		// A shared machine's files: a few a pull, and a daily total, so it
+		// can't fill the server's disk.
+		got, _ := strconv.ParseInt(s.st.Get(day), 10, 64)
+		if m.Shared && (n >= 5 || got >= maxSharedBlobsDay) {
+			break
+		}
 		data, err := s.remote(ctx, m, nil, "spool", "blob", sha)
 		if err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)
@@ -261,6 +314,7 @@ func (s *Server) fetchBlobs(ctx context.Context, m Machine) {
 		if err := s.saveBlob(sha, bytes.NewReader(data)); err != nil {
 			s.log.Printf("%s: blob %s: %v", m.Name, sha[:12], err)
 		}
+		s.st.Set(day, strconv.FormatInt(got+int64(len(data)), 10))
 	}
 }
 
@@ -392,11 +446,11 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	if have.Rules == "-" {
 		// An older client: send rules when they changed, as before.
 		if v := s.st.Get("rules:version"); v != "" && s.st.Get("rules:sent:"+machine) != v {
-			md := s.RulesMarkdown()
+			md := s.RulesMarkdownFor(machine)
 			reply.Rules = &md
 			s.st.Set("rules:sent:"+machine, v)
 		}
-	} else if md := s.RulesMarkdown(); agentctx.Hash([]byte(md)) != have.Rules {
+	} else if md := s.RulesMarkdownFor(machine); agentctx.Hash([]byte(md)) != have.Rules {
 		reply.Rules = &md
 	}
 	if have.Context != "-" {

@@ -6,8 +6,11 @@
 package plain
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Text keeps newlines and tabs; every other control character, and the
@@ -60,4 +63,40 @@ func dropped(r rune) bool {
 	// a variation selector: invisible, so it can hide or split what a reader
 	// (or a check for docket's tags) sees.
 	return unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// Brackets that can open or close something that reads like a docket tag
+// ("[docket #nonce]"): the ASCII ones (NFKC folds fullwidth into these) and
+// look-alikes NFKC leaves alone.
+const (
+	opens  = `\[⟦【⁅〚〔⦋⦍⦏⟬⟮⸨〖〘`
+	closes = `\]⟧】⁆〛〕⦌⦎⦐⟭⟯⸩〗〙`
+)
+
+var (
+	// DocketTag is the start of a docket tag, in any case and spacing.
+	DocketTag = regexp.MustCompile(`(?i)[` + opens + `](\s*docket)`)
+	// TagLike is anything shaped like one, whatever letters spell "docket"
+	// (look-alikes from other scripts survive NFKC): a bracket, a word, an
+	// optional item id, and a #nonce (with a letter in it, unlike an issue
+	// number) before the closing bracket.
+	TagLike = regexp.MustCompile(`[` + opens + `](\s*[^\s` + opens + closes + `]{1,16}\s+(?:[^\s` + closes + `]{1,24}\s+)?#[0-9]{0,12}[A-Za-z][0-9A-Za-z]{0,12}\s*[` + closes + `])`)
+)
+
+// BreakTags turns the opening bracket of anything that could pass for a
+// docket tag into "(", so text from an agent or another machine can't pose
+// as docket's own. Ordinary brackets ("[PR #42]", `["#ff0000"]`) stay.
+func BreakTags(t string) string {
+	return TagLike.ReplaceAllString(DocketTag.ReplaceAllString(t, "($1"), "($1")
+}
+
+// Label is a name, folder, component or address from another machine as
+// docket shows it: one line of visible characters, normalized (NFKC),
+// clipped to n characters, its tags broken.
+func Label(t string, n int) string {
+	t = Line(norm.NFKC.String(t))
+	if r := []rune(t); len(r) > n {
+		t = string(r[:n]) + "…"
+	}
+	return BreakTags(t)
 }

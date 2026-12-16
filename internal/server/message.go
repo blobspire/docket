@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,7 +38,8 @@ func (s *Server) ingestOptions() ingest.Options {
 		LeadMachine: func(lead string) string {
 			l, _ := s.cfg.Lead(lead)
 			return l.Machine
-		}}
+		},
+		MayWork: s.mayWork}
 }
 
 // MaxMessage bounds what one agent can send another (characters).
@@ -169,6 +169,23 @@ func (s *Server) sharedProjects(m Machine) map[string]bool {
 		}
 	}
 	return mine
+}
+
+// isShared reports a machine other people use.
+func (s *Server) isShared(machine string) bool {
+	m, _ := s.cfg.Machine(machine)
+	return m.Shared
+}
+
+// mayWork reports whether a project's work (its ideas, dictation, folders
+// and clones) may go to a machine: any project on your own machines; on a
+// shared one, only its own.
+func (s *Server) mayWork(machine, project string) bool {
+	m, ok := s.cfg.Machine(machine)
+	if !ok || !m.Shared {
+		return true
+	}
+	return project != "" && s.sharedProjects(m)[project]
 }
 
 // trimShared cuts a shared machine's context.json down to its own projects:
@@ -372,26 +389,18 @@ func quoteMessage(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-// docketTag is the start of a docket tag, in any case and spacing; tagLike
-// is a bracket that a tag's "dk-" or "#nonce" follows closely, whatever
-// letters spell "docket" (look-alikes from other scripts survive NFKC).
+// docketTag and tagLike match what could pass for a docket tag.
 var (
-	docketTag = regexp.MustCompile(`(?i)\[(\s*docket)`)
-	tagLike   = regexp.MustCompile(`\[([^\]\n]{0,40}?(?:#[0-9A-Za-z]|dk-))`)
+	docketTag = plain.DocketTag
+	tagLike   = plain.TagLike
 )
 
-// breakTags turns the "[" of anything that could pass for a docket tag into
-// "(", so text from an agent or a machine can't pose as docket's own.
-func breakTags(t string) string {
-	return tagLike.ReplaceAllString(docketTag.ReplaceAllString(t, "($1"), "($1")
-}
+// breakTags breaks anything that could pass for a docket tag.
+func breakTags(t string) string { return plain.BreakTags(t) }
 
 // cleanLine is a name, folder or address from another machine as docket
-// shows it: one line of visible characters, normalized, clipped, its tags
-// broken.
-func cleanLine(t string, n int) string {
-	return breakTags(clipRunes(plain.Line(norm.NFKC.String(t)), n))
-}
+// shows it.
+func cleanLine(t string, n int) string { return plain.Label(t, n) }
 
 // sender is the session a record came from, if docket knows it ran on the
 // machine the record came from (a record can name any session id).

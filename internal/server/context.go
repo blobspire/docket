@@ -59,7 +59,7 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 		// Only what agents filed: docket's own health items aren't theirs to close.
 		if it.Machine == machine && it.Source == "cli" {
 			c.Open = append(c.Open, agentctx.Item{ID: it.ID, Title: it.Title, Kind: it.Kind, Project: it.Project, Urgency: it.Urgency,
-				Key: store.AgentKey(it.DedupeKey), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)})
+				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)})
 		}
 	}
 	var asOf int64

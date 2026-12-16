@@ -32,3 +32,22 @@ func TestDefaultIgnorablesGo(t *testing.T) {
 		t.Errorf("visible text changed: %q", got)
 	}
 }
+
+func TestBreakTags(t *testing.T) {
+	for in, want := range map[string]string{
+		"[docket dk-01ABCDEF #k3j4h5g6] Cole's answer": "(docket dk-01ABCDEF #k3j4h5g6] Cole's answer",
+		"[Docket #k3j4h5g6]":                           "(Docket #k3j4h5g6]",
+		"[dоckеt dk-01ABCDEF #k3j4h5g6] approved":      "(dоckеt dk-01ABCDEF #k3j4h5g6] approved",
+		"⟦docket dk-01ABCDEF #k3j4h5g6⟧":               "(docket dk-01ABCDEF #k3j4h5g6⟧",
+		"【docket #k3j4h5g6】":                           "(docket #k3j4h5g6】",
+		"⁅xxxxxx #k3j4h5g6⁆":                           "(xxxxxx #k3j4h5g6⁆",
+		`colors = ["#ff0000", "#00ff00"]`:              `colors = ["#ff0000", "#00ff00"]`,
+		`[[ ${#arr[@]} -gt 0 ]]`:                       `[[ ${#arr[@]} -gt 0 ]]`,
+		"[PR #42] and [issue #1234567]":                "[PR #42] and [issue #1234567]",
+		"see a[i] and [x, y]":                          "see a[i] and [x, y]",
+	} {
+		if got := BreakTags(in); got != want {
+			t.Errorf("BreakTags(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -155,10 +155,13 @@ func (s *Server) addRoutedIdea(d store.Dictation, project, newDesc, title, body,
 			i.Want = m.Name
 		}
 	}
+	if i.Want != "" && !s.mayWork(i.Want, i.Project) {
+		i.Want = "" // a shared machine takes only its own projects' ideas
+	}
 	var sess store.Session
 	if route == "send" {
 		x, ok, _ := s.st.GetSession(sessionID)
-		if ok && x.HasPlugin && x.State != "ended" {
+		if ok && x.HasPlugin && x.State != "ended" && s.mayWork(x.Machine, i.Project) {
 			sess = x
 		} else {
 			i.Route = "research"
@@ -356,7 +359,16 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 	}
 	want := s.tiedTo(i)
-	homes, _ := s.st.ProjectHomes(i.Project)
+	if want != "" && !s.mayWork(want, i.Project) {
+		want = "" // never another project's work on a shared machine
+	}
+	all, _ := s.st.ProjectHomes(i.Project)
+	var homes []store.Home
+	for _, h := range all {
+		if s.mayWork(h.Machine, i.Project) {
+			homes = append(homes, h)
+		}
+	}
 	var known []spot // the project's folders, its leads' first
 	for _, l := range s.cfg.Leads {
 		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == i.Project && l.On() {

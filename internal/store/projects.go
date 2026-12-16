@@ -549,14 +549,14 @@ func (s *Store) QueueDigest() string {
 
 // Noise is one item the human marked "not worth my time".
 type Noise struct {
-	ItemID, Title, Project, Kind, Note string
-	TS                                 int64
+	ItemID, Title, Project, Kind, Note, Machine string
+	TS                                          int64
 }
 
 // RecentNoise lists the latest "not worth my time" marks, newest first;
 // agentOnly keeps just items agents filed (not docket's own health checks).
 func (s *Store) RecentNoise(limit int, agentOnly bool) ([]Noise, error) {
-	q := `SELECT d.item_id, COALESCE(i.title,''), COALESCE(i.project,''), COALESCE(i.kind,''), d.answer, d.ts
+	q := `SELECT d.item_id, COALESCE(i.title,''), COALESCE(i.project,''), COALESCE(i.kind,''), d.answer, d.ts, COALESCE(i.machine,'')
 		FROM decisions d LEFT JOIN items i ON i.id = d.item_id WHERE d.action='noise'`
 	if agentOnly {
 		q += ` AND i.source='cli'`
@@ -569,7 +569,7 @@ func (s *Store) RecentNoise(limit int, agentOnly bool) ([]Noise, error) {
 	var out []Noise
 	for rows.Next() {
 		var n Noise
-		if err := rows.Scan(&n.ItemID, &n.Title, &n.Project, &n.Kind, &n.Note, &n.TS); err != nil {
+		if err := rows.Scan(&n.ItemID, &n.Title, &n.Project, &n.Kind, &n.Note, &n.TS, &n.Machine); err != nil {
 			return nil, err
 		}
 		out = append(out, n)

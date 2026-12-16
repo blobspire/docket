@@ -631,8 +631,14 @@ func (s *Store) Machines() ([]Machine, error) {
 }
 
 // Unprocessed returns events not yet turned into items, oldest first.
+//
+// Up to limit from each machine with any, machine by machine: one that sends
+// a flood (or ids that sort first) waits its turn behind the others'.
 func (s *Store) Unprocessed(limit int) ([]RawEvent, error) {
-	rows, err := s.DB.Query(`SELECT id, machine, COALESCE(ts,''), COALESCE(event,''), COALESCE(session_id,''), body FROM events WHERE processed=0 ORDER BY id LIMIT ?`, limit)
+	rows, err := s.DB.Query(`SELECT id, machine, ts, event, session_id, body FROM (
+		SELECT id, machine, COALESCE(ts,'') AS ts, COALESCE(event,'') AS event, COALESCE(session_id,'') AS session_id, body,
+			ROW_NUMBER() OVER (PARTITION BY machine ORDER BY id) AS n
+		FROM events WHERE processed=0) WHERE n<=? ORDER BY n, id`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -696,6 +702,13 @@ var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionIDOK reports a well-formed session id.
 func SessionIDOK(id string) bool { return sessionIDRe.MatchString(id) }
+
+// LiveSessions counts the sessions docket knows running on a machine.
+func (s *Store) LiveSessions(machine string) int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE machine=? AND COALESCE(state,'') != 'ended'`, machine).Scan(&n)
+	return n
+}
 
 // SessionMachine is the machine docket knows a session on ("" if none yet).
 func (s *Store) SessionMachine(id string) string {

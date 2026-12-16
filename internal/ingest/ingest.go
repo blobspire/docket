@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
@@ -61,7 +62,27 @@ type Options struct {
 	// LeadMachine is the machine a configured lead runs on ("" for none):
 	// only that machine's records speak for the lead.
 	LeadMachine func(lead string) string
+	// MayWork reports whether a machine may work on a project: any of them
+	// on your own machines; on a shared one, only those its config gives it.
+	// Nil: any.
+	MayWork func(machine, project string) bool
 }
+
+// mayWork is MayWork, or yes without one.
+func (o Options) mayWork(machine, project string) bool {
+	return o.MayWork == nil || o.MayWork(machine, project)
+}
+
+// A shared machine's evidence: at most this many files an item, each at
+// most this big.
+const (
+	maxSharedEvidence = 10
+	maxSharedBlob     = 8 << 20
+)
+
+// maxSharedSessions bounds the running sessions a shared machine can have
+// docket track: more than anyone runs, so the rest is noise.
+const maxSharedSessions = 300
 
 // shared reports a machine other people use: its records are trusted only
 // with what is its own.
@@ -202,6 +223,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		r.Lead = ""
 	}
 	shared := o.shared(r.Machine)
+	// A shared machine can't make docket track sessions without end.
+	if shared && sid != "" && !strings.HasPrefix(r.Event, "cli.") && s.SessionMachine(sid) == "" && s.LiveSessions(r.Machine) >= maxSharedSessions {
+		return nil
+	}
 	// Nor can it date itself in the future (the newest sessions come first).
 	if now := time.Now().Unix(); at > now {
 		at = now
@@ -282,38 +307,48 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		case d.ItemID != "":
 			it, ok, _ = s.ResolveItem(d.ItemID)
 		case d.Key != "":
-			k := o.agentKey(d.Key, r.Machine)
-			if p := store.Slug(d.Project); p != "" {
-				it, ok = s.ActiveByKey("key:" + p + ":" + k)
+			byKey := func(k string) (it store.Item, ok bool) {
+				if p := store.Slug(d.Project); p != "" {
+					it, ok = s.ActiveByKey("key:" + p + ":" + k)
+				}
+				if !ok {
+					it, ok = s.MovedByKey(k, store.Slug(d.Project), sid, r.Machine)
+				}
+				// The project resolved now may differ from the one at filing time
+				// (a folder default vs. an explicit --project then); only an
+				// explicitly named project rules out looking elsewhere.
+				pk := ""
+				if p := store.Slug(d.Project); p != "" {
+					pk = "key:" + p + ":" + k
+				}
+				// This session's own first (open, then an answer it has and
+				// hasn't closed), then the machine's.
+				if !ok && !d.Explicit {
+					it, ok = s.ActiveByAgentKey(k, sid, "")
+				}
+				if !ok {
+					it, ok = s.DeliveredBySession(pk, k, sid, !d.Explicit)
+				}
+				// The exact project-scoped key before a bare key in another
+				// project, so a shared key (tests, ci, deploy) closes this
+				// project's item first. (The machine-wide fallback below can
+				// still reach another session's open item when nothing else
+				// matches, as it always has.)
+				if !ok {
+					it, ok = s.DeliveredOnMachine(pk, r.Machine)
+				}
+				if !ok && !d.Explicit {
+					it, ok = s.ActiveByAgentKey(k, "", r.Machine)
+				}
+
+				return it, ok
 			}
-			if !ok {
-				it, ok = s.MovedByKey(k, store.Slug(d.Project), sid, r.Machine)
-			}
-			// The project resolved now may differ from the one at filing time
-			// (a folder default vs. an explicit --project then); only an
-			// explicitly named project rules out looking elsewhere.
-			pk := ""
-			if p := store.Slug(d.Project); p != "" {
-				pk = "key:" + p + ":" + k
-			}
-			// This session's own first (open, then an answer it has and
-			// hasn't closed), then the machine's.
-			if !ok && !d.Explicit {
-				it, ok = s.ActiveByAgentKey(k, sid, "")
-			}
-			if !ok {
-				it, ok = s.DeliveredBySession(pk, k, sid, !d.Explicit)
-			}
-			// The exact project-scoped key before a bare key in another
-			// project, so a shared key (tests, ci, deploy) closes this
-			// project's item first. (The machine-wide fallback below can
-			// still reach another session's open item when nothing else
-			// matches, as it always has.)
-			if !ok {
-				it, ok = s.DeliveredOnMachine(pk, r.Machine)
-			}
-			if !ok && !d.Explicit {
-				it, ok = s.ActiveByAgentKey(k, "", r.Machine)
+			it, ok = byKey(o.agentKey(d.Key, r.Machine))
+			if !ok && shared {
+				// Filed before keys were scoped by machine: its own only.
+				if old, found := byKey(keyNorm(d.Key)); found && old.Machine == r.Machine {
+					it, ok = old, true
+				}
 			}
 		}
 		if shared && it.Machine != r.Machine {
@@ -344,7 +379,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if err := confirmReceipts(s, p.Prompt); err != nil {
 			return err
 		}
-		if pr := strings.TrimSpace(p.Prompt); pr != "" && !strings.HasPrefix(pr, "[docket") && correctionRe.MatchString(pr) {
+		// Other people type on a shared machine: their words aren't the
+		// human's corrections.
+		if pr := strings.TrimSpace(p.Prompt); !shared && pr != "" && !strings.HasPrefix(pr, "[docket") && correctionRe.MatchString(pr) {
 			if err := s.AddCorrection(at, clip(pr, 600), filepath.Base(cwd)); err != nil {
 				return err
 			}
@@ -531,9 +568,33 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 	if it.Project == "" {
 		it.Project = projectFor(s, o, r.Lead, base.Machine, firstNonEmpty(in.Root, base.Cwd))
 	}
+	shared := o.shared(base.Machine)
+	if shared {
+		// Every machine's agents read components and places: one line,
+		// tags broken, and only in the projects it works on.
+		it.Component, it.Place = plain.Label(it.Component, 60), store.Slug(plain.Label(it.Place, 60))
+		if !o.mayWork(base.Machine, it.Project) {
+			it.Component, it.Place = "", ""
+		}
+		// An id another machine's item has is that item's: this filing
+		// gets its own (the same every time, so a resend is one item).
+		if other, ok, _ := s.GetItem(it.ID); ok && other.Machine != base.Machine {
+			sum := sha256.Sum256([]byte(base.Machine + "\x00" + it.ID))
+			it.ID = "dk-" + hex.EncodeToString(sum[:])[:12]
+		}
+	}
 	if in.Key != "" && !progress {
 		k := o.agentKey(in.Key, base.Machine)
 		it.DedupeKey = "key:" + it.Project + ":" + k
+		if shared {
+			// Filed before keys were scoped by machine: still this item.
+			legacy := "key:" + it.Project + ":" + keyNorm(in.Key)
+			if _, ok := s.ActiveByKey(it.DedupeKey); !ok {
+				if hit, ok := s.ActiveByKey(legacy); ok && hit.Machine == base.Machine {
+					it.DedupeKey = legacy
+				}
+			}
+		}
 		if hit, ok := s.ActiveByKey(it.DedupeKey); ok {
 			// An older docket scoped keys by folder: when that scope happens to
 			// be this project's name, the old item is this one; give it the project.
@@ -576,11 +637,13 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 		_ = s.EnsureProject(explicit, desc)
 		// A project the agent named votes for the folder's default; one the
 		// CLI filled in from that default confirms it.
-		if in.Root != "" {
+		// A shared machine's folders count only for its own projects: they
+		// decide where ideas run and which repository docket clones.
+		if in.Root != "" && o.mayWork(base.Machine, explicit) {
 			_ = s.LearnDir(base.Machine, in.Root, explicit, in.Explicit)
 		}
 	}
-	if in.Root != "" && in.Remote != "" {
+	if in.Root != "" && in.Remote != "" && o.mayWork(base.Machine, it.Project) {
 		_ = s.SetDirRemote(base.Machine, in.Root, in.Remote)
 	}
 	if in.Idea != "" && !progress && (!o.shared(base.Machine) || ideaOn(s, in.Idea, base.Machine)) {
@@ -588,9 +651,12 @@ func fileItem(s *store.Store, r record.Record, base store.Item, o Options) error
 			return err
 		}
 	}
-	for _, ev := range in.Evidence {
-		if progress {
+	for n, ev := range in.Evidence {
+		if progress || (shared && n >= maxSharedEvidence) {
 			break
+		}
+		if shared && ev.Size > maxSharedBlob {
+			continue // docket fetches every file filed: a shared machine's are bounded
 		}
 		if err := s.AddEvidence(store.Evidence{SHA256: ev.SHA256, ItemID: id, Name: ev.Name, Mime: ev.Mime, Size: ev.Size}); err != nil {
 			return err

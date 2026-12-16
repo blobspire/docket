@@ -272,11 +272,15 @@ func (s *Server) rulesChanged() {
 	s.st.Bump()
 }
 
-// rulesText is the approved rules as a bullet list.
-func (s *Server) rulesText() string {
+// rulesText is the approved rules as a bullet list: for a shared machine
+// (other people use it), only those for every project or its own.
+func (s *Server) rulesText(machine string) string {
 	rs, _ := s.st.Rules("approved")
 	var b strings.Builder
 	for _, r := range rs {
+		if r.Scope != "" && r.Scope != "all" && !s.mayWork(machine, r.Scope) {
+			continue
+		}
 		if r.Scope != "" && r.Scope != "all" {
 			fmt.Fprintf(&b, "- (%s) %s\n", r.Scope, r.Text)
 		} else {
@@ -292,14 +296,30 @@ const noiseShown = 12
 // RulesMarkdown is ~/.docket/rules.md, imported by docket's CLAUDE.md block:
 // the approved preferences, then the latest items the human marked "not
 // worth my time" (with their notes), so every agent calibrates what to file.
-func (s *Server) RulesMarkdown() string {
-	body := s.rulesText()
+func (s *Server) RulesMarkdown() string { return s.RulesMarkdownFor("") }
+
+// RulesMarkdownFor is rules.md for one machine. A shared machine gets only
+// what concerns its own projects; your other machines get its items' titles
+// as plain text, never anything that could pass for docket's.
+func (s *Server) RulesMarkdownFor(machine string) string {
+	body := s.rulesText(machine)
 	if body == "" {
 		body = "(none yet)\n"
 	}
 	md := "# Preferences " + s.cfg.Person + " has approved\n\n" +
 		"Managed by docket; " + s.cfg.Person + " approves these in the docket queue. Follow them unless a task says otherwise. A rule in parentheses applies only to that project.\n\n" + body
-	if ns, _ := s.st.RecentNoise(noiseShown, true); len(ns) > 0 {
+	ns, _ := s.st.RecentNoise(4*noiseShown, true)
+	var keep []store.Noise
+	for _, n := range ns {
+		if len(keep) < noiseShown && s.mayWork(machine, n.Project) {
+			if s.isShared(n.Machine) {
+				n.Title = cleanLine(n.Title, 300)
+			}
+			keep = append(keep, n)
+		}
+	}
+	ns = keep
+	if len(ns) > 0 {
 		md += "\n## Recently marked not worth " + s.cfg.Person + "'s time\n\n" +
 			"Items agents filed in docket that " + s.cfg.Person + " said didn't need them, newest first. Don't file things like these; mention them in chat instead.\n\n"
 		for _, n := range ns {
@@ -326,11 +346,11 @@ func (s *Server) syncRules(ctx context.Context) {
 	if v == "" {
 		return
 	}
-	md := s.RulesMarkdown()
 	for _, m := range s.cfg.Machines {
 		if m.Mode == "push" || s.st.Get("rules:sent:"+m.Name) == v {
 			continue
 		}
+		md := s.RulesMarkdownFor(m.Name)
 		if _, err := s.remote(ctx, m, strings.NewReader(md), "rules", "put"); err != nil {
 			s.log.Printf("%s: rules: %v", m.Name, err)
 			continue

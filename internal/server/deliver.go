@@ -617,6 +617,9 @@ func (s *Server) deliverAll(ctx context.Context) {
 		started++
 		go func() {
 			defer func() {
+				if r := recover(); r != nil {
+					s.log.Printf("deliver to %s: panic: %v", machine, r)
+				}
 				s.deliverMu.Lock()
 				delete(s.delivering, machine)
 				s.deliverMu.Unlock()
