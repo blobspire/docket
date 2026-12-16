@@ -45,7 +45,7 @@ Not docket items: progress updates, merged-PR reports, problems you can fix your
 docket is for reaching ` + person + `, not for keeping the work: keep results and reports in the project, the way it already keeps its records, and file a summary written for them, with ` + "`--record`" + ` saying where the full version is. You and later agents can't read docket back.
 If ` + person + ` is in the conversation with you right now, just ask in chat. File anyway when it would matter if they stepped away (it blocks work beyond this conversation, it's urgent, or it's results they'll want later), and close the item yourself with ` + "`docket done <id>`" + ` once it's settled in chat.
 To file: ` + "`docket ask|task|review|issue \"<title>\" --project <p> --why \"<markdown>\"`" + `. Read the docket skill first (projects, urgency, how to write a title they can scan); ` + "`docket help`" + ` lists the flags. Answers arrive as messages tagged ` + "`[docket dk-…]`" + `.
-To message an agent session on another machine, which SendMessage can't reach when it runs on another claude.ai account: ` + "`docket send \"<machine>:<name>\" \"<message>\"`" + `; ` + "`docket peers`" + ` lists them and your own address.
+To message another agent session (on another machine or claude.ai account, or in Codex or OpenCode, which SendMessage can't reach): ` + "`docket send \"<machine>:<name>\" \"<message>\"`" + `; ` + "`docket peers`" + ` lists them and your own address.
 Approved preferences, and items ` + person + ` marked not worth their time: @~/.docket/rules.md
 ` + end
 }
