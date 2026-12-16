@@ -25,6 +25,23 @@ func TestIs(t *testing.T) {
 	}
 }
 
+func TestNpmCLI(t *testing.T) {
+	names := []string{"claude", "codex", "opencode"}
+	for args, want := range map[string]string{
+		"node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js":        "claude",
+		"node --no-warnings /x/node_modules/@openai/codex/bin/codex.js exec": "codex",
+		"bun /x/node_modules/opencode-ai/bin/opencode":                       "opencode",
+		"node /Users/x/opencode-notes/server.js":                             "",
+		"node /Users/x/proj/server.js --cfg=/etc/codex.json":                 "",
+		"node /private/tmp/claude-501/x/server.js":                           "",
+		"node": "",
+	} {
+		if got := npmCLI(args, names); got != want {
+			t.Errorf("%q: %q", args, got)
+		}
+	}
+}
+
 func TestNearestFindsItself(t *testing.T) {
 	me := Comm(os.Getpid())
 	if me == "" {

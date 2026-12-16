@@ -44,19 +44,41 @@ func Nearest(pid, n int, names ...string) (int, string) {
 				return pid, name
 			}
 		}
-		// A CLI installed with npm runs as node, its script's path naming
-		// it (…/@anthropic-ai/claude-code/cli.js).
+		// A CLI installed with npm runs as node, its script in its package
+		// (…/@anthropic-ai/claude-code/cli.js).
 		if Is(c, "node") || Is(c, "bun") {
-			a := strings.ToLower(Args(pid))
-			for _, name := range names {
-				if strings.Contains(a, "/"+name) {
-					return pid, name
-				}
+			if name := npmCLI(Args(pid), names); name != "" {
+				return pid, name
 			}
 		}
 		pid = Parent(pid)
 	}
 	return 0, ""
+}
+
+// npmPackages are the npm packages the agent CLIs come in.
+var npmPackages = map[string]string{
+	"claude":   "/@anthropic-ai/claude-code/",
+	"codex":    "/@openai/codex/",
+	"opencode": "/opencode-ai/",
+}
+
+// npmCLI is which of names a node command line runs: its script (the first
+// argument that isn't an option) is in that CLI's npm package.
+func npmCLI(args string, names []string) string {
+	f := strings.Fields(args)
+	for _, a := range f[min(1, len(f)):] {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		for _, name := range names {
+			if p := npmPackages[name]; p != "" && strings.Contains(a, p) {
+				return name
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // Args is a process's command line ("" if it's gone).

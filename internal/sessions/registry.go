@@ -100,7 +100,7 @@ func Headless(agent, id string) bool {
 	noTTY := f[0] == "?" || f[0] == "??" || f[0] == "-"
 	if sub := subcommand(f[2:]); sub == "app-server" {
 		return false // the desktop app or an editor's: a person's threads, with no terminal
-	} else if !noTTY && sub != "exec" && sub != "e" && sub != "review" {
+	} else if !noTTY && !jobCommand(f[2:]) {
 		return false
 	}
 	os.MkdirAll(RegistryDir(), 0o700)

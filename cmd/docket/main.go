@@ -555,11 +555,15 @@ func initCmd(args []string, stdout io.Writer) error {
 	home, _ := os.UserHomeDir()
 	if *noCodex {
 		// as it is
-	} else if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil {
-		fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
-	} else if changed {
-		fmt.Fprintf(stdout, "docket: Codex sessions report to docket now (hooks in %s, and a rule that lets them run docket's filing commands).\n", filepath.Join(agentsetup.CodexHome(home), "hooks.json"))
-		fmt.Fprintln(stdout, "  Codex runs no hook you haven't trusted: the next time you start codex, it lists docket's hooks; choose to trust them. Until then it can't take answers.")
+	} else if changed, err := agentsetup.InstallCodex(home, docketPath(home)); err != nil || changed {
+		if err != nil {
+			fmt.Fprintf(stdout, "docket: Codex: %v\n", err)
+		} else {
+			fmt.Fprintf(stdout, "docket: Codex sessions report to docket now (hooks in %s, and a rule that lets them run docket's filing commands).\n", filepath.Join(agentsetup.CodexHome(home), "hooks.json"))
+		}
+		if changed {
+			fmt.Fprintln(stdout, "  Codex runs no hook you haven't trusted: the next time you start codex, it lists docket's hooks; choose to trust them. Until then it can't take answers.")
+		}
 	}
 	fmt.Fprint(stdout, "If you haven't yet, install the Claude Code plugin:\n  claude plugin marketplace add blobspire/docket\n  claude plugin install docket@docket\n")
 	return nil
