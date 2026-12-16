@@ -34,6 +34,8 @@ name = "lab"
 mode = "pull"
 ssh = "lab"                         # anything `ssh lab` reaches
 interval = "2m"
+# shared = true                     # other people use it: `docket peers` there lists your other
+                                    # machines' sessions only in projects this machine works on
 
 # A laptop that sleeps: it runs `docket sync --server server` itself.
 [[machine]]

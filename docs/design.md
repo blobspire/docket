@@ -113,6 +113,15 @@ Agents sometimes file as a task something they could do themselves with the huma
 | Dead | Auto-resume with the answer (unless `[resume] ended = false`) |
 | Machine offline | Delivered as soon as it is reachable |
 
+## Agents messaging each other
+
+Claude Code's own messaging reaches sessions on the same machine, and sessions elsewhere only over Remote Control on the same claude.ai account; a lab machine on a team plan and a laptop on a personal plan never see each other. docket's delivery doesn't depend on the account, so it carries agents' messages too.
+
+- **`docket send <to> "<message>"`** records a `cli.send` event; the server resolves the address and queues an item-less delivery (kind `message`) by the paths above, except that an ended session is never resumed for one: the message is dropped and the sender told. Anything that goes wrong (no such session, two by that name, ended before it arrived) comes back to the sender as a `[docket #…]` notice, since it can't read docket back.
+- **Addresses** are what `docket peers` prints: `<machine>:<name>`, a bare name, or a session id prefix, with an optional ` [ref]` to tell two of a name apart. The CLI resolves against its context first and refuses an ambiguous address on the spot.
+- **`docket peers`** reads the running sessions from `context.json`, which lists every machine's (no busy/idle state, so the file doesn't change at every turn). A machine marked `shared = true` (other people use it) gets your other machines' sessions only in the projects it works on, so your personal sessions' names never land there; an exact name still reaches the rest.
+- **What the receiver sees:** who sent it, from which machine, the address to reply to, and that it is another agent's request, not the human's instructions or approval. The human never sees these messages.
+
 ## Leads and the chief of staff
 
 - **Leads:** one long-running agent per area, defined in the server's private config with a `LEAD.md` charter in each repo.

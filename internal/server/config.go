@@ -82,6 +82,11 @@ type Machine struct {
 	Docket   string   `toml:"docket"`
 	Interval Duration `toml:"interval"`
 	Sleepy   bool     `toml:"sleepy"`
+	// Shared marks a machine other people use too (a lab computer). The
+	// sessions its agents can see on your other machines (docket peers) are
+	// limited to the projects that machine works on, so your personal
+	// sessions' names never land there.
+	Shared bool `toml:"shared"`
 }
 
 // Lead is one long-running agent responsible for an area of work.

@@ -103,6 +103,11 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 			c.AsOf = max(c.AsOf, i.UpdatedAt)
 		}
 	}
+	// The running sessions its agents can message (docket send), on every
+	// machine (a shared one sees fewer). No busy/idle state: the file would
+	// change at every turn.
+	c.Peers = s.peersFor(machine, s.allPeers())
+	c.Machines = s.machineNames()
 	return json.Marshal(c)
 }
 

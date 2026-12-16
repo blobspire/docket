@@ -332,6 +332,16 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			continue
 		}
 		sess, _, _ := s.st.GetSession(d.SessionID)
+		// Another agent's message waits for no resume: the session is running
+		// with docket's hooks, or it isn't delivered.
+		if d.Kind == messageKind && (sess.State == "ended" || !sess.HasPlugin) {
+			why := "that session has ended"
+			if sess.State != "ended" {
+				why = "that session doesn't have docket's plugin, so docket can't reach it"
+			}
+			s.messageUndeliverable(d, why)
+			continue
+		}
 		// A live-only message (feedback, a notice) is for a running session
 		// or nobody: it must not wait for, or cause, a resume.
 		if d.LiveOnly && (!sess.HasPlugin || sess.State == "ended") {

@@ -52,6 +52,8 @@ type Options struct {
 	LeadProject func(lead string) string
 	// SystemProject is where docket's own health items go (logins, machines).
 	SystemProject string
+	// Message routes an agent's docket send (nil: dropped).
+	Message func(r record.Record) error
 }
 
 func (o Options) system() string {
@@ -351,6 +353,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 
 	case "docket.nudge", "backfill.candidate", "PermissionDenied":
 		return nil // older versions guessed asks from chat text; ignored now
+
+	case "cli.send":
+		if o.Message == nil {
+			return nil
+		}
+		r.SessionID = sid
+		return o.Message(r)
 
 	case "docket.receipt":
 		var rc struct {

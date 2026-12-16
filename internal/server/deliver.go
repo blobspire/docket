@@ -605,6 +605,12 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		return
 	}
 	sess, _, _ := s.st.GetSession(d.SessionID)
+	// Another agent's message is for a running session: docket never resumes
+	// one for it.
+	if d.Kind == messageKind && (sess.ID == "" || sess.State == "ended") {
+		s.messageUndeliverable(d, "that session has ended")
+		return
+	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
 	}
