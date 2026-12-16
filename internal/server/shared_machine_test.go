@@ -249,7 +249,10 @@ func TestIdeasStayOnTheirMachine(t *testing.T) {
 	for _, i := range labPeers(t, e).Ideas {
 		t.Fatalf("the lab sees idea %q", i.Title)
 	}
-	e.s.st.EditIdea("id-health-1", func(i *store.Idea) error { i.Status, i.Machine, i.SessionName = store.IdeaStarting, "laptop", "idea-health-1"; return nil })
+	e.s.st.EditIdea("id-health-1", func(i *store.Idea) error {
+		i.Status, i.Machine, i.SessionName = store.IdeaStarting, "laptop", "idea-health-1"
+		return nil
+	})
 	pl, _ := json.Marshal(map[string]string{"session_id": "lab-hijack-0000"})
 	secIngest(t, e, "lab", record.Record{Event: "SessionStart", SessionID: "lab-hijack-0000", Machine: "lab", Cwd: "/home/c/robots",
 		Env: map[string]string{"DOCKET_IDEA": "id-health-1"}, Payload: pl})

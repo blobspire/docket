@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/blobspire/docket/internal/ingest"
+	"github.com/blobspire/docket/internal/plain"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
-	"github.com/blobspire/docket/internal/plain"
 	"golang.org/x/text/unicode/norm"
 )
 
