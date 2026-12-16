@@ -76,7 +76,7 @@ Start a new Claude Code session and ask it to file something in docket. Items sh
   - **Work an email asks for** (a feature, a fix) becomes a proposal in that project's section. Build it, and the reply updates itself to say it shipped.
 
   Corrections ("needs a reply", "not worth my time") teach the triage, and "not worth my time" asks why in an optional note that triage keeps reading. See [docs/email.md](docs/email.md).
-- **Agents can message each other across machines** (`docket send`, `docket peers`), even where Claude Code's own messaging can't reach: a lab computer and a laptop signed in to different Claude accounts. A shared machine sees only your sessions in the projects it works on.
+- **Agents can message each other across machines** (`docket send`, `docket peers`), even where Claude Code's own messaging can't reach: a lab computer and a laptop signed in to different Claude accounts. A machine other people use sees only your sessions in the projects you give it, and can't speak for sessions elsewhere.
 - **Leads:** one long-running agent per area, woken by your answers, job events or schedules that survive reboots.
 - **Job liveness:** a job that stops sending heartbeats becomes an alert, and its lead is woken.
 - **Watchdog:** unreachable machines, expired logins, usage limits per account, which lead is spending. It never answers anything for you.

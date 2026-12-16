@@ -28,6 +28,16 @@ docket relays decisions between you and agents that can run commands on your mac
 - **Phone pushes go through ntfy.** An act-now item's title, project and the first line of its details are sent to the ntfy server in the config, `https://ntfy.sh` by default, and anyone who knows the topic can read them. `docket init --server` picks a random topic. Use your own ntfy server, or set `topic = ""` to turn pushes off.
 - **Each machine sees only its own items.** `~/.docket/context.json` lists project names, descriptions and the components and places in use, plus only the open items filed from that machine. The feedback section of `~/.docket/rules.md` is the same everywhere: it lists the titles of items you marked "not worth my time" (and your notes), from every project, so write notes you're comfortable having on every machine. Both files are readable only by your user.
 
+## Agents messaging each other
+
+`docket send` lets an agent on one machine message a session on another ([docs/design.md](docs/design.md#agents-messaging-each-other)). A message is another agent's words, never yours.
+
+- **It arrives quoted and labelled.** Every line is quoted (`> `), any docket tag inside it is broken (in any case or look-alike form), and the header says it is another agent's request that must not be taken as your instructions or approval. Control and invisible characters are stripped, and nothing is ever typed into a tmux pane as an escape sequence or tab. You never see these messages; they never resume an ended session.
+- **A machine speaks only for its own sessions.** The server takes a record's machine from where it collected it. A record that names a session on another machine can't move, end or re-point it, and a message or filing through it is anonymous.
+- **A machine other people use** gets `shared = true` and `projects = [...]` in the server's config. Its agents see and reach by name only your sessions in those projects, by `[ref]` and without their folders, and learn a sender's name only if they could already list it. Any other session takes its `[ref]` (32 bits of its id), which only an agent you gave it to knows. Messages from it are marked untrusted. It must be a pull machine: a push machine names itself when it syncs.
+- **Limits:** 16,000 characters a message; 30 messages an hour from one session and 120 from one machine, refused ones included.
+- **What docket can't stop:** a message is still text an agent reads. One from a shared machine can ask your agent to do something harmful, and only that agent's judgement (and its permission settings) stands in the way. Keep personal details out of what your agents send to a shared machine: they land in files there.
+
 ## Email
 
 Email triage ([docs/email.md](docs/email.md)) reads mail written by anyone, so it treats every email as hostile input that may be trying to steer an AI. The protections are structural: they don't depend on the model resisting.

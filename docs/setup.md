@@ -60,6 +60,7 @@ Edit `~/.config/docket/docket.toml` to list your other machines. The fields are 
 | The server itself | `mode = "local"` | nothing |
 | Reachable over SSH (desktop, lab box) | `mode = "pull"`, `ssh = "<alias>"` | `ssh <alias>` must work non-interactively from the server |
 | A laptop that sleeps or travels | `mode = "push"` | run `docket sync --server <server>` every 30 s (see `deploy/launchd/`) |
+| A computer other people use too (a lab machine) | `mode = "pull"`, `shared = true`, `projects = ["robots"]` | its agents see and reach by name only your sessions in those projects |
 
 Restart the service after editing the config: `systemctl --user restart docket`.
 
