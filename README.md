@@ -95,7 +95,7 @@ Email is written by strangers, and some of it is written to fool an AI that read
 - **Email can't shout.** An email never pushes your phone or claims the Act now band, however urgent it says it is.
 - **Credentials stay on the server,** in files only your user can read, with TLS required for every mail server that isn't a gateway on the same machine.
 
-The limit: your other agents on the server run as you, so they could read those files and docket's database, as they could anything else of yours. If that matters, run docket's server as its own user or on a machine without other agents.
+The limit: your other agents on the server run as you, so they could read those files and docket's database, as they could anything else of yours. A separate user for docket's server keeps them out only if they can't use `sudo`, and docket's web page has no sign-in, so any program on the server or device on your tailnet can use it. If that matters, run docket's server on a machine without other agents.
 
 The same care goes into what other agents and machines send: a message from another agent is quoted and labelled, and a machine marked `shared` is treated as though anyone on it could write what it sends. Details, and what's still on you, are in [SECURITY.md](SECURITY.md).
 

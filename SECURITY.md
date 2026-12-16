@@ -88,7 +88,7 @@ Email triage ([docs/email.md](docs/email.md)) reads mail written by anyone, so i
 - Your corrections teach the sorting prompt only; they never reach the rules every coding agent reads.
 
 **What's still on you.**
-- **Other agents on the server run as your user.** They could read the password files and docket's database, as they could any file of yours. Run the server as its own user, or on a machine without other agents, if that matters.
+- **Other agents on the server run as your user.** They could read the password files and docket's database, as they could any file of yours. Running the server as its own user keeps them out of those files only if they also can't use `sudo` (no passwordless `sudo` for your user). Either way, they can use docket's web page, as any program on the server and any device on your tailnet can (see Network above): there is no sign-in. If that matters, run the server on a machine without other agents.
 - **Read what you send.** The draft can be wrong, or say something the email talked the agent into ("please confirm your account number"). Cleaning makes sure you can see everything; it can't judge it.
 - **Read the plan you approve.** A proposal's plan was written by an agent that read the email. Build it builds that plan.
 - **Earlier mail with the same person** is given to the drafting agent as context, so a draft could quote it back to them.
