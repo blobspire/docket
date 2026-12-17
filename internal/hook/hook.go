@@ -30,6 +30,7 @@ import (
 	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/spool"
 	"github.com/blobspire/docket/internal/turnstate"
+	"github.com/blobspire/docket/internal/usage"
 )
 
 const maxInput = 8 << 20
@@ -46,6 +47,7 @@ type input struct {
 	StopHookActive bool   `json:"stop_hook_active"`
 	LastMessage    string `json:"last_assistant_message"`
 	Source         string `json:"source"`
+	Error          string `json:"error"`
 }
 
 var sessionIDOK = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -103,6 +105,9 @@ func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 	r.SessionID = in.SessionID
 	r.Cwd = in.Cwd
 	r.TranscriptPath = in.TranscriptPath
+	if event == "StopFailure" && in.AgentID == "" && in.Error == "rate_limit" {
+		raw = withLimit(raw, in.TranscriptPath, time.Now())
+	}
 	if len(raw) > 0 {
 		r.Payload = record.CapPayload(raw)
 	}
@@ -139,6 +144,27 @@ func Run(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		}
 	}
 	return 0, nil
+}
+
+// withLimit adds to a StopFailure payload when the usage limit that stopped
+// the turn resets, read from the transcript (Claude Code doesn't pass it to
+// the hook), so the server knows when to check that the session carried on.
+func withLimit(raw []byte, transcript string, now time.Time) []byte {
+	lim, ok := usage.LimitFromTranscript(transcript, now)
+	if !ok {
+		return raw
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return raw
+	}
+	m["docket_resets_at"], _ = json.Marshal(lim.ResetsAt)
+	m["docket_limit"], _ = json.Marshal(lim.Kind)
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // deliverBlock hands waiting answers to a Codex session as it stops: Codex

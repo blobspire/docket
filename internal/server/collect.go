@@ -491,9 +491,22 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			s.dropDelivery(d, why)
 			continue
 		}
-		// A live-only message (feedback, a notice) is for a running session
-		// or nobody: it must not wait for, or cause, a resume.
-		if d.LiveOnly && (!sess.HasPlugin || sess.State == "ended") {
+		if d.Kind == limitKind {
+			// Records not yet ingested (this page's, an earlier page's) or
+			// still to come (a backlog sent in pages) may say the session
+			// carried on: hand it out at a sync that has none, or drop it
+			// then.
+			if tr.More || s.st.HasUnprocessed(d.SessionID) {
+				continue
+			}
+			if why := staleNudge(sess, d); why != "" {
+				s.st.DeliveryDropped(d.ID, why)
+				continue
+			}
+		}
+		// A live-only message (feedback, a notice) is for a running
+		// session or nobody: it must not wait for, or cause, a resume.
+		if (d.LiveOnly || d.Kind == limitKind) && (!sess.HasPlugin || sess.State == "ended") {
 			s.st.DeliveryDropped(d.ID, "the session isn't running")
 			continue
 		}

@@ -423,6 +423,7 @@ type page struct {
 	Leads       []leadRow
 	Jobs        []store.Job
 	Quotas      []store.Quota
+	Limited     []limitView
 	Spend       []Spend
 	Rules       []store.Rule
 	Corrections []store.Decision
@@ -838,7 +839,7 @@ func (s *Server) pageHealth(w http.ResponseWriter, r *http.Request) {
 	sess := s.sessionsByMachine(100)
 	quotas, _ := s.st.Quotas()
 	b := s.backupStatus()
-	s.render(w, "health.html", page{Title: "Health", Nav: "health", Machines: rows, Sessions: sess, Quotas: quotas, Spend: s.LeadSpend(7), Backup: &b})
+	s.render(w, "health.html", page{Title: "Health", Nav: "health", Machines: rows, Sessions: sess, Quotas: quotas, Limited: s.LimitedSessions(), Spend: s.LeadSpend(7), Backup: &b})
 }
 
 func (s *Server) act(w http.ResponseWriter, r *http.Request) {

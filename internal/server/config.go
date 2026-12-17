@@ -35,6 +35,7 @@ type Config struct {
 	// logins, quota). Default "system".
 	SystemProject string      `toml:"system_project"`
 	Resume        Resume      `toml:"resume"`
+	Limits        Limits      `toml:"limits"`
 	Ntfy          Ntfy        `toml:"ntfy"`
 	Machines      []Machine   `toml:"machine"`
 	Leads         []Lead      `toml:"lead"`
@@ -60,6 +61,29 @@ type Resume struct {
 }
 
 func (r Resume) off() bool { return r.Ended != nil && !*r.Ended }
+
+// Limits is what docket does for a running session a Claude usage limit
+// stopped: once the limit resets, it tells the session to carry on, unless
+// the session already did.
+type Limits struct {
+	// Continue turns that on or off; unset means on.
+	Continue *bool `toml:"continue"`
+	// Wait is how long after the reset docket waits first, so Claude Code's
+	// own "continue" (which it queues for some sessions) goes first. "5m"
+	// unless set; at most "2h".
+	Wait string `toml:"wait"`
+}
+
+func (l Limits) off() bool { return l.Continue != nil && !*l.Continue }
+
+// after is Wait as a duration (LoadConfig checked it).
+func (l Limits) after() time.Duration {
+	if l.Wait == "" {
+		return 5 * time.Minute
+	}
+	d, _ := time.ParseDuration(l.Wait)
+	return d
+}
 
 type Ntfy struct {
 	Server     string `toml:"server"`
@@ -251,6 +275,11 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if !sessions.PermissionModeOK(c.Resume.PermissionMode) {
 		return nil, fmt.Errorf("config: resume.permission_mode %q: use %s", c.Resume.PermissionMode, sessions.PermissionModes)
+	}
+	if c.Limits.Wait != "" {
+		if d, err := time.ParseDuration(c.Limits.Wait); err != nil || d < 0 || d > 2*time.Hour {
+			return nil, fmt.Errorf("config: limits.wait %q: use a duration from 0s to 2h, like \"5m\"", c.Limits.Wait)
+		}
 	}
 	if c.Ntfy.Server == "" {
 		c.Ntfy.Server = "https://ntfy.sh"

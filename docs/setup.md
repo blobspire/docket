@@ -68,6 +68,14 @@ Restart the service after editing the config: `systemctl --user restart docket`.
 
 **Answers restart ended sessions**, in auto mode, which uses your Claude plan. `[resume]` in the config turns that off or picks another permission mode.
 
+**Sessions a usage limit stopped are told to continue** once it resets, if they haven't carried on by themselves five minutes later. Ended sessions are left alone. To change the wait or turn it off:
+
+```toml
+[limits]
+wait = "5m"        # after the reset, before docket steps in (0s to 2h)
+continue = false   # never nudge
+```
+
 ### Phone pushes
 
 Install the [ntfy](https://ntfy.sh) app and subscribe to the topic in your config (`init --server` picks a random one).

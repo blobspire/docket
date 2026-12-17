@@ -634,9 +634,15 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 	if giveUp := d.Attempts >= maxMessageAttempts && time.Since(time.Unix(d.CreatedAt, 0)) > messageGiveUp; giveUp && d.Kind == messageKind {
 		s.messageUndeliverable(d, "docket couldn't reach that session for an hour ("+clipRunes(d.Error, 200)+")")
 		return
-	} else if giveUp && d.Kind == "note" {
+	} else if giveUp && (d.Kind == "note" || d.Kind == limitKind) {
 		s.st.DeliveryDropped(d.ID, "gave up: "+clipRunes(d.Error, 200))
 		return
+	}
+	if d.Kind == limitKind {
+		if why := staleNudge(sess, d); why != "" {
+			s.st.DeliveryDropped(d.ID, why)
+			return
+		}
 	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`
