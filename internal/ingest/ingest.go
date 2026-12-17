@@ -24,6 +24,7 @@ import (
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
+	"github.com/blobspire/docket/internal/usage"
 )
 
 // Sources an item can come from. Notification-based items close on their own
@@ -34,6 +35,15 @@ const (
 	SrcFailure      = "stop_failure"
 	SrcWatchdog     = "watchdog"
 )
+
+// maxLimitAhead is the furthest ahead a usage limit's reset is believed
+// (seconds): the weekly limit's window, and a day to spare.
+const maxLimitAhead = 8 * 24 * 3600
+
+// limitWorked is how long after docket's nudge a session stopped by a usage
+// limit again must have run for the nudge to count as having worked
+// (seconds): a limit that hadn't reset stops it at once.
+const limitWorked = 3600
 
 // Critical health errors: the session can't continue until the human acts.
 var criticalErrors = map[string]bool{
@@ -200,6 +210,11 @@ type payload struct {
 	ErrorDetails     string          `json:"error_details"`
 	LastMessage      string          `json:"last_assistant_message"`
 	StopHookActive   bool            `json:"stop_hook_active"`
+	AgentID          string          `json:"agent_id"`
+	// Added by docket's hook to a usage limit's StopFailure: when the limit
+	// resets (unix seconds) and which limit it is.
+	ResetsAt int64  `json:"docket_resets_at"`
+	Limit    string `json:"docket_limit"`
 }
 
 func apply(s *store.Store, e store.RawEvent, o Options) error {
@@ -398,10 +413,32 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), "")
 
 	case "SessionStart":
-		return s.PatchSession(sid, store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)})
+		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}
+		// A session compacting mid-turn is the same run. /clear is someone
+		// starting afresh: the stop is history. A resumed one (its process
+		// may have gone without a SessionEnd) still has the stopped work,
+		// but whoever resumed it may be about to type: docket gives them
+		// the time it gives a nudge before nudging.
+		switch p.Source {
+		case "compact":
+		case "clear":
+			patch.LimitHitAt, patch.LimitNudges = store.Int(0), store.Int(0)
+		default:
+			if x, ok, _ := s.GetSession(sid); ok && x.LimitHitAt > 0 && at > x.LimitNudgedAt {
+				patch.LimitNudgedAt = store.Int(at)
+			}
+		}
+		return s.PatchSession(sid, patch)
 
 	case "UserPromptSubmit":
-		if err := s.PatchSession(sid, store.SessionPatch{State: store.Str("busy"), WaitingFor: store.Str(""), WaitingSince: store.Int(0)}); err != nil {
+		patch := store.SessionPatch{State: store.Str("busy"), WaitingFor: store.Str(""), WaitingSince: store.Int(0)}
+		// A turn begun once the usage limit that stopped the session has
+		// reset is the session carrying on (if the limit stops it again,
+		// its StopFailure says so).
+		if x, ok, _ := s.GetSession(sid); ok && x.LimitHitAt > 0 && x.LimitResetsAt > 0 && at >= x.LimitResetsAt {
+			patch.LimitHitAt = store.Int(0)
+		}
+		if err := s.PatchSession(sid, patch); err != nil {
 			return err
 		}
 		if err := confirmReceipts(s, p.Prompt); err != nil {
@@ -436,8 +473,34 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return nil
 
 	case "StopFailure":
-		if err := s.PatchSession(sid, store.SessionPatch{State: store.Str("waiting"), WaitingFor: store.Str("error: " + p.Error)}); err != nil {
-			return err
+		// A subagent's failed turn isn't its session's: the main thread
+		// carries on (and a usage limit stops it too, with its own record).
+		if p.AgentID == "" {
+			patch := store.SessionPatch{State: store.Str("waiting"), WaitingFor: store.Str("error: " + p.Error)}
+			if p.Error == "rate_limit" {
+				resets := p.ResetsAt
+				if resets <= at {
+					// From an older docket, or the transcript didn't say:
+					// the reset in Claude Code's message, if it's readable.
+					resets = usage.ParseResets(p.LastMessage, time.Unix(at, 0))
+				}
+				// No limit resets more than a week ahead: a later reset (from
+				// a shared machine, say) is unknown rather than believed.
+				if resets <= at || resets > at+maxLimitAhead {
+					resets = 0
+				}
+				patch.LimitHitAt, patch.LimitResetsAt, patch.LimitKind = store.Int(at), store.Int(resets), store.Str(clip(p.Limit, 60))
+				// Stopped by a limit that resets after docket's last nudge,
+				// or an hour or more after it: the session got work done in
+				// between, so that nudge worked and the count of fruitless
+				// ones starts again.
+				if x, ok, _ := s.GetSession(sid); ok && x.LimitNudgedAt > 0 && (resets > x.LimitNudgedAt || at >= x.LimitNudgedAt+limitWorked) {
+					patch.LimitNudges = store.Int(0)
+				}
+			}
+			if err := s.PatchSession(sid, patch); err != nil {
+				return err
+			}
 		}
 		// Only a failure no agent can recover from is the human's business:
 		// a usage limit or a flaky API call clears on its own.
@@ -459,6 +522,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 
 	case "Stop":
 		patch := store.SessionPatch{State: store.Str("idle"), WaitingFor: store.Str(""), WaitingSince: store.Int(0)}
+		if p.AgentID == "" {
+			// A turn that finished: no usage limit holds it up any more.
+			patch.LimitHitAt, patch.LimitNudges = store.Int(0), store.Int(0)
+		}
 		if p.LastMessage != "" {
 			patch.LastMessage = store.Str(clip(p.LastMessage, 4000))
 		}
@@ -484,7 +551,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return nil
 
 	case "SessionEnd":
-		if err := s.PatchSession(sid, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(at)}); err != nil {
+		// An ended session is never nudged to carry on, and one resumed
+		// later starts afresh.
+		if err := s.PatchSession(sid, store.SessionPatch{State: store.Str("ended"), EndedAt: store.Int(at), LimitHitAt: store.Int(0), LimitNudges: store.Int(0)}); err != nil {
 			return err
 		}
 		_, err := s.ResolveBySession(sid, "the session ended", SrcNotification)

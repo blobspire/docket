@@ -134,6 +134,7 @@ func (s *Server) chiefTick(ctx context.Context) {
 	}
 	s.watchMachines()
 	s.watchHealth(ctx)
+	s.watchLimits(s.cfg.Now())
 	s.pushes(ctx)
 	s.syncRules(ctx)
 	s.rulesTick(ctx)

@@ -405,6 +405,12 @@ var added = []struct{ table, column, ddl string }{
 	{"ideas", "blocked", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "from_machine", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "from_session", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "limit_hit_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"sessions", "limit_resets_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"sessions", "limit_kind", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "limit_nudges", "INTEGER NOT NULL DEFAULT 0"},
+	{"sessions", "limit_nudged_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "limit_hit_at", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(db *sql.DB) error {
@@ -706,14 +712,23 @@ type Session struct {
 	WaitingSince      int64
 	Idea              string // the idea docket started it for (DOCKET_IDEA)
 	Agent             string // its agent CLI: "" (Claude Code), "codex" or "opencode"
+	// A usage limit stopped its last turn at LimitHitAt (0: none since its
+	// last turn that finished), resetting at LimitResetsAt (0: unknown).
+	// LimitNudges counts docket's nudges to carry on since its last turn
+	// that finished; LimitNudgedAt is the latest, or when the session was
+	// resumed if that's later (its next nudge waits from there).
+	LimitHitAt, LimitResetsAt int64
+	LimitKind                 string
+	LimitNudges               int64
+	LimitNudgedAt             int64
 }
 
-const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, agent`
+const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, agent, limit_hit_at, limit_resets_at, limit_kind, limit_nudges, limit_nudged_at`
 
 func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var x Session
 	var plugin int
-	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Agent)
+	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Agent, &x.LimitHitAt, &x.LimitResetsAt, &x.LimitKind, &x.LimitNudges, &x.LimitNudgedAt)
 	if x.Agent == "claude" {
 		x.Agent = ""
 	}
@@ -774,9 +789,9 @@ func (s *Store) GetSession(id string) (Session, bool, error) {
 
 // SessionPatch updates only the fields that are set.
 type SessionPatch struct {
-	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Agent *string
-	PID, StartedAt, LastEventAt, EndedAt, WaitingSince                                                                             *int64
-	HasPlugin                                                                                                                      *bool
+	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Agent, LimitKind *string
+	PID, StartedAt, LastEventAt, EndedAt, WaitingSince, LimitHitAt, LimitResetsAt, LimitNudges, LimitNudgedAt                                 *int64
+	HasPlugin                                                                                                                                 *bool
 }
 
 func Str(s string) *string { return &s }
@@ -794,12 +809,12 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 	var sets []string
 	var args []any
 	add := func(col string, v any) { sets = append(sets, col+"=?"); args = append(args, v) }
-	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "agent": p.Agent} {
+	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "agent": p.Agent, "limit_kind": p.LimitKind} {
 		if v != nil {
 			add(col, *v)
 		}
 	}
-	for col, v := range map[string]*int64{"pid": p.PID, "started_at": p.StartedAt, "last_event_at": p.LastEventAt, "ended_at": p.EndedAt, "waiting_since": p.WaitingSince} {
+	for col, v := range map[string]*int64{"pid": p.PID, "started_at": p.StartedAt, "last_event_at": p.LastEventAt, "ended_at": p.EndedAt, "waiting_since": p.WaitingSince, "limit_hit_at": p.LimitHitAt, "limit_resets_at": p.LimitResetsAt, "limit_nudges": p.LimitNudges, "limit_nudged_at": p.LimitNudgedAt} {
 		if v != nil {
 			add(col, *v)
 		}
@@ -813,6 +828,25 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 	args = append(args, id)
 	_, err := s.DB.Exec(`UPDATE sessions SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...)
 	return err
+}
+
+// LimitedSessions lists the running sessions a usage limit stopped that
+// haven't carried on since.
+func (s *Store) LimitedSessions() ([]Session, error) {
+	rows, err := s.DB.Query(`SELECT ` + sessionCols + ` FROM sessions WHERE limit_hit_at > 0 AND COALESCE(state,'') != 'ended' ORDER BY limit_hit_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		x, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
 }
 
 // Sessions lists sessions, most recently active first.
@@ -1391,21 +1425,24 @@ type Delivery struct {
 	// FromMachine and FromSession are the agent that sent a message (kind
 	// "message", from docket send); Question is then the address it used.
 	FromMachine, FromSession string
+	// LimitHitAt is the usage-limit stop a nudge (kind "limit") was made
+	// for: the session's limit_hit_at then.
+	LimitHitAt int64
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session, limit_hit_at`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession, &d.LimitHitAt)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession)
+	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session, limit_hit_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession, d.LimitHitAt)
 	return err
 }
 
@@ -1451,6 +1488,24 @@ func (s *Store) DeliveryDropped(id, why string) error {
 // Deliveries lists deliveries with the given status, oldest first.
 func (s *Store) Deliveries(status string) ([]Delivery, error) {
 	return s.deliveries(`WHERE status=? ORDER BY created_at`, status)
+}
+
+// LatestNudge returns the newest nudge (kind "limit") made for a session's
+// usage-limit stop at hitAt, or ok=false.
+func (s *Store) LatestNudge(sessionID string, hitAt int64) (Delivery, bool) {
+	ds, err := s.deliveries(`WHERE session_id=? AND kind='limit' AND limit_hit_at=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID, hitAt)
+	if err != nil || len(ds) == 0 {
+		return Delivery{}, false
+	}
+	return ds[0], true
+}
+
+// HasUnprocessed says whether records of a session are stored but not yet
+// ingested.
+func (s *Store) HasUnprocessed(sessionID string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE processed=0 AND session_id=?`, sessionID).Scan(&n)
+	return n > 0
 }
 
 // DueDeliveries lists the pending deliveries that may go out now, oldest
