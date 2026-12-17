@@ -681,7 +681,7 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		return
 	}
 	if d.Kind == limitKind {
-		if why := staleNudge(sess); why != "" {
+		if why := staleNudge(sess, d); why != "" {
 			s.st.DeliveryDropped(d.ID, why)
 			return
 		}

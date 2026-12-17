@@ -40,6 +40,11 @@ const (
 // (seconds): the weekly limit's window, and a day to spare.
 const maxLimitAhead = 8 * 24 * 3600
 
+// limitWorked is how long after docket's nudge a session stopped by a usage
+// limit again must have run for the nudge to count as having worked
+// (seconds): a limit that hadn't reset stops it at once.
+const limitWorked = 3600
+
 // Critical health errors: the session can't continue until the human acts.
 var criticalErrors = map[string]bool{
 	"authentication_failed": true, "oauth_org_not_allowed": true, "account_on_hold": true,
@@ -409,11 +414,19 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 
 	case "SessionStart":
 		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}
-		// A session started or resumed afresh isn't held up by a usage
-		// limit from before (its process may have gone without a
-		// SessionEnd); one compacting mid-turn is the same run.
-		if p.Source != "compact" {
+		// A session compacting mid-turn is the same run. /clear is someone
+		// starting afresh: the stop is history. A resumed one (its process
+		// may have gone without a SessionEnd) still has the stopped work,
+		// but whoever resumed it may be about to type: docket gives them
+		// the time it gives a nudge before nudging.
+		switch p.Source {
+		case "compact":
+		case "clear":
 			patch.LimitHitAt, patch.LimitNudges = store.Int(0), store.Int(0)
+		default:
+			if x, ok, _ := s.GetSession(sid); ok && x.LimitHitAt > 0 {
+				patch.LimitNudgedAt = store.Int(at)
+			}
 		}
 		return s.PatchSession(sid, patch)
 
@@ -477,10 +490,11 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 					resets = 0
 				}
 				patch.LimitHitAt, patch.LimitResetsAt, patch.LimitKind = store.Int(at), store.Int(resets), store.Str(clip(p.Limit, 60))
-				// Stopped by a limit that resets after docket's last nudge:
-				// the session got work done in between, so that nudge
-				// worked and the count of fruitless ones starts again.
-				if x, ok, _ := s.GetSession(sid); ok && x.LimitNudgedAt > 0 && resets > x.LimitNudgedAt {
+				// Stopped by a limit that resets after docket's last nudge,
+				// or an hour or more after it: the session got work done in
+				// between, so that nudge worked and the count of fruitless
+				// ones starts again.
+				if x, ok, _ := s.GetSession(sid); ok && x.LimitNudgedAt > 0 && (resets > x.LimitNudgedAt || at >= x.LimitNudgedAt+limitWorked) {
 					patch.LimitNudges = store.Int(0)
 				}
 			}

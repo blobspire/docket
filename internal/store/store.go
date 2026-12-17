@@ -410,6 +410,7 @@ var added = []struct{ table, column, ddl string }{
 	{"sessions", "limit_kind", "TEXT NOT NULL DEFAULT ''"},
 	{"sessions", "limit_nudges", "INTEGER NOT NULL DEFAULT 0"},
 	{"sessions", "limit_nudged_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "limit_hit_at", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(db *sql.DB) error {
@@ -1423,21 +1424,24 @@ type Delivery struct {
 	// FromMachine and FromSession are the agent that sent a message (kind
 	// "message", from docket send); Question is then the address it used.
 	FromMachine, FromSession string
+	// LimitHitAt is the usage-limit stop a nudge (kind "limit") was made
+	// for: the session's limit_hit_at then.
+	LimitHitAt int64
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session, limit_hit_at`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession, &d.LimitHitAt)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession)
+	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session, limit_hit_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession, d.LimitHitAt)
 	return err
 }
 
@@ -1485,14 +1489,22 @@ func (s *Store) Deliveries(status string) ([]Delivery, error) {
 	return s.deliveries(`WHERE status=? ORDER BY created_at`, status)
 }
 
-// LatestDelivery returns the newest delivery of kind to a session created at
-// or after since (unix seconds), or ok=false.
-func (s *Store) LatestDelivery(sessionID, kind string, since int64) (Delivery, bool) {
-	ds, err := s.deliveries(`WHERE session_id=? AND kind=? AND created_at>=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID, kind, since)
+// LatestNudge returns the newest nudge (kind "limit") made for a session's
+// usage-limit stop at hitAt, or ok=false.
+func (s *Store) LatestNudge(sessionID string, hitAt int64) (Delivery, bool) {
+	ds, err := s.deliveries(`WHERE session_id=? AND kind='limit' AND limit_hit_at=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID, hitAt)
 	if err != nil || len(ds) == 0 {
 		return Delivery{}, false
 	}
 	return ds[0], true
+}
+
+// HasUnprocessed says whether records of a session are stored but not yet
+// ingested.
+func (s *Store) HasUnprocessed(sessionID string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE processed=0 AND session_id=?`, sessionID).Scan(&n)
+	return n > 0
 }
 
 // DueDeliveries lists the pending deliveries that may go out now, oldest

@@ -429,10 +429,6 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 		s.applySessions(machine, sessionsJSON)
 	}
 	reply := SyncReply{Cursor: tr.Cursor}
-	moved := map[string]bool{} // sessions this sync has records of
-	for _, e := range evs {
-		moved[e.SessionID] = true
-	}
 	pending, err := s.st.DueDeliveries() // one still held for an undo waits for the next sync
 	if err != nil {
 		return reply, err
@@ -453,13 +449,14 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			continue
 		}
 		if d.Kind == limitKind {
-			// This sync's own records may say the session carried on
-			// (they're ingested after this): hand it out at the next
-			// sync, once they're in, or drop it then.
-			if moved[d.SessionID] {
+			// Records not yet ingested (this page's, an earlier page's) or
+			// still to come (a backlog sent in pages) may say the session
+			// carried on: hand it out at a sync that has none, or drop it
+			// then.
+			if tr.More || s.st.HasUnprocessed(d.SessionID) {
 				continue
 			}
-			if why := staleNudge(sess); why != "" {
+			if why := staleNudge(sess, d); why != "" {
 				s.st.DeliveryDropped(d.ID, why)
 				continue
 			}

@@ -94,9 +94,9 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 		v.nudge = !now.Before(due)
 		v.Status = why + " docket nudges it " + hm(v.NudgeAt) + " if it hasn't carried on."
 	}
-	// The newest nudge since this limit stopped it. (One sent before is an
-	// earlier stop's: the session took it and was stopped again.)
-	d, nudged := s.st.LatestDelivery(x.ID, limitKind, x.LimitHitAt)
+	// The newest nudge for this stop. (An earlier stop's doesn't count: the
+	// session took it, or carried on, and was stopped again.)
+	d, nudged := s.st.LatestNudge(x.ID, x.LimitHitAt)
 	if !nudged {
 		if tooMany() {
 			return v
@@ -216,19 +216,21 @@ func (s *Server) nudgeLimited(x store.Session, v limitView, now time.Time) error
 		return err
 	}
 	return s.add(store.Delivery{ID: ulid.New(now), Machine: x.Machine, SessionID: x.ID, Nonce: nonce,
-		Text: fmt.Sprintf("[docket #%s] %s", nonce, msg), Kind: limitKind})
+		Text: fmt.Sprintf("[docket #%s] %s", nonce, msg), Kind: limitKind, LimitHitAt: x.LimitHitAt})
 }
 
 // staleNudge says why a nudge to carry on must not go out now ("" if it
 // may): it's for a running session a usage limit stopped. An ended one was
 // ended on purpose, and isn't resumed for it; one that carried on since
 // docket made it needs no nudge, and one stopped again gets its own.
-func staleNudge(sess store.Session) string {
+func staleNudge(sess store.Session, d store.Delivery) string {
 	switch {
 	case sess.ID == "" || sess.State == "ended":
 		return "the session has ended"
 	case sess.LimitHitAt == 0:
 		return "the session carried on by itself"
+	case d.LimitHitAt != sess.LimitHitAt:
+		return "it was for an earlier stop: the session carried on, and a usage limit stopped it again"
 	}
 	return ""
 }
