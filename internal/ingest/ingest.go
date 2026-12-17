@@ -424,7 +424,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		case "clear":
 			patch.LimitHitAt, patch.LimitNudges = store.Int(0), store.Int(0)
 		default:
-			if x, ok, _ := s.GetSession(sid); ok && x.LimitHitAt > 0 {
+			if x, ok, _ := s.GetSession(sid); ok && x.LimitHitAt > 0 && at > x.LimitNudgedAt {
 				patch.LimitNudgedAt = store.Int(at)
 			}
 		}

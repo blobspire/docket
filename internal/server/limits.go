@@ -159,6 +159,9 @@ func (s *Server) watchLimits(now time.Time) {
 	for _, x := range stopped {
 		v := s.limitStatus(x, now)
 		if v.nudge {
+			if s.st.HasUnprocessed(x.ID) {
+				continue // its records may say it carried on, or was resumed
+			}
 			if err := s.nudgeLimited(x, v, now); err != nil {
 				s.log.Printf("limits: nudge %s: %v", short(x.ID), err)
 			}
@@ -231,6 +234,8 @@ func staleNudge(sess store.Session, d store.Delivery) string {
 		return "the session carried on by itself"
 	case d.LimitHitAt != sess.LimitHitAt:
 		return "it was for an earlier stop: the session carried on, and a usage limit stopped it again"
+	case d.CreatedAt < sess.StartedAt:
+		return "the session was resumed since: docket gives whoever resumed it time to type first"
 	}
 	return ""
 }

@@ -715,7 +715,8 @@ type Session struct {
 	// A usage limit stopped its last turn at LimitHitAt (0: none since its
 	// last turn that finished), resetting at LimitResetsAt (0: unknown).
 	// LimitNudges counts docket's nudges to carry on since its last turn
-	// that finished; LimitNudgedAt is the latest.
+	// that finished; LimitNudgedAt is the latest, or when the session was
+	// resumed if that's later (its next nudge waits from there).
 	LimitHitAt, LimitResetsAt int64
 	LimitKind                 string
 	LimitNudges               int64

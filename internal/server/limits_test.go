@@ -712,7 +712,7 @@ func TestUsageLimitUnknownResetAfterWork(t *testing.T) {
 	for _, tc := range []struct {
 		ago   time.Duration
 		nudge bool
-	}{{2 * time.Hour, true}, {10 * time.Minute, false}} {
+	}{{2 * time.Hour, true}, {40 * time.Minute, false}, {10 * time.Minute, false}} {
 		e := newEnv(t, "")
 		st := e.s.st
 		now := time.Now()
@@ -746,5 +746,128 @@ func TestUsageLimitConfirmedAtTheMost(t *testing.T) {
 	a := active(t, st)
 	if len(a) != 1 || !strings.Contains(a[0].Body, " and reset ") || strings.Contains(a[0].Body, "it resets") {
 		t.Fatalf("items = %+v", a)
+	}
+}
+
+// A nudge made before the session was resumed doesn't go out after it:
+// whoever resumed it gets their time first. Until the records saying so are
+// in, docket makes none.
+func TestUsageLimitNudgeBeforeAResume(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "laptop"
+mode = "push"
+`)
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("laptop"), Cwd: store.Str("/w/site"), HasPlugin: store.Bool(true), State: store.Str("waiting"),
+		LimitHitAt: store.Int(now.Add(-3 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-2 * time.Hour).Unix()), LimitKind: store.Str("five_hour")})
+	e.s.watchLimits(now.Add(-10 * time.Minute)) // made while the lid was shut
+	st.DB.Exec(`UPDATE deliveries SET created_at=? WHERE session_id='s1'`, now.Add(-10*time.Minute).Unix())
+	b, _ := json.Marshal(map[string]any{"v": 1, "id": "01M0000000000000000000000A", "ts": now.UTC().Format(time.RFC3339Nano), "machine": "laptop", "event": "SessionStart", "session_id": "s1",
+		"payload": map[string]any{"session_id": "s1", "cwd": "/w/site", "source": "resume"}})
+	sync := func(body string) int {
+		t.Helper()
+		reply, err := e.s.Receive("laptop", strings.NewReader(body+`{"_cursor":"seg-1.jsonl:1","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(reply.Deliveries)
+	}
+	if n := sync(string(b) + "\n"); n != 0 {
+		t.Fatal("handed out a nudge with the session's records still to ingest")
+	}
+	e.s.watchLimits(now.Add(time.Minute))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatalf("nudged with the session's records still to ingest: %+v", ds)
+	}
+	if _, err := ingest.Process(st, 100); err != nil {
+		t.Fatal(err)
+	}
+	if n := sync(""); n != 0 {
+		t.Fatal("handed out a nudge made before the resume")
+	}
+	if ds := limitDeliveries(t, st, "s1"); ds[0].Status != "dropped" || !strings.Contains(ds[0].Error, "resumed") {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+	e.s.watchLimits(now.Add(5 * time.Minute))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatal("nudged again just after the resume")
+	}
+	e.s.watchLimits(now.Add(61 * time.Minute))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 2 {
+		t.Fatal("not nudged an hour after the resume")
+	}
+}
+
+// A laptop's sync drops a nudge for an earlier stop as the deliverer does.
+func TestUsageLimitEarlierStopOnALaptop(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "laptop"
+mode = "push"
+`)
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("laptop"), Cwd: store.Str("/w/site"), HasPlugin: store.Bool(true), State: store.Str("waiting"),
+		LimitHitAt: store.Int(now.Add(-3 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-2 * time.Hour).Unix()), LimitKind: store.Str("five_hour")})
+	e.s.watchLimits(now)
+	st.PatchSession("s1", store.SessionPatch{LimitHitAt: store.Int(now.Unix()), LimitResetsAt: store.Int(now.Add(3 * time.Hour).Unix())})
+	reply, err := e.s.Receive("laptop", strings.NewReader(`{"_cursor":"seg-1.jsonl:1","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	if err != nil || len(reply.Deliveries) != 0 {
+		t.Fatalf("handed out %+v (%v)", reply.Deliveries, err)
+	}
+	if ds := limitDeliveries(t, st, "s1"); ds[0].Status != "dropped" || !strings.Contains(ds[0].Error, "earlier stop") {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+}
+
+// A resume whose record comes late (dated before docket's last nudge)
+// doesn't move that nudge back: a fruitless nudge right before the next
+// stop still counts.
+func TestUsageLimitLateResumeKeepsTheCount(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("waiting"), HasPlugin: store.Bool(true),
+		LimitHitAt: store.Int(now.Add(-3 * time.Hour).Unix()), LimitNudges: store.Int(3), LimitNudgedAt: store.Int(now.Add(-20 * time.Minute).Unix())})
+	ts := now.Add(-90 * time.Minute).UTC().Format(time.RFC3339Nano)
+	b, _ := json.Marshal(map[string]any{"v": 1, "id": "01M0000000000000000000000A", "ts": ts, "machine": "box", "event": "SessionStart", "session_id": "s1",
+		"payload": map[string]any{"session_id": "s1", "cwd": "/w/site", "source": "resume"}})
+	st.IngestBatch("box", []store.RawEvent{{ID: "01M0000000000000000000000A", TS: ts, Event: "SessionStart", SessionID: "s1", Body: b}}, "")
+	if _, err := ingest.Process(st, 100); err != nil {
+		t.Fatal(err)
+	}
+	if x := sessionNow(t, st, "s1"); x.LimitNudgedAt != now.Add(-20*time.Minute).Unix() {
+		t.Fatalf("nudged_at moved to %d", x.LimitNudgedAt)
+	}
+	e.send(t, record.Record{Event: "StopFailure", SessionID: "s1", Payload: json.RawMessage(`{"session_id":"s1","error":"rate_limit"}`)}, ingest.Options{})
+	if x := sessionNow(t, st, "s1"); x.LimitNudges != 3 {
+		t.Fatalf("count = %d", x.LimitNudges)
+	}
+}
+
+// docket makes no nudge while records of the session are in but not yet
+// ingested: they may say it carried on, or was resumed.
+func TestUsageLimitWaitsForTheRecords(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("waiting"), HasPlugin: store.Bool(true),
+		LimitHitAt: store.Int(now.Add(-3 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-2 * time.Hour).Unix()), LimitKind: store.Str("five_hour")})
+	ts := now.UTC().Format(time.RFC3339Nano)
+	b, _ := json.Marshal(map[string]any{"v": 1, "id": "01M0000000000000000000000A", "ts": ts, "machine": "box", "event": "Notification", "session_id": "s1",
+		"payload": map[string]any{"session_id": "s1", "message": "Claude is waiting for your input"}})
+	st.IngestBatch("box", []store.RawEvent{{ID: "01M0000000000000000000000A", TS: ts, Event: "Notification", SessionID: "s1", Body: b}}, "")
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatal("nudged with the session's records still to ingest")
+	}
+	if _, err := ingest.Process(st, 100); err != nil {
+		t.Fatal(err)
+	}
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatal("not nudged once they were in")
 	}
 }
