@@ -448,9 +448,10 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			s.messageUndeliverable(d, why)
 			continue
 		}
-		// A live-only message (feedback, a notice) is for a running session
-		// or nobody: it must not wait for, or cause, a resume.
-		if d.LiveOnly && (!sess.HasPlugin || sess.State == "ended") {
+		// A live-only message (feedback, a notice), or docket's "carry on"
+		// after a usage limit, is for a running session or nobody: it must
+		// not wait for, or cause, a resume.
+		if (d.LiveOnly || d.Kind == limitKind) && (!sess.HasPlugin || sess.State == "ended") {
 			s.st.DeliveryDropped(d.ID, "the session isn't running")
 			continue
 		}

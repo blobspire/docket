@@ -116,6 +116,16 @@ Agents sometimes file as a task something they could do themselves with the huma
 
 The table is Claude Code's. Codex sessions get the same hooks (`docket init --agent` installs them in `~/.codex/hooks.json`) and are resumed with `codex resume`; Codex has no async waiter, so an idle one outside tmux takes its answer at its next turn. OpenCode has no hooks docket uses: docket on that machine hands each answer from the mailbox to OpenCode's background service as a synthetic message, which wakes an idle session; an ended one keeps it until it runs again, and docket never resumes one. The machine's docket keeps a small registry of live Codex sessions (`~/.docket/sessions/`), and lists OpenCode's from its service. [adapters.md](adapters.md) has the details.
 
+## After a usage limit
+
+A Claude usage limit ends a session's turn with an API error. Claude Code queues its own "the limit has reset, continue" for some sessions and not others (13 of 26 interactive stops on three machines, Sept–Dec 2026). The rest waited for something else to wake them, a scheduled heartbeat or a person: ten hours in one case.
+
+- **Detection:** the main thread's `StopFailure` hook with `error: rate_limit` (a subagent's is ignored: it isn't its session's). Claude Code doesn't pass the reset time to the hook, so the hook reads it from the error at the end of the transcript (`quotaLimits.resetsAt`, written tens of milliseconds before the hook runs) and adds it to the record. Failing that the server reads it from the message ("resets 4:30am (America/New_York)"); failing that it assumes an hour.
+- **Carried on:** a `Stop` (a turn finished) or a prompt at or after the reset clears the stop. A prompt during the limit doesn't: Claude Code holds it without a turn.
+- **Nudge:** `[limits] wait` (5 minutes) after the reset, a running Claude Code session still stopped gets an item-less delivery (kind `limit`) by the paths above: docket's fixed text saying the limit reset and to continue, marked as docket's own notice rather than the human's request. Stop hooks don't run on a failed turn, so the waiter armed at the last finished turn is still there to take it; tmux is the fallback. An ended session is never resumed for one.
+- **Bounds:** at most one nudge an hour per session, and three without a finished turn. One that got the nudge and is busy isn't nudged again.
+- **The human hears** only of a session that won't go: three nudges, each stopped by a limit again, or a nudge that reached the machine but not the session for 30 minutes (no waiter and no tmux pane). One item per session, closed when it finishes a turn or ends. The Health page lists every stopped session and what docket will do next.
+
 ## Agents messaging each other
 
 Claude Code's own messaging reaches sessions on the same machine, and sessions elsewhere only over Remote Control on the same claude.ai account; a lab machine on a team plan and a laptop on a personal plan never see each other. docket's delivery doesn't depend on the account, so it carries agents' messages too.
@@ -137,6 +147,7 @@ Claude Code's own messaging reaches sessions on the same machine, and sessions e
   - Session control matches the tmux conventions of rc, a small standalone tool for remote Claude Code sessions.
 - **Chief of staff:** deterministic.
   - It runs a watchdog: unreachable machines, a lead stuck on a dialog, expired logins, stale jobs, quota.
+  - It gets sessions going again after a usage limit (below).
   - It orders the queue and expires moot items.
   - It pushes act-now items.
 - **Brain:** one optional, capped model job proposes preference rules from the human's corrections, decisions and "not worth my time" notes. The human approves each rule. It never answers an item.

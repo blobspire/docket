@@ -41,6 +41,27 @@
   {{end}}
 </section>
 <section>
+  <h2>Stopped at a usage limit</h2>
+  {{if not .Limited}}<p class="empty">No running session is stopped at a usage limit.</p>{{else}}
+  <table>
+    <thead><tr><th>Session</th><th>Machine</th><th>Project</th><th>Limit</th><th>Stopped</th><th>Resets</th><th>docket</th></tr></thead>
+    <tbody>
+    {{range .Limited}}
+    <tr>
+      <td>{{with .Session.BridgeID}}<a href="{{rcURL .}}" target="_blank" rel="noopener">{{end}}{{if .Session.Name}}{{.Session.Name}}{{else}}{{printf "%.8s" .Session.ID}}{{end}}{{if .Session.BridgeID}}</a>{{end}}</td>
+      <td>{{.Session.Machine}}</td><td>{{project .Session.Cwd}}</td>
+      <td>{{if .Limit}}{{.Limit}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+      <td>{{clock .Session.LimitHitAt}}</td>
+      <td>{{if .ResetsAt}}{{clock .ResetsAt}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+      <td class="muted">{{.Status}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+  <p class="muted small">Once a usage limit resets, docket tells a session it stopped to continue, if the session hasn't carried on by itself a few minutes later. <code>[limits]</code> in docket.toml changes the wait or turns this off.</p>
+</section>
+<section>
   <h2>Who is spending (last 7 days)</h2>
   {{if not .Spend}}<p class="empty">No token usage collected yet.</p>{{else}}
   <table>

@@ -81,6 +81,7 @@ Start a new agent session and ask it to file something in docket. Items show up 
 - **Leads:** one long-running agent per area, woken by your answers, job events or schedules that survive reboots.
 - **Job liveness:** a job that stops sending heartbeats becomes an alert, and its lead is woken.
 - **Watchdog:** unreachable machines, expired logins, usage limits per account, which lead is spending. It never answers anything for you.
+- **Work carries on after a usage limit resets.** When a Claude usage limit stops a running session mid-work, docket reads when the limit resets. Five minutes after it resets (time enough for Claude Code's own "continue", which it queues for some sessions and not others), a session that still hasn't carried on is told to continue, by the same paths as your answers. If it still doesn't continue, you get one item.
 - **Brain:** your corrections and "not worth my time" notes become proposed preference rules. You approve each one, and approved rules reach every agent.
 
 ## Built against prompt injection

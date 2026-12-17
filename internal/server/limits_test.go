@@ -1,0 +1,371 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/blobspire/docket/internal/hook"
+	"github.com/blobspire/docket/internal/ingest"
+	"github.com/blobspire/docket/internal/record"
+	"github.com/blobspire/docket/internal/store"
+)
+
+// capTranscript writes a transcript that ends the way Claude Code leaves one
+// a usage limit stopped (the error's fields as seen on tealab, 2026-12-16).
+func capTranscript(t *testing.T, resets int64) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "s1.jsonl")
+	line := fmt.Sprintf(`{"isSidechain":false,"type":"assistant","timestamp":"2026-12-16T09:13:33.512Z","quotaLimits":{"status":"rejected","resetsAt":%d,"rateLimitType":"five_hour"},"error":"rate_limit","isApiErrorMessage":true,"apiErrorStatus":429,"message":{"content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}`, resets)
+	os.WriteFile(p, []byte(`{"type":"user","message":{"content":"go on"}}`+"\n"+line+"\n"+`{"type":"system","subtype":"turn_duration"}`+"\n"), 0o600)
+	return p
+}
+
+// runHook runs a hook as Claude Code would, a few milliseconds after the
+// last: records made in the same millisecond have no order (their ids are
+// ULIDs), and real hooks are never that close.
+func runHook(event, agent string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) {
+	time.Sleep(3 * time.Millisecond)
+	hook.Run(event, agent, stdin, stdout, stderr, getenv)
+}
+
+func stopFailure(sid, transcript, msg string, agentID string) string {
+	b, _ := json.Marshal(map[string]any{"session_id": sid, "transcript_path": transcript, "hook_event_name": "StopFailure",
+		"error": "rate_limit", "last_assistant_message": msg, "agent_id": agentID})
+	return string(b)
+}
+
+// sessionNow reads a session back.
+func sessionNow(t *testing.T, st *store.Store, id string) store.Session {
+	t.Helper()
+	x, ok, err := st.GetSession(id)
+	if err != nil || !ok {
+		t.Fatalf("session %s: %v %v", id, ok, err)
+	}
+	return x
+}
+
+func limitDeliveries(t *testing.T, st *store.Store, sid string) []store.Delivery {
+	t.Helper()
+	var out []store.Delivery
+	for _, status := range []string{"pending", "sent", "confirmed", "dropped"} {
+		ds, _ := st.Deliveries(status)
+		for _, d := range ds {
+			if d.SessionID == sid && d.Kind == limitKind {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// The whole path: the hook reads the reset from the transcript, docket waits
+// for it (and Claude Code's own continue), nudges once, the session's hook
+// takes the nudge, and a finished turn closes it.
+func TestUsageLimitNudgesOnceAfterTheReset(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(2 * time.Hour).Unix()
+	tp := capTranscript(t, resets)
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("UserPromptSubmit", "claude", strings.NewReader(`{"session_id":"s1","prompt":"build it"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", tp, "You've hit your 5-hour limit · resets 4:30am (America/New_York)", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+
+	x := sessionNow(t, st, "s1")
+	if x.LimitHitAt == 0 || x.LimitResetsAt != resets || x.LimitKind != "five_hour" || x.State != "waiting" {
+		t.Fatalf("after the stop: %+v", x)
+	}
+	// Before the reset, and in the minutes after it that Claude Code gets
+	// to carry on by itself: nothing.
+	for _, at := range []time.Time{time.Now(), time.Unix(resets, 0).Add(4 * time.Minute)} {
+		e.s.watchLimits(at)
+	}
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatalf("nudged too early: %+v", ds)
+	}
+	rec := httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
+	if body := rec.Body.String(); !strings.Contains(body, "Stopped at a usage limit") || !strings.Contains(body, "Waiting for the reset") || !strings.Contains(body, "5-hour") {
+		t.Fatalf("health page doesn't show it:\n%s", body)
+	}
+
+	// Five minutes after the reset: one nudge, however often docket looks.
+	after := time.Unix(resets, 0).Add(6 * time.Minute)
+	e.s.watchLimits(after)
+	e.s.watchLimits(after.Add(time.Minute))
+	e.s.deliverAll(e.ctx)
+	ds := limitDeliveries(t, st, "s1")
+	if len(ds) != 1 || ds[0].Status != "sent" {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+	if x := sessionNow(t, st, "s1"); x.LimitNudges != 1 {
+		t.Fatalf("nudges = %d", x.LimitNudges)
+	}
+	// The session's hook hands it over, as it would an answer.
+	var out bytes.Buffer
+	runHook("PostToolUse", "claude", strings.NewReader(`{"session_id":"s1"}`), &out, io.Discard, agent)
+	for _, want := range []string{"[docket #", "Your last turn stopped at your Claude 5-hour usage limit", "continue from where you left off", "not a new request from Cole"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("delivered %q, missing %q", out.String(), want)
+		}
+	}
+	e.cycle()
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 || ds[0].Status != "confirmed" {
+		t.Fatalf("not confirmed: %+v", ds)
+	}
+	// Took it, and is busy carrying on: no second nudge, even hours later.
+	st.PatchSession("s1", store.SessionPatch{State: store.Str("busy")})
+	e.s.watchLimits(after.Add(3 * time.Hour))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatalf("nudged a busy session again: %+v", ds)
+	}
+	// Its turn finishes: nothing holds it up any more.
+	runHook("Stop", "claude", strings.NewReader(`{"session_id":"s1","last_assistant_message":"Carried on."}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	if x := sessionNow(t, st, "s1"); x.LimitHitAt != 0 || x.LimitNudges != 0 {
+		t.Fatalf("still marked stopped: %+v", x)
+	}
+	if v := e.s.LimitedSessions(); len(v) != 0 {
+		t.Fatalf("limited = %+v", v)
+	}
+	if a := active(t, st); len(a) != 0 {
+		t.Fatalf("items = %+v", a)
+	}
+}
+
+// Claude Code's own continue, a minute after the reset, is a prompt: docket
+// then has nothing to do.
+func TestUsageLimitClaudeCodesOwnContinue(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(time.Hour).Unix()
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, resets), "", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+	// A prompt while the limit still holds (a task notification) isn't
+	// carrying on: Claude Code holds it without a turn.
+	runHook("UserPromptSubmit", "claude", strings.NewReader(`{"session_id":"s1","prompt":"<task-notification>done</task-notification>"}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	if x := sessionNow(t, st, "s1"); x.LimitHitAt == 0 {
+		t.Fatal("a prompt before the reset cleared the limit")
+	}
+	// The reset passes (moved back, as if it had), and Claude Code queues its own continue.
+	st.PatchSession("s1", store.SessionPatch{LimitResetsAt: store.Int(time.Now().Add(-time.Minute).Unix())})
+	runHook("UserPromptSubmit", "claude", strings.NewReader(`{"session_id":"s1","prompt":"I hit my usage limit while you were working, but it has reset now. Please continue from where you left off."}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	if x := sessionNow(t, st, "s1"); x.LimitHitAt != 0 {
+		t.Fatalf("still marked stopped after a prompt past the reset: %+v", x)
+	}
+	e.s.watchLimits(time.Now().Add(time.Hour))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatalf("nudged a session that carried on: %+v", ds)
+	}
+}
+
+// A subagent's limit isn't its session's: the main thread carries on, and a
+// limit that stops it too comes with its own StopFailure.
+func TestUsageLimitOfASubagent(t *testing.T) {
+	e := newEnv(t, "")
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("UserPromptSubmit", "claude", strings.NewReader(`{"session_id":"s1","prompt":"go"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, time.Now().Add(time.Hour).Unix()), "You've hit your 5-hour limit", "a23704aa8e48dfdb1")), io.Discard, io.Discard, agent)
+	e.cycle()
+	if x := sessionNow(t, e.s.st, "s1"); x.LimitHitAt != 0 || x.State != "busy" {
+		t.Fatalf("a subagent's failure changed its session: %+v", x)
+	}
+}
+
+// Without the transcript's reset, docket reads the one in Claude Code's
+// message; failing that it tries an hour after the stop.
+func TestUsageLimitResetFromTheMessage(t *testing.T) {
+	if _, err := time.LoadLocation("America/New_York"); err != nil {
+		t.Skip("no tz database here")
+	}
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", "/nonexistent.jsonl", "You've hit your 5-hour limit · resets 4:30am (America/New_York)", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+	x := sessionNow(t, st, "s1")
+	ny, _ := time.LoadLocation("America/New_York")
+	if r := time.Unix(x.LimitResetsAt, 0).In(ny); x.LimitResetsAt <= x.LimitHitAt || r.Hour() != 4 || r.Minute() != 30 || x.LimitResetsAt-x.LimitHitAt > 86400 {
+		t.Fatalf("reset from the message = %v (stopped %v)", r, time.Unix(x.LimitHitAt, 0))
+	}
+
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s2","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, getenv(map[string]string{"DOCKET_SESSION": "s2"}))
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s2", "", "API Error: rate limited", "")), io.Discard, io.Discard, getenv(map[string]string{"DOCKET_SESSION": "s2"}))
+	e.cycle()
+	y := sessionNow(t, st, "s2")
+	if y.LimitHitAt == 0 || y.LimitResetsAt != 0 {
+		t.Fatalf("unknown reset: %+v", y)
+	}
+	hit := time.Unix(y.LimitHitAt, 0)
+	e.s.watchLimits(hit.Add(50 * time.Minute))
+	if ds := limitDeliveries(t, st, "s2"); len(ds) != 0 {
+		t.Fatal("nudged within the hour")
+	}
+	e.s.watchLimits(hit.Add(61 * time.Minute))
+	ds := limitDeliveries(t, st, "s2")
+	if len(ds) != 1 || !strings.Contains(ds[0].Text, "It has probably reset by now") {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+}
+
+// A limit that stops the session again after every nudge gets three, an
+// hour apart at least, then becomes one item for the human, which closes
+// once the session finishes a turn.
+func TestUsageLimitGivesUpAfterThreeNudges(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	st.PatchSession("s1", store.SessionPatch{Name: store.Str("arc-sweep")})
+	at := time.Now()
+	for i := 1; i <= 4; i++ {
+		// Stopped again, by a limit whose reset has passed (dated back,
+		// as if docket's clock were at `at`).
+		resets := at.Add(-10 * time.Minute).Unix()
+		e.send(t, record.Record{Event: "StopFailure", SessionID: "s1", Payload: json.RawMessage(fmt.Sprintf(`{"session_id":"s1","error":"rate_limit","docket_resets_at":%d,"docket_limit":"five_hour"}`, resets))}, ingest.Options{})
+		st.DB.Exec(`UPDATE sessions SET limit_hit_at=?, limit_resets_at=? WHERE id='s1'`, at.Add(-12*time.Minute).Unix(), resets)
+		x := sessionNow(t, st, "s1")
+		e.s.watchLimits(at)
+		v := e.s.limitStatus(x, at)
+		if i <= 3 {
+			ds := limitDeliveries(t, st, "s1")
+			if len(ds) != i {
+				t.Fatalf("round %d: %d nudges (%s)", i, len(ds), v.Status)
+			}
+			// Took it at once, and was stopped again.
+			st.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE session_id='s1'`, at.Unix())
+			// The next stop can't bring a nudge sooner than an hour after this one.
+			e.s.watchLimits(at.Add(30 * time.Minute))
+			if ds := limitDeliveries(t, st, "s1"); len(ds) != i {
+				t.Fatalf("round %d: nudged again within the hour", i)
+			}
+			at = at.Add(61 * time.Minute)
+			continue
+		}
+		if ds := limitDeliveries(t, st, "s1"); len(ds) != 3 {
+			t.Fatalf("a fourth nudge: %d", len(ds))
+		}
+	}
+	a := active(t, st)
+	if len(a) != 1 || !strings.Contains(a[0].Title, "arc-sweep") || !strings.Contains(a[0].Title, "still stopped after its usage limit reset") || a[0].Urgency != "soon" || a[0].SessionID != "s1" {
+		t.Fatalf("items = %+v", a)
+	}
+	if !strings.Contains(a[0].Body, "nudged it 3 times") {
+		t.Fatalf("body = %q", a[0].Body)
+	}
+	e.s.watchLimits(at.Add(time.Hour))
+	if b := active(t, st); len(b) != 1 || b[0].MentionCount != 1 {
+		t.Fatalf("re-checks piled up: %+v", b)
+	}
+	runHook("Stop", "claude", strings.NewReader(`{"session_id":"s1","last_assistant_message":"Done."}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	e.s.watchLimits(at.Add(2 * time.Hour))
+	if a := active(t, st); len(a) != 0 {
+		t.Fatalf("still open after a finished turn: %+v", a)
+	}
+}
+
+// A nudge the session's machine took but the session never did (no hook
+// waiting in it, no tmux pane) becomes an item after half an hour.
+func TestUsageLimitNudgeThatDoesntLand(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(time.Hour).Unix()
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, resets), "", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+	after := time.Unix(resets, 0).Add(6 * time.Minute)
+	e.s.watchLimits(after)
+	e.s.deliverAll(e.ctx)
+	ds := limitDeliveries(t, st, "s1")
+	if len(ds) != 1 || ds[0].Status != "sent" {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+	st.DB.Exec(`UPDATE deliveries SET sent_at=? WHERE id=?`, after.Unix(), ds[0].ID)
+	e.s.watchLimits(after.Add(20 * time.Minute))
+	if a := active(t, st); len(a) != 0 {
+		t.Fatalf("alerted too soon: %+v", a)
+	}
+	e.s.watchLimits(after.Add(31 * time.Minute))
+	a := active(t, st)
+	if len(a) != 1 || !strings.Contains(a[0].Body, "no tmux pane") {
+		t.Fatalf("items = %+v", a)
+	}
+	// It ends: the item closes, and the nudge is never resumed for.
+	runHook("SessionEnd", "claude", strings.NewReader(`{"session_id":"s1","reason":"other"}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	e.s.watchLimits(after.Add(40 * time.Minute))
+	if a := active(t, st); len(a) != 0 {
+		t.Fatalf("still open after the session ended: %+v", a)
+	}
+}
+
+// An ended session isn't resumed for a nudge, and [limits] turns nudging off.
+func TestUsageLimitEndedSessionsAndTheSwitch(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(time.Hour).Unix()
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, resets), "", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+	e.s.watchLimits(time.Unix(resets, 0).Add(10 * time.Minute)) // queued...
+	st.PatchSession("s1", store.SessionPatch{State: store.Str("ended")})
+	e.s.deliverAll(e.ctx) // ...but it ended first
+	ds := limitDeliveries(t, st, "s1")
+	if len(ds) != 1 || ds[0].Status != "dropped" {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+
+	off := newEnv(t, `person = "Cole"
+[limits]
+continue = false
+[[machine]]
+name = "box"
+mode = "local"
+`)
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s9","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, getenv(map[string]string{"DOCKET_SESSION": "s9"}))
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s9", capTranscript(t, resets), "", "")), io.Discard, io.Discard, getenv(map[string]string{"DOCKET_SESSION": "s9"}))
+	off.cycle()
+	off.s.watchLimits(time.Unix(resets, 0).Add(10 * time.Hour))
+	if ds := limitDeliveries(t, off.s.st, "s9"); len(ds) != 0 {
+		t.Fatalf("nudged with continue = false: %+v", ds)
+	}
+	if v := off.s.LimitedSessions(); len(v) != 1 || !strings.Contains(v[0].Status, "continue = false") {
+		t.Fatalf("limited = %+v", v)
+	}
+	if a := active(t, off.s.st); len(a) != 0 {
+		t.Fatalf("items with continue = false: %+v", a)
+	}
+}
+
+func TestLimitsConfig(t *testing.T) {
+	dir := t.TempDir()
+	for text, ok := range map[string]bool{"": true, "[limits]\nwait = \"0s\"\n": true, "[limits]\nwait = \"90m\"\n": true, "[limits]\nwait = \"3h\"\n": false, "[limits]\nwait = \"soon\"\n": false, "[limits]\nwait = \"-1m\"\n": false} {
+		p := filepath.Join(dir, "docket.toml")
+		os.WriteFile(p, []byte("data_dir = \""+dir+"\"\n"+text), 0o600)
+		c, err := LoadConfig(p)
+		if (err == nil) != ok {
+			t.Errorf("%q: err = %v", text, err)
+		}
+		if err == nil && text == "" && c.Limits.after() != 5*time.Minute {
+			t.Errorf("default wait = %v", c.Limits.after())
+		}
+	}
+}
