@@ -280,6 +280,22 @@ func TestUsageLimitGivesUpAfterThreeNudges(t *testing.T) {
 	}
 }
 
+// A limit that stops the session again with a reset after the last nudge
+// (it carried on, and ran into the next window) gets its nudge at that reset,
+// however soon after the last one.
+func TestUsageLimitAgainSoonAfterANudge(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("waiting"), HasPlugin: store.Bool(true),
+		LimitHitAt: store.Int(now.Add(-10 * time.Minute).Unix()), LimitResetsAt: store.Int(now.Add(-6 * time.Minute).Unix()), LimitKind: store.Str("five_hour"),
+		LimitNudgedAt: store.Int(now.Add(-20 * time.Minute).Unix())})
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatalf("a fresh reset after the last nudge waited for the hour: %+v", ds)
+	}
+}
+
 // A nudge the session's machine took but the session never did (no hook
 // waiting in it, no tmux pane) becomes an item after half an hour.
 func TestUsageLimitNudgeThatDoesntLand(t *testing.T) {

@@ -24,8 +24,9 @@ const limitKind = "limit"
 
 const (
 	// Without the reset time, docket tries this long after the limit hit.
-	// It is also the least time between two nudges to one session, so a
-	// limit that keeps naming a reset already past can't make a loop.
+	// It is also the least time between two nudges to one session unless
+	// the limit names a reset after the last nudge, so a limit that keeps
+	// naming no reset, or one already past, can't make a loop.
 	limitRetry = time.Hour
 	// A nudge handed to the session's machine that hasn't reached the
 	// session in this long didn't get through.
@@ -59,7 +60,7 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 	if x.LimitResetsAt > 0 {
 		due = time.Unix(x.LimitResetsAt, 0).Add(s.cfg.Limits.after())
 	}
-	if x.LimitNudgedAt > 0 {
+	if x.LimitNudgedAt > 0 && x.LimitResetsAt <= x.LimitNudgedAt {
 		if next := time.Unix(x.LimitNudgedAt, 0).Add(limitRetry); next.After(due) {
 			due = next
 		}
