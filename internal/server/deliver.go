@@ -680,11 +680,11 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		s.st.DeliveryDropped(d.ID, "gave up: "+clipRunes(d.Error, 200))
 		return
 	}
-	// docket's "carry on" after a usage limit is for a running session:
-	// an ended one was ended on purpose, and isn't resumed for it.
-	if d.Kind == limitKind && (sess.ID == "" || sess.State == "ended") {
-		s.st.DeliveryDropped(d.ID, "the session has ended")
-		return
+	if d.Kind == limitKind {
+		if why := staleNudge(sess); why != "" {
+			s.st.DeliveryDropped(d.ID, why)
+			return
+		}
 	}
 	if m.Mode == "push" {
 		return // handed out on the machine's next `docket sync`

@@ -36,6 +36,10 @@ const (
 	SrcWatchdog     = "watchdog"
 )
 
+// maxLimitAhead is the furthest ahead a usage limit's reset is believed
+// (seconds): the weekly limit's window, and a day to spare.
+const maxLimitAhead = 8 * 24 * 3600
+
 // Critical health errors: the session can't continue until the human acts.
 var criticalErrors = map[string]bool{
 	"authentication_failed": true, "oauth_org_not_allowed": true, "account_on_hold": true,
@@ -404,7 +408,14 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		return s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), "")
 
 	case "SessionStart":
-		return s.PatchSession(sid, store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)})
+		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}
+		// A session started or resumed afresh isn't held up by a usage
+		// limit from before (its process may have gone without a
+		// SessionEnd); one compacting mid-turn is the same run.
+		if p.Source != "compact" {
+			patch.LimitHitAt, patch.LimitNudges = store.Int(0), store.Int(0)
+		}
+		return s.PatchSession(sid, patch)
 
 	case "UserPromptSubmit":
 		patch := store.SessionPatch{State: store.Str("busy"), WaitingFor: store.Str(""), WaitingSince: store.Int(0)}
@@ -460,10 +471,18 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 					// the reset in Claude Code's message, if it's readable.
 					resets = usage.ParseResets(p.LastMessage, time.Unix(at, 0))
 				}
-				if resets <= at {
+				// No limit resets more than a week ahead: a later reset (from
+				// a shared machine, say) is unknown rather than believed.
+				if resets <= at || resets > at+maxLimitAhead {
 					resets = 0
 				}
 				patch.LimitHitAt, patch.LimitResetsAt, patch.LimitKind = store.Int(at), store.Int(resets), store.Str(clip(p.Limit, 60))
+				// Stopped by a limit that resets after docket's last nudge:
+				// the session got work done in between, so that nudge
+				// worked and the count of fruitless ones starts again.
+				if x, ok, _ := s.GetSession(sid); ok && x.LimitNudgedAt > 0 && resets > x.LimitNudgedAt {
+					patch.LimitNudges = store.Int(0)
+				}
 			}
 			if err := s.PatchSession(sid, patch); err != nil {
 				return err

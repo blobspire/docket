@@ -23,16 +23,20 @@ import (
 const limitKind = "limit"
 
 const (
-	// Without the reset time, docket tries this long after the limit hit.
-	// It is also the least time between two nudges to one session unless
-	// the limit names a reset after the last nudge, so a limit that keeps
-	// naming no reset, or one already past, can't make a loop.
+	// Without the reset time, docket tries this long after the limit hit,
+	// and as long after a nudge the limit stopped again with no newer reset
+	// (or one docket couldn't deliver), so such a limit can't make a loop.
 	limitRetry = time.Hour
+	// The least time between two nudges to one session, whatever its
+	// records say: a usage limit's windows are hours long.
+	limitGap = 30 * time.Minute
 	// A nudge handed to the session's machine that hasn't reached the
 	// session in this long didn't get through.
 	limitLands = 30 * time.Minute
-	// After this many nudges without a turn that finished, docket stops
-	// and tells the human.
+	// After this many nudges that got it nowhere (each stopped again by a
+	// limit with no newer reset, or never delivered), docket stops and tells
+	// the human. A stop with a newer reset means the session worked in
+	// between: ingest starts the count again.
 	maxLimitNudges = 3
 )
 
@@ -60,8 +64,12 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 	if x.LimitResetsAt > 0 {
 		due = time.Unix(x.LimitResetsAt, 0).Add(s.cfg.Limits.after())
 	}
-	if x.LimitNudgedAt > 0 && x.LimitResetsAt <= x.LimitNudgedAt {
-		if next := time.Unix(x.LimitNudgedAt, 0).Add(limitRetry); next.After(due) {
+	if x.LimitNudgedAt > 0 {
+		gap := limitGap
+		if x.LimitResetsAt <= x.LimitNudgedAt {
+			gap = limitRetry // stopped again with no newer reset
+		}
+		if next := time.Unix(x.LimitNudgedAt, 0).Add(gap); next.After(due) {
 			due = next
 		}
 	}
@@ -73,18 +81,41 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 		v.Status = "Stopped. docket nudges only Claude Code sessions to carry on."
 		return v
 	}
+	tooMany := func() bool {
+		if x.LimitNudges < maxLimitNudges {
+			return false
+		}
+		v.Status = fmt.Sprintf("Stopped. docket has nudged it %d times without it getting any work done, and has stopped.", x.LimitNudges)
+		v.stuck = fmt.Sprintf("docket nudged it %d times; each time a usage limit stopped it again, or the nudge didn't reach it.", x.LimitNudges)
+		return true
+	}
+	schedule := func(why string) {
+		v.NudgeAt = due.Unix()
+		v.nudge = !now.Before(due)
+		v.Status = why + " docket nudges it " + hm(v.NudgeAt) + " if it hasn't carried on."
+	}
 	// The newest nudge since this limit stopped it. (One sent before is an
 	// earlier stop's: the session took it and was stopped again.)
 	d, nudged := s.st.LatestDelivery(x.ID, limitKind, x.LimitHitAt)
 	if !nudged {
-		if x.LimitNudges >= maxLimitNudges {
-			v.Status = fmt.Sprintf("Stopped again after %d nudges.", x.LimitNudges)
-			v.stuck = fmt.Sprintf("docket nudged it %d times since its last finished turn, and a usage limit stopped it again each time.", x.LimitNudges)
+		if tooMany() {
 			return v
 		}
-		v.NudgeAt = due.Unix()
-		v.nudge = !now.Before(due)
-		v.Status = "Waiting for the reset; docket nudges it " + hm(v.NudgeAt) + " if it hasn't carried on."
+		switch {
+		case x.LimitResetsAt == 0:
+			schedule("Stopped; docket doesn't know when the limit resets.")
+		case now.Unix() < x.LimitResetsAt:
+			schedule("Waiting for the reset.")
+		default:
+			schedule("The limit has reset.")
+		}
+		// A busy session is working (Claude Code says so), so the limit has
+		// lifted: give its turn up to an hour to finish before nudging.
+		if x.State == "busy" && now.Before(due.Add(limitRetry)) {
+			v.nudge = false
+			v.NudgeAt = due.Add(limitRetry).Unix()
+			v.Status = "It's busy, so it may have carried on; docket nudges it " + hm(v.NudgeAt) + " if not."
+		}
 		return v
 	}
 	switch d.Status {
@@ -92,17 +123,15 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 		v.Status = "Nudged " + hm(d.CreatedAt) + "; it got the nudge " + hm(d.ConfirmedAt) + "."
 		// It got the nudge but hasn't started a turn: nudge again, unless
 		// it's busy (a long turn finishes only at its end).
-		if x.State != "busy" && now.Sub(time.Unix(d.ConfirmedAt, 0)) >= limitRetry {
-			if x.LimitNudges >= maxLimitNudges {
-				v.stuck = fmt.Sprintf("docket nudged it %d times; it got the nudges but didn't carry on.", x.LimitNudges)
-				return v
-			}
-			v.NudgeAt = due.Unix()
-			v.nudge = !now.Before(due)
+		if x.State != "busy" && now.Sub(time.Unix(d.ConfirmedAt, 0)) >= limitRetry && !tooMany() {
+			schedule("It got a nudge but hasn't carried on.")
 		}
 	case "dropped":
-		v.Status = "Nudged " + hm(d.CreatedAt) + ", but docket couldn't deliver it: " + d.Error
-		v.stuck = "docket couldn't get its nudge to the session: " + d.Error + "."
+		// Gone for good only if docket keeps failing: a machine that was
+		// down for an hour gets another try.
+		if !tooMany() {
+			schedule("docket couldn't deliver its nudge (" + d.Error + ").")
+		}
 	default: // pending or sent
 		v.Status = "Nudged " + hm(d.CreatedAt) + "; it hasn't reached the session yet."
 		if d.Error != "" {
@@ -145,8 +174,11 @@ func (s *Server) watchLimits(now time.Time) {
 			what = "Its " + v.Limit + " usage limit"
 		}
 		body := fmt.Sprintf("%s stopped it %s", what, time.Unix(x.LimitHitAt, 0).In(now.Location()).Format("Mon 15:04"))
-		if x.LimitResetsAt > 0 {
-			body += " and reset " + time.Unix(x.LimitResetsAt, 0).In(now.Location()).Format("Mon 15:04")
+		switch r := x.LimitResetsAt; {
+		case r > now.Unix():
+			body += "; it resets " + time.Unix(r, 0).In(now.Location()).Format("Mon 15:04")
+		case r > 0:
+			body += " and reset " + time.Unix(r, 0).In(now.Location()).Format("Mon 15:04")
 		}
 		body += ". " + v.stuck + " Open the session and tell it to continue."
 		s.watch(store.Item{ID: ulid.ItemID(), Ongoing: true, Kind: "health", Source: ingest.SrcWatchdog, DedupeKey: key,
@@ -185,6 +217,20 @@ func (s *Server) nudgeLimited(x store.Session, v limitView, now time.Time) error
 	}
 	return s.add(store.Delivery{ID: ulid.New(now), Machine: x.Machine, SessionID: x.ID, Nonce: nonce,
 		Text: fmt.Sprintf("[docket #%s] %s", nonce, msg), Kind: limitKind})
+}
+
+// staleNudge says why a nudge to carry on must not go out now ("" if it
+// may): it's for a running session a usage limit stopped. An ended one was
+// ended on purpose, and isn't resumed for it; one that carried on since
+// docket made it needs no nudge, and one stopped again gets its own.
+func staleNudge(sess store.Session) string {
+	switch {
+	case sess.ID == "" || sess.State == "ended":
+		return "the session has ended"
+	case sess.LimitHitAt == 0:
+		return "the session carried on by itself"
+	}
+	return ""
 }
 
 // LimitedSessions lists the running sessions a usage limit stopped, for the

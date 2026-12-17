@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -31,13 +32,15 @@ const tailBytes = 256 << 10
 // the limit's exact reset time) before it runs the StopFailure hook. A reset
 // already past at `now` is an older limit's, not this one's: it's ignored.
 func LimitFromTranscript(path string, now time.Time) (Limit, bool) {
-	f, err := os.Open(path)
+	// Non-blocking, and only a regular file: the hook must never hang a
+	// session on a FIFO or a device.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Limit{}, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		return Limit{}, false
 	}
 	off := max(info.Size()-tailBytes, 0)
@@ -89,8 +92,9 @@ func LimitFromTranscript(path string, now time.Time) (Limit, bool) {
 }
 
 // resetsRe matches the reset in Claude Code's usage-limit message: "resets
-// 4:30am (America/New_York)", "resets 3am (…)", "resets Nov 29 at 12am (…)".
-var resetsRe = regexp.MustCompile(`resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d{2}))?\s*([ap]m) \(([^)]+)\)`)
+// 4:30am (America/New_York)", "resets 3am (…)", "resets Nov 29 at 12am (…)",
+// "resets Dec 6, 9am (…)".
+var resetsRe = regexp.MustCompile(`resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s*([ap]m) \(([^)]+)\)`)
 
 var months = map[string]time.Month{"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6, "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
 

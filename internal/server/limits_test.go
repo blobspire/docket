@@ -223,43 +223,46 @@ func TestUsageLimitResetFromTheMessage(t *testing.T) {
 	}
 }
 
-// A limit that stops the session again after every nudge gets three, an
-// hour apart at least, then becomes one item for the human, which closes
-// once the session finishes a turn.
+// A limit that stops the session again after every nudge, naming no reset,
+// gets three nudges an hour apart at least, then becomes one item for the
+// human, which closes once the session finishes a turn.
 func TestUsageLimitGivesUpAfterThreeNudges(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
 	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
 	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
 	st.PatchSession("s1", store.SessionPatch{Name: store.Str("arc-sweep")})
-	at := time.Now()
+	// docket's clock runs ahead of the records': each stop is dated at
+	// `at` (well after every nudge so far), with no reset known.
+	at := time.Now().Add(time.Hour)
 	for i := 1; i <= 4; i++ {
-		// Stopped again, by a limit whose reset has passed (dated back,
-		// as if docket's clock were at `at`).
-		resets := at.Add(-10 * time.Minute).Unix()
-		e.send(t, record.Record{Event: "StopFailure", SessionID: "s1", Payload: json.RawMessage(fmt.Sprintf(`{"session_id":"s1","error":"rate_limit","docket_resets_at":%d,"docket_limit":"five_hour"}`, resets))}, ingest.Options{})
-		st.DB.Exec(`UPDATE sessions SET limit_hit_at=?, limit_resets_at=? WHERE id='s1'`, at.Add(-12*time.Minute).Unix(), resets)
-		x := sessionNow(t, st, "s1")
-		e.s.watchLimits(at)
-		v := e.s.limitStatus(x, at)
-		if i <= 3 {
-			ds := limitDeliveries(t, st, "s1")
-			if len(ds) != i {
-				t.Fatalf("round %d: %d nudges (%s)", i, len(ds), v.Status)
-			}
-			// Took it at once, and was stopped again.
-			st.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE session_id='s1'`, at.Unix())
-			// The next stop can't bring a nudge sooner than an hour after this one.
-			e.s.watchLimits(at.Add(30 * time.Minute))
-			if ds := limitDeliveries(t, st, "s1"); len(ds) != i {
-				t.Fatalf("round %d: nudged again within the hour", i)
-			}
-			at = at.Add(61 * time.Minute)
-			continue
+		e.send(t, record.Record{Event: "StopFailure", SessionID: "s1", Payload: json.RawMessage(`{"session_id":"s1","error":"rate_limit","last_assistant_message":"API Error: rate limited"}`)}, ingest.Options{})
+		st.DB.Exec(`UPDATE sessions SET limit_hit_at=? WHERE id='s1'`, at.Unix())
+		if x := sessionNow(t, st, "s1"); x.LimitResetsAt != 0 || x.LimitNudges != int64(i-1) {
+			t.Fatalf("round %d: %+v", i, x)
 		}
-		if ds := limitDeliveries(t, st, "s1"); len(ds) != 3 {
-			t.Fatalf("a fourth nudge: %d", len(ds))
+		e.s.watchLimits(at.Add(59 * time.Minute))
+		if ds := limitDeliveries(t, st, "s1"); len(ds) != i-1 {
+			t.Fatalf("round %d: nudged within the hour of an unknown reset", i)
 		}
+		e.s.watchLimits(at.Add(61 * time.Minute))
+		ds := limitDeliveries(t, st, "s1")
+		if i == 4 {
+			if len(ds) != 3 {
+				t.Fatalf("a fourth nudge: %d", len(ds))
+			}
+			break
+		}
+		if len(ds) != i {
+			t.Fatalf("round %d: %d nudges", i, len(ds))
+		}
+		// Took it at once, and was stopped again.
+		st.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE session_id='s1'`, at.Add(61*time.Minute).Unix())
+		e.s.watchLimits(at.Add(90 * time.Minute))
+		if ds := limitDeliveries(t, st, "s1"); len(ds) != i {
+			t.Fatalf("round %d: nudged again within the hour", i)
+		}
+		at = at.Add(2 * time.Hour)
 	}
 	a := active(t, st)
 	if len(a) != 1 || !strings.Contains(a[0].Title, "arc-sweep") || !strings.Contains(a[0].Title, "still stopped after its usage limit reset") || a[0].Urgency != "soon" || a[0].SessionID != "s1" {
@@ -268,21 +271,223 @@ func TestUsageLimitGivesUpAfterThreeNudges(t *testing.T) {
 	if !strings.Contains(a[0].Body, "nudged it 3 times") {
 		t.Fatalf("body = %q", a[0].Body)
 	}
-	e.s.watchLimits(at.Add(time.Hour))
+	e.s.watchLimits(at.Add(3 * time.Hour))
 	if b := active(t, st); len(b) != 1 || b[0].MentionCount != 1 {
 		t.Fatalf("re-checks piled up: %+v", b)
 	}
 	runHook("Stop", "claude", strings.NewReader(`{"session_id":"s1","last_assistant_message":"Done."}`), io.Discard, io.Discard, agent)
 	e.cycle()
-	e.s.watchLimits(at.Add(2 * time.Hour))
+	e.s.watchLimits(at.Add(4 * time.Hour))
 	if a := active(t, st); len(a) != 0 {
 		t.Fatalf("still open after a finished turn: %+v", a)
 	}
 }
 
+// A nudge that worked doesn't count against the session: one that takes
+// each nudge and works on for hours, in one long turn, until the next
+// window's limit stops it, gets a nudge every window, and no item.
+func TestUsageLimitNudgesThatWorkedDontCount(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("idle"), HasPlugin: store.Bool(true)})
+	base := time.Now().Add(time.Hour)
+	for i := 0; i < 5; i++ {
+		resets := base.Add(time.Duration(i) * 5 * time.Hour)
+		e.send(t, record.Record{Event: "StopFailure", SessionID: "s1", Payload: json.RawMessage(fmt.Sprintf(`{"session_id":"s1","error":"rate_limit","docket_resets_at":%d,"docket_limit":"five_hour"}`, resets.Unix()))}, ingest.Options{})
+		st.DB.Exec(`UPDATE sessions SET limit_hit_at=? WHERE id='s1'`, resets.Add(-time.Hour).Unix()) // stopped an hour before its reset
+		e.s.watchLimits(resets.Add(6 * time.Minute))
+		if ds := limitDeliveries(t, st, "s1"); len(ds) != i+1 {
+			v := e.s.limitStatus(sessionNow(t, st, "s1"), resets.Add(6*time.Minute))
+			t.Fatalf("window %d: %d nudges (%s)", i+1, len(ds), v.Status)
+		}
+		// The nudge's turn starts (its prompt clears the stop) and runs on.
+		st.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE session_id='s1'`, resets.Add(7*time.Minute).Unix())
+		st.PatchSession("s1", store.SessionPatch{LimitHitAt: store.Int(0), State: store.Str("busy")})
+	}
+	if a := active(t, st); len(a) != 0 {
+		t.Fatalf("items = %+v", a)
+	}
+}
+
+// A session ended without a SessionEnd (a reboot, the registry taking it
+// for gone) and resumed later starts afresh: no nudge for a limit from
+// before. Compacting mid-turn is the same run, and keeps it.
+func TestUsageLimitResumedSessionStartsAfresh(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(time.Hour).Unix()
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, resets), "", "")), io.Discard, io.Discard, agent)
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"compact"}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	if x := sessionNow(t, st, "s1"); x.LimitHitAt == 0 {
+		t.Fatal("compacting cleared the stop")
+	}
+	st.PatchSession("s1", store.SessionPatch{State: store.Str("ended")}) // the registry's doing: no SessionEnd
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"resume"}`), io.Discard, io.Discard, agent)
+	e.cycle()
+	e.s.watchLimits(time.Unix(resets, 0).Add(time.Hour))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatalf("a resumed session was nudged: %+v", ds)
+	}
+}
+
+// A nudge made while the session's records were late goes nowhere once
+// they show it carried on.
+func TestUsageLimitStaleNudgeIsWithdrawn(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	agent := getenv(map[string]string{"DOCKET_SESSION": "s1"})
+	resets := time.Now().Add(time.Hour).Unix()
+	runHook("SessionStart", "claude", strings.NewReader(`{"session_id":"s1","cwd":"/w/site","source":"startup"}`), io.Discard, io.Discard, agent)
+	runHook("StopFailure", "claude", strings.NewReader(stopFailure("s1", capTranscript(t, resets), "", "")), io.Discard, io.Discard, agent)
+	e.cycle()
+	e.s.watchLimits(time.Unix(resets, 0).Add(6 * time.Minute)) // queued...
+	runHook("Stop", "claude", strings.NewReader(`{"session_id":"s1","last_assistant_message":"Carried on."}`), io.Discard, io.Discard, agent)
+	e.cycle() // ...and the records that it carried on came first
+	ds := limitDeliveries(t, st, "s1")
+	if len(ds) != 1 || ds[0].Status != "dropped" || !strings.Contains(ds[0].Error, "carried on") {
+		t.Fatalf("deliveries = %+v", ds)
+	}
+}
+
+// A laptop asleep through the reset: the sync that shows its session
+// moving again isn't handed the nudge, and the next one drops it.
+func TestUsageLimitLaptopSync(t *testing.T) {
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "laptop"
+mode = "push"
+`)
+	st := e.s.st
+	resets := time.Now().Add(-time.Hour)
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("laptop"), Cwd: store.Str("/w/site"), HasPlugin: store.Bool(true), State: store.Str("waiting"),
+		LimitHitAt: store.Int(resets.Add(-time.Hour).Unix()), LimitResetsAt: store.Int(resets.Unix()), LimitKind: store.Str("five_hour")})
+	st.PatchSession("s2", store.SessionPatch{Machine: store.Str("laptop"), Cwd: store.Str("/w/other"), HasPlugin: store.Bool(true), State: store.Str("waiting"),
+		LimitHitAt: store.Int(resets.Add(-time.Hour).Unix()), LimitResetsAt: store.Int(resets.Unix()), LimitKind: store.Str("five_hour")})
+	e.s.watchLimits(time.Now())
+	if n := len(limitDeliveries(t, st, "s1")) + len(limitDeliveries(t, st, "s2")); n != 2 {
+		t.Fatalf("%d nudges", n)
+	}
+	// It wakes, and Cole types into s1. s2 sits stopped.
+	b, _ := json.Marshal(map[string]any{"v": 1, "id": "01M0000000000000000000000A", "ts": time.Now().UTC().Format(time.RFC3339Nano), "machine": "laptop", "event": "UserPromptSubmit", "session_id": "s1",
+		"payload": map[string]any{"session_id": "s1", "prompt": "now do the next part"}})
+	export := string(b) + "\n" + `{"_cursor":"seg-1.jsonl:1","_more":false}` + "\n"
+	reply, err := e.s.Receive("laptop", strings.NewReader(export), nil, Hashes{Rules: "-", Context: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Deliveries) != 1 || reply.Deliveries[0].SessionID != "s2" {
+		t.Fatalf("handed out %+v", reply.Deliveries)
+	}
+	if _, err := ingest.Process(st, 100); err != nil {
+		t.Fatal(err)
+	}
+	reply, _ = e.s.Receive("laptop", strings.NewReader(`{"_cursor":"seg-1.jsonl:1","_more":false}`+"\n"), nil, Hashes{Rules: "-", Context: "-"})
+	if len(reply.Deliveries) != 0 {
+		t.Fatalf("handed out %+v", reply.Deliveries)
+	}
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 || ds[0].Status != "dropped" {
+		t.Fatalf("s1's nudge: %+v", ds)
+	}
+}
+
+// A nudge docket gave up on (its machine down for an hour) is tried again
+// once the hour is up; only the third that fails becomes an item.
+func TestUsageLimitDroppedNudgeTriedAgain(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("waiting"), HasPlugin: store.Bool(true),
+		LimitHitAt: store.Int(now.Add(-2 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-time.Hour).Unix()), LimitKind: store.Str("five_hour")})
+	for i := 1; i <= 3; i++ {
+		e.s.watchLimits(now)
+		ds := limitDeliveries(t, st, "s1")
+		if len(ds) != i {
+			t.Fatalf("round %d: %d nudges", i, len(ds))
+		}
+		if a := active(t, st); len(a) != 0 {
+			t.Fatalf("round %d: item while docket still tries: %+v", i, a)
+		}
+		// Every try failed for over an hour: the deliverer gives up.
+		st.DB.Exec(`UPDATE deliveries SET attempts=6, created_at=?, error='ssh: no route to host' WHERE session_id='s1' AND status='pending'`, now.Add(-2*time.Hour).Unix())
+		e.s.deliverAll(e.ctx)
+		if d := limitDeliveries(t, st, "s1"); d[len(d)-1].Status != "dropped" || !strings.Contains(d[len(d)-1].Error, "gave up") {
+			t.Fatalf("round %d: %+v", i, d[len(d)-1])
+		}
+		st.DB.Exec(`UPDATE sessions SET limit_nudged_at=? WHERE id='s1'`, now.Add(-61*time.Minute).Unix())
+	}
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 3 {
+		t.Fatalf("a fourth try: %d", len(ds))
+	}
+	if a := active(t, st); len(a) != 1 || !strings.Contains(a[0].Body, "nudged it 3 times") {
+		t.Fatalf("items = %+v", a)
+	}
+}
+
+// Claude Code saying the session is busy means it's working: docket gives
+// the turn an hour past the due time before nudging.
+func TestUsageLimitBusySessionWaits(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("busy"), HasPlugin: store.Bool(true),
+		LimitHitAt: store.Int(now.Add(-70 * time.Minute).Unix()), LimitKind: store.Str("five_hour")}) // reset unknown: due 10 minutes ago
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatal("nudged a busy session")
+	}
+	if v := e.s.limitStatus(sessionNow(t, st, "s1"), now); !strings.Contains(v.Status, "busy") {
+		t.Fatalf("status %q", v.Status)
+	}
+	e.s.watchLimits(now.Add(51 * time.Minute))
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
+		t.Fatal("a session busy for an hour past due was never nudged")
+	}
+}
+
+// Whatever a machine's records say, a session gets at most one nudge every
+// half hour, and a reset more than eight days off isn't believed.
+func TestUsageLimitNudgeRateAndResetBounds(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	st.PatchSession("s1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("idle"), HasPlugin: store.Bool(true)})
+	start := time.Now()
+	for m := 0; m < 60; m++ {
+		at := start.Add(time.Duration(m) * time.Minute)
+		// Each minute: a finished turn, then a stop resetting a second later.
+		st.PatchSession("s1", store.SessionPatch{LimitNudges: store.Int(0), LimitHitAt: store.Int(at.Unix()), LimitResetsAt: store.Int(at.Unix() + 1)})
+		e.s.watchLimits(at.Add(10 * time.Minute))
+	}
+	if ds := limitDeliveries(t, st, "s1"); len(ds) > 2 {
+		t.Fatalf("%d nudges in an hour", len(ds))
+	}
+	for _, r := range []string{"9223372036854775807", "-5", fmt.Sprint(time.Now().Add(9 * 24 * time.Hour).Unix())} {
+		e.send(t, record.Record{Event: "StopFailure", SessionID: "s2", Payload: json.RawMessage(`{"session_id":"s2","error":"rate_limit","docket_resets_at":` + r + `}`)}, ingest.Options{})
+		if x := sessionNow(t, st, "s2"); x.LimitHitAt == 0 || x.LimitResetsAt != 0 {
+			t.Fatalf("reset %s: %+v", r, x)
+		}
+	}
+}
+
+// Only Claude Code sessions are nudged.
+func TestUsageLimitOnlyClaudeCode(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	now := time.Now()
+	st.PatchSession("c1", store.SessionPatch{Machine: store.Str("box"), Cwd: store.Str("/w/site"), State: store.Str("idle"), HasPlugin: store.Bool(true), Agent: store.Str("codex"),
+		LimitHitAt: store.Int(now.Add(-2 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-time.Hour).Unix())})
+	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "c1"); len(ds) != 0 {
+		t.Fatalf("nudged a Codex session: %+v", ds)
+	}
+}
+
 // A limit that stops the session again with a reset after the last nudge
-// (it carried on, and ran into the next window) gets its nudge at that reset,
-// however soon after the last one.
+// (it carried on, and ran into the next window) gets its nudge at that
+// reset, or half an hour after the last one if that's later.
 func TestUsageLimitAgainSoonAfterANudge(t *testing.T) {
 	e := newEnv(t, "")
 	st := e.s.st
@@ -291,6 +496,10 @@ func TestUsageLimitAgainSoonAfterANudge(t *testing.T) {
 		LimitHitAt: store.Int(now.Add(-10 * time.Minute).Unix()), LimitResetsAt: store.Int(now.Add(-6 * time.Minute).Unix()), LimitKind: store.Str("five_hour"),
 		LimitNudgedAt: store.Int(now.Add(-20 * time.Minute).Unix())})
 	e.s.watchLimits(now)
+	if ds := limitDeliveries(t, st, "s1"); len(ds) != 0 {
+		t.Fatalf("nudged within half an hour of the last: %+v", ds)
+	}
+	e.s.watchLimits(now.Add(11 * time.Minute))
 	if ds := limitDeliveries(t, st, "s1"); len(ds) != 1 {
 		t.Fatalf("a fresh reset after the last nudge waited for the hour: %+v", ds)
 	}
@@ -347,6 +556,9 @@ func TestUsageLimitEndedSessionsAndTheSwitch(t *testing.T) {
 	ds := limitDeliveries(t, st, "s1")
 	if len(ds) != 1 || ds[0].Status != "dropped" {
 		t.Fatalf("deliveries = %+v", ds)
+	}
+	if v := e.s.LimitedSessions(); len(v) != 0 {
+		t.Fatalf("an ended session listed as stopped: %+v", v)
 	}
 
 	off := newEnv(t, `person = "Cole"

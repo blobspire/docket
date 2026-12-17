@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -60,6 +61,24 @@ func TestLimitFromTranscript(t *testing.T) {
 	if _, ok := LimitFromTranscript(filepath.Join(t.TempDir(), "missing.jsonl"), now); ok {
 		t.Fatal("missing file")
 	}
+	// A FIFO (no writer) or a directory is refused at once, never waited on.
+	fifo := filepath.Join(t.TempDir(), "fifo.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() { _, ok := LimitFromTranscript(fifo, now); done <- ok }()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("read a limit from a FIFO")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hung on a FIFO")
+	}
+	if _, ok := LimitFromTranscript(t.TempDir(), now); ok {
+		t.Fatal("directory")
+	}
 	// Only the end of a long transcript is read, from a line boundary.
 	pad := `{"type":"user","message":{"content":"` + strings.Repeat("x", 1000) + `"}}`
 	lines := make([]string, 0, 400)
@@ -87,6 +106,8 @@ func TestParseResets(t *testing.T) {
 		{"You've hit your 5-hour limit · resets 12pm (America/New_York)", time.Date(2026, 12, 16, 12, 0, 0, 0, ny)},
 		{"You've hit your Fable limit · resets Dec 19 at 12am (America/New_York). Switch to another model", time.Date(2026, 12, 19, 0, 0, 0, 0, ny)},
 		{"You've hit your weekly limit · resets Jan 2 at 9am (America/New_York)", time.Date(2027, 1, 2, 9, 0, 0, 0, ny)},
+		// The form Claude Code 2.1.334 wrote on tealab ("resets Dec 6, 9am", 2026-12-03).
+		{"You've hit your weekly limit · resets Dec 19, 9am (America/New_York)", time.Date(2026, 12, 19, 9, 0, 0, 0, ny)},
 		// Another zone than the machine's.
 		{"You've hit your 5-hour limit · resets 9:30am (UTC)", time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)},
 	} {
