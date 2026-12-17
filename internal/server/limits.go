@@ -77,6 +77,12 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 		v.Status = "Stopped. docket doesn't nudge sessions to carry on ([limits] continue = false)."
 		return v
 	}
+	// Work you called off, or a session docket started to answer you that it
+	// has since moved on from, isn't to carry on.
+	if why := s.movedOn(x); why != "" {
+		v.Status = "Stopped. docket doesn't nudge it: " + why + "."
+		return v
+	}
 	if x.Agent != "" {
 		v.Status = "Stopped. docket nudges only Claude Code sessions to carry on."
 		return v

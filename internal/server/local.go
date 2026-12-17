@@ -133,9 +133,16 @@ func localRun(stdin io.Reader, args ...string) ([]byte, error) {
 		}
 		if len(args) > 1 && args[1] == "resume" {
 			home, _ := os.UserHomeDir()
-			return nil, sessions.Resume(flags["--agent"], flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], flags["--permission-mode"], string(text), home)
+			return nil, sessions.Resume(flags["--agent"], flags["--id"], flags["--cwd"], flags["--name"], flags["--idea"], flags["--permission-mode"], string(text), home, extra)
 		}
 		if len(args) > 1 && args[1] == "stop" {
+			if id := flags["--if-idle"]; id != "" {
+				busy, err := sessions.StopIdle(flags["--name"], id)
+				if busy {
+					return []byte(sessions.Busy), err
+				}
+				return nil, err
+			}
 			return nil, sessions.Stop(flags["--name"])
 		}
 		if len(args) > 1 && args[1] == "peek" {

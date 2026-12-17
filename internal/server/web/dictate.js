@@ -16,7 +16,26 @@
   const toast = (m, o) => (window.docketToast ? window.docketToast(m, o) : console.log(m));
   const refresh = () => window.docketRefresh && window.docketRefresh();
   const recBtn = $("#ds-rec"), msg = $("#ds-msg"), timeEl = $("#ds-time"), bars = $$("#ds-lv i");
+  const qBox = $("#ds-q"), toSel = $("#ds-to");
+  let opening = 0; // counts openings and closings of the sheet
+  let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
+  const drafts = new Map(); // typed questions not sent yet, by item
+  const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
+  const newSendID = () => {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return "ask-" + [...b].map((x) => "0123456789abcdefghijkmnpqrstvwxyz"[x % 33]).join("");
+  };
+  // A typed question's name until it's sent, by item, so a send whose reply
+  // got lost asks once, whatever you asked elsewhere meanwhile.
+  const sendIDs = new Map();
+  const sendID = (id) => { if (!sendIDs.has(id)) sendIDs.set(id, newSendID()); return sendIDs.get(id); };
+  const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
+  text.dataset.idea = text.placeholder;
+  // While something's being sent, what you say or type now isn't part of it
+  // (and the pop-up closes when it's done, which would end a recording).
+  const setBusy = (on) => { sendBtn.disabled = text.readOnly = on; if (recBtn) recBtn.disabled = on || !canRecord; };
   const canRecord = form.dataset.mic === "1" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && !!(window.AudioContext || window.webkitAudioContext);
   if (recBtn && !canRecord) { recBtn.disabled = true; }
 
@@ -72,7 +91,7 @@
   const created = new Set();
   const ensureCreated = async (d) => {
     if (created.has(d.id)) return;
-    const res = await post("/dictation", form2({ id: d.id, source: "voice", auto_send: d.auto ? "1" : "0", project: d.project || "" }));
+    const res = await post("/dictation", form2({ id: d.id, source: "voice", auto_send: d.auto ? "1" : "0", project: d.project || "", ask: d.ask || "", to: d.to || "" }));
     if (!res.ok && res.status !== 409) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
     if (res.status === 409) throw Object.assign(new Error((await res.json().catch(() => ({}))).error || "refused"), { fatal: true });
     created.add(d.id);
@@ -130,7 +149,7 @@
           if ((await chunksOf(d.id)).length) { await sleep(200); continue; }
           if (!finish) return;
           const cur = (await allDicts()).find((x) => x.id === d.id) || d;
-          const res = await post(`/dictation/${d.id}/finish`, form2({ auto_send: cur.auto ? "1" : "0", project: cur.project || "", text: cur.text || "" }), 60000);
+          const res = await post(`/dictation/${d.id}/finish`, form2({ auto_send: cur.auto ? "1" : "0", project: cur.project || "", text: cur.text || "", to: cur.to || "" }), 60000);
           if (res.status === 410) { await carryOn(d); continue; } // typed words it didn't have: send them as a new one
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
           await dropDict(d.id);
@@ -150,6 +169,7 @@
   let rec = null; // the recording in progress: {d, stream, ctx, node, pcm, n, seq, started, ...}
   let paused = null; // a dictation the locked screen interrupted, waiting to continue or send
   let review = null; // a dictation transcribing for the human to check
+  let waiting = false; // for its words: until they're in the box, sending would leave them out
   let tick = 0;
 
   const setMsg = (t, bad = false) => { if (msg) { msg.textContent = t; msg.classList.toggle("bad", bad); } };
@@ -189,10 +209,12 @@
     upload(r.d, false).catch(() => {});
   }));
 
-  let starting = false;
+  let starting = false, stopping = false;
   async function startRec(d, stream) {
-    if (rec || starting) return;
+    if (rec || starting || stopping) return;
     starting = true;
+    // Closed, opened for something else, or sent what's typed, meanwhile.
+    const mine = opening, late = () => !isOpen() || mine !== opening || text.readOnly;
     err.textContent = "";
     // Made (and resumed) inside the tap: Safari only lets audio start from one.
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -206,7 +228,7 @@
       setMsg(e && e.name === "NotAllowedError" ? "The microphone is blocked for this site. Allow it in your browser's settings, or type instead." : "Couldn't open the microphone: " + (e && e.message || e), true);
       return;
     }
-    if (!isOpen()) { // closed while the microphone was being opened
+    if (late()) { // while the microphone was being opened
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -233,7 +255,7 @@
       r.node = ctx.createScriptProcessor(4096, 1, 1);
       r.node.onaudioprocess = (e) => onFrames(new Float32Array(e.inputBuffer.getChannelData(0)));
     }
-    if (!isOpen()) { // closed while the recorder was being set up
+    if (late()) { // while the recorder was being set up
       starting = false;
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
@@ -292,39 +314,59 @@
   // go to the router whatever the toggle says; closing (the sheet is going
   // away) skips the review, leaving a draft on the Ideas page.
   async function stopRec(send = false, closing = false) {
-    const t = text.value.trim(), p = proj.value;
-    const d = (await stopTracks()) || paused;
-    if (!d) return;
-    paused = null;
-    d.auto = send || !auto || auto.checked;
-    d.project = p;
-    d.text = t;
-    d.done = true;
-    await putDict(d);
+    if (stopping) return; // (if you've closed it meanwhile, that one sees to the rest)
+    stopping = true;
+    const t = text.value.trim(), p = proj.value, to = q ? toSel.value : "", mine = opening; // read now: closing the sheet clears them
+    const sendNow = send || !auto || auto.checked;
+    let d;
+    try {
+      d = (await stopTracks()) || paused;
+      if (!d) return;
+      paused = null;
+      d.auto = sendNow;
+      d.project = d.ask ? "" : p;
+      if (d.ask && to) d.to = to;
+      d.text = t;
+      d.done = true;
+      await putDict(d);
+    } finally { stopping = false; }
+    if (!isOpen() || mine !== opening) closing = true; // closed (or opened for something else) meanwhile
     if (d.auto || closing) {
       if (!closing) close(true);
-      toast(d.auto ? "Got it: transcribing, then an agent picks it up." : "Saved: it's on the Ideas page to check and send.");
+      if (d.ask) drafts.delete(d.ask);
+      toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
       upload(d, true).then(refresh, (e) => toast("Your recording couldn't be sent: " + e.message, { err: true }));
       return;
     }
     review = d;
+    waiting = true;
     setMsg("Transcribing…");
     recBtn.disabled = true;
     try {
       await upload(d, true);
       for (let i = 0; i < 600 && review === d; i++) {
-        const j = await (await fetch(`/dictation/${d.id}`, { signal: timeout(8000) })).json().catch(() => ({}));
+        // (One look that fails isn't the end of it.)
+        const j = await fetch(`/dictation/${d.id}`, { signal: timeout(8000) }).then((r) => r.json()).catch(() => ({}));
+        if (review !== d) break; // closed meanwhile: what's here now isn't its
         if (j.status === "draft" || j.status === "sent" || j.status === "routed" || j.status === "routing") {
-          text.value = j.text || text.value;
+          // It starts with what you'd typed before. What you've typed since
+          // goes after it. If you've changed what was there, yours stays,
+          // and what you said goes after that.
+          const now = text.value.trim(), words = j.text || "", said = words.startsWith(t) ? words.slice(t.length).trim() : words;
+          const since = now.startsWith(t) && (!t || now === t || /\s/.test(now[t.length])) ? now.slice(t.length).trim() : null;
+          if (words) text.value = (since === null ? [now, said] : [words, since]).filter(Boolean).join("\n\n");
+          waiting = false;
           setMsg(j.status === "draft" ? "Check it, fix anything misheard, then Send." : "Sent.");
           text.focus();
           break;
         }
-        if (j.status === "failed") { setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
+        if (j.status === "failed") { waiting = false; setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
         await sleep(1000);
       }
     } catch (e) {
-      setMsg("Couldn't send the recording: " + e.message, true);
+      const why = "Couldn't send the recording: " + e.message;
+      if (review === d) { review = null; waiting = false; setMsg(why, true); } // there's nothing to wait for: type it instead
+      else toast(why, { err: true });
     } finally {
       recBtn.disabled = !canRecord;
     }
@@ -332,9 +374,27 @@
 
   // ---- the sheet -----------------------------------------------------------------------------------
   const isOpen = () => !scrim.hidden;
-  function open(record = false) {
+  // With ask, it's for a question about an item instead of a new idea.
+  function open(record = false, ask = null) {
     if (isOpen()) return;
+    opening++;
+    q = ask;
+    const title = $("#ds-title");
+    title.textContent = q ? title.dataset.ask : title.dataset.idea;
+    qBox.hidden = !q;
+    proj.hidden = !!q;
+    $("#ds-ideas").hidden = !!q;
+    $("#ds-safe").hidden = !q;
+    text.placeholder = q ? "What do you want to know, or have done?" : text.dataset.idea;
+    if (q) {
+      $("#ds-it").textContent = q.title;
+      toSel.replaceChildren(...q.targets.map((t) => new Option(t.label, t.via)));
+      toSel.disabled = q.targets.length < 2;
+      showTo();
+      text.value = drafts.get(q.id) || "";
+    }
     err.textContent = "";
+    setBusy(false); // one that's still going is another opening's
     scrim.hidden = false;
     document.body.classList.add("ds-open");
     if (auto) auto.checked = ls.get("docket.autosend") !== "0";
@@ -342,8 +402,9 @@
     const p = new URLSearchParams(location.search).get("p");
     proj.value = p && [...proj.options].some((o) => o.value === p) ? p : proj.value;
     showTime(0); level(0);
-    setMsg(canRecord ? "Tap to talk. Say which project and what you want; ramble freely." : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
-    if (record && canRecord) startRec({ id: newID(), seq: 0, ms: 0, auto: true, project: proj.value, created: Date.now() });
+    setMsg(canRecord ? hint() : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
+    if (record && canRecord) startRec(newDict(true));
+    else if (q && matchMedia("(pointer: fine)").matches) text.focus();
     else if (canRecord && recBtn) recBtn.focus();
     else text.focus();
   }
@@ -351,48 +412,89 @@
   // toggle (never thrown away); a draft under review stays on the Ideas page.
   function close(quiet = false) {
     if (!isOpen()) return;
+    if (q && !quiet && !rec && !paused && !review) drafts.set(q.id, text.value);
     if (rec || paused || starting) stopRec(false, true);
-    else if (review && !quiet) toast("Saved as a draft on the Ideas page.");
+    else if (review && !quiet && !text.readOnly) toast("Saved as a draft on the Ideas page."); // (unless it's being sent)
     review = null;
+    waiting = false;
+    q = null;
+    opening++;
     scrim.hidden = true;
     document.body.classList.remove("ds-open");
     text.value = "";
     setMsg("");
+    if (quiet) window.docketTyped?.(); // it closed by itself: you may be typing on
+    window.docketAskClosed?.();
   }
 
   async function sendTyped() {
     const t = text.value.trim();
     if (rec || paused) return stopRec(true);
+    // A send can finish after you've closed this and opened something else,
+    // which it then leaves alone.
+    const mine = opening, still = () => isOpen() && mine === opening;
+    const fail = (why) => { if (still()) err.textContent = why; else toast(why, { err: true }); };
+    if (stopping) return;
     if (review) {
-      const res = await post(`/dictation/${review.id}/do/send`, form2({ text: t, project: proj.value }));
-      if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
-      review = null;
-      close(true);
-      toast("Sent: an agent is on it.");
+      if (sendBtn.disabled) return;
+      if (waiting) { err.textContent = "What you said isn't here yet. Send it once it is."; return; }
+      const ask = q && q.id, sending = review;
+      err.textContent = "";
+      let res;
+      setBusy(true);
+      try {
+        res = await post(`/dictation/${sending.id}/do/send`, form2({ text: t, project: ask ? "" : proj.value, to: ask ? toSel.value : "" }));
+      } catch (_) {
+        return fail("docket isn't reachable right now; try again in a moment. It's saved on the Ideas page too.");
+      } finally {
+        if (still()) setBusy(false);
+      }
+      if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+      if (ask && drafts.get(ask) === t) drafts.delete(ask);
+      const there = still();
+      if (there) { review = null; close(true); }
+      toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
+      if (ask) window.docketAsked?.(ask, there);
       return refresh();
     }
-    if (!t) { err.textContent = canRecord ? "Say or type something first." : "Type the idea first."; return; }
-    sendBtn.disabled = true;
+    if (!t) { err.textContent = canRecord ? "Say or type something first." : q ? "Type your question first." : "Type the idea first."; return; }
+    if (sendBtn.disabled) return;
+    setBusy(true);
     try {
+      if (q) {
+        const id = q.id, name = sendID(id);
+        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
+        if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+        if (sendIDs.get(id) === name) sendIDs.delete(id);
+        if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
+        // Also when you closed it and opened it again, and it still says this.
+        const there = still() || (isOpen() && q && q.id === id && text.value.trim() === t);
+        if (there) close(true);
+        toast("Asked. The answer comes back to the item.");
+        window.docketAsked?.(id, there);
+        return refresh();
+      }
       const res = await post("/dictation", form2({ id: newID(), source: "text", text: t, project: proj.value }));
-      if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "Couldn't send it"; return; }
-      close(true);
+      if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+      if (still()) close(true);
       toast("Sent: an agent is on it.");
       refresh();
     } catch (_) {
-      err.textContent = "docket isn't reachable right now; try again in a moment.";
+      fail("docket isn't reachable right now; try again in a moment.");
     } finally {
-      sendBtn.disabled = false;
+      if (still()) setBusy(false);
     }
   }
 
+  const showTo = () => { $("#ds-d").textContent = (q && q.targets.find((t) => t.via === toSel.value) || {}).detail || ""; };
+  toSel.addEventListener("change", showTo);
   form.addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
   auto?.addEventListener("change", () => ls.set("docket.autosend", auto.checked ? "1" : "0"));
   recBtn?.addEventListener("click", () => {
     if (rec) return stopRec(false);
     if (paused) return startRec(paused);
     if (review) return;
-    startRec({ id: newID(), seq: 0, ms: 0, auto: !auto || auto.checked, project: proj.value, created: Date.now() });
+    startRec(newDict(!auto || auto.checked));
   });
   let downOn = null;
   scrim.addEventListener("pointerdown", (e) => { downOn = e.target; });
@@ -449,5 +551,5 @@
     }
   })();
 
-  window.docketDictate = { open, close, isOpen, start: (stream) => { open(false); return startRec({ id: newID(), seq: 0, ms: 0, auto: !auto || auto.checked, project: proj.value, created: Date.now() }, stream); }, stop: () => stopRec(false) };
+  window.docketDictate = { open, ask: (item) => open(false, item), close, isOpen, start: (stream) => { open(false); return startRec(newDict(!auto || auto.checked), stream); }, stop: () => stopRec(false) };
 })();

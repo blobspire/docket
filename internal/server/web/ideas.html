@@ -10,7 +10,7 @@
   <h2>Needs you <span class="cnt">{{len .Needs}}{{if .Stuck}} · {{len .Stuck}} stuck{{end}}</span></h2>
   {{range .Needs}}
   <form class="ia ia-d" method="post" action="/dictation/{{.ID}}/do/send" data-ia>
-    <div class="ia-h"><span class="tone {{if eq .Status "failed"}}t-bad{{else}}t-ok{{end}}">{{.Label}}</span><span class="muted">{{ago .CreatedAt}}{{with .ProjectHint}} · {{.}}{{end}}</span></div>
+    <div class="ia-h"><span class="tone {{if eq .Status "failed"}}t-bad{{else}}t-ok{{end}}">{{.Label}}</span><span class="muted">{{ago .CreatedAt}}{{with .ProjectHint}} · {{.}}{{end}}{{with .AskItem}} · for <a href="/item/{{.}}">an item on your docket</a>{{end}}</span></div>
     {{if or .Text .Transcript}}<textarea name="text" rows="4" aria-label="What you said">{{.Text}}</textarea>{{end}}
     {{if .AudioSHA}}<audio controls preload="none" src="/blob/{{.AudioSHA}}?type=audio/wav"></audio>{{end}}
     <div class="ia-a">

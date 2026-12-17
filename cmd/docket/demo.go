@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -26,6 +27,7 @@ import (
 	"github.com/blobspire/docket/internal/config"
 	"github.com/blobspire/docket/internal/hook"
 	"github.com/blobspire/docket/internal/mailbox"
+	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/server"
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
@@ -55,9 +57,7 @@ func demoCmd(args []string, stdout io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	// With its own home and a bare PATH, docket can't find this machine's
-	// Claude Code, its sessions, or a real docket.
-	for k, v := range map[string]string{"HOME": dir, "DOCKET_HOME": filepath.Join(dir, "agent"), "CLAUDE_CONFIG_DIR": filepath.Join(dir, "claude"), "PATH": "/usr/bin:/bin"} {
+	for k, v := range demoEnv(dir) {
 		os.Setenv(k, v)
 	}
 	post, err := openDemoPost(dir, time.Now())
@@ -79,6 +79,7 @@ func demoCmd(args []string, stdout io.Writer) error {
 
 Answer something, and a pretend agent takes it, does it and closes the item.
 Press n and type an idea, and one researches it and brings you a plan.
+Open an item and press a to ask an agent about it: the answer comes back there.
 Send a reply from Email, and it stays in the demo's own pretend mailbox.
 File something yourself from another terminal:
 
@@ -89,6 +90,13 @@ Ctrl-C ends the demo and deletes it.
 	return s.Run(ctx)
 }
 
+// demoEnv is the environment the demo runs in. With its own home and a bare
+// PATH, docket can't find this machine's Claude Code, its sessions, or a real
+// docket. (openDemo fills the first folder on that PATH.)
+func demoEnv(dir string) map[string]string {
+	return map[string]string{"HOME": dir, "DOCKET_HOME": filepath.Join(dir, "agent"), "CLAUDE_CONFIG_DIR": filepath.Join(dir, "claude"), "PATH": filepath.Join(dir, "bin") + ":/usr/bin:/bin"}
+}
+
 // openDemo makes the demo's server and fills it. exe is the docket binary
 // that stands in for the claude CLI (see demoModel).
 func openDemo(dir, listen, exe string, post *demoPost) (*server.Server, error) {
@@ -96,6 +104,16 @@ func openDemo(dir, listen, exe string, post *demoPost) (*server.Server, error) {
 	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' demo-model \"$@\"\n"
 	if err := os.WriteFile(model, []byte(script), 0o700); err != nil {
 		return nil, err
+	}
+	// Whatever docket tries to run here as a session fails, even where claude
+	// and tmux are installed for everyone (/usr/bin).
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"claude", "tmux"} {
+		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte("#!/bin/sh\necho \"the demo starts no sessions on this computer\" >&2\nexit 1\n"), 0o700); err != nil {
+			return nil, err
+		}
 	}
 	cfg := fmt.Sprintf(`person = "Sam"
 listen = %q
@@ -105,6 +123,8 @@ ended = false
 [chief]
 claude = %q
 rules_every = "0"
+[ask]
+docket_project = "infra"
 [[machine]]
 name = "server"
 mode = "local"
@@ -118,6 +138,7 @@ mode = "push"
 [[machine]]
 name = "homelab"
 mode = "push"
+reaches = ["server"]
 [[lead]]
 name = "pathfinder"
 machine = "workstation"
@@ -317,14 +338,53 @@ func demoAlive(st *store.Store, now time.Time) {
 	st.JobBeat("homelab", "camera-timelapse", "one photo an hour", now.Unix())
 }
 
+// demoSync holds what pretend agents tell docket until their machine's next
+// sync, as a laptop's spool does: docket credits it to that machine.
+type demoSync struct {
+	mu   sync.Mutex
+	said map[string][]byte
+}
+
+func (d *demoSync) say(machine string, r record.Record) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.said[machine] = append(append(d.said[machine], b...), '\n')
+}
+
+func (d *demoSync) next(machine string) io.Reader {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.said[machine]
+	delete(d.said, machine)
+	return bytes.NewReader(append(b, `{"_cursor":"demo"}`...))
+}
+
+// demoRecord is a record from a pretend session.
+func demoRecord(event, sid string, payload any) record.Record {
+	r := record.New(event, func(string) string { return "" })
+	r.SessionID = sid
+	if payload != nil {
+		r.Payload, _ = json.Marshal(payload)
+	}
+	return r
+}
+
 // demoAgents stands in for the agents and their machines. Answers and ideas
 // reach it the way they reach a real laptop, through the sync reply, and each
 // session takes its own through the same hook a real one runs.
 func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demoPace) {
 	st, began, arrived := s.Store(), time.Now(), false
-	ids := map[string]bool{} // sessions that can be given something
+	ids := map[string]string{} // sessions that can be given something, and their machines
 	for _, m := range demoSessions {
-		ids[m.id] = true
+		ids[m.id] = demoProjectNamed(m.project).machine
+	}
+	laptops := &demoSync{said: map[string][]byte{}}
+	answer := func(machine, sid, item string) {
+		laptops.say(machine, demoRecord("cli.add", sid, map[string]string{"item_id": item, "text": demoAnswer}))
 	}
 	later := func(d time.Duration, fn func()) {
 		time.AfterFunc(d, func() {
@@ -351,7 +411,7 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 		}
 		box := mailbox.Box{Dir: config.MailboxDir()}
 		for _, m := range []string{"macbook", "workstation", "homelab"} {
-			reply, err := s.Receive(m, strings.NewReader(`{"_cursor":"demo"}`), nil, server.Hashes{Rules: "-", Context: "-"})
+			reply, err := s.Receive(m, laptops.next(m), nil, server.Hashes{Rules: "-", Context: "-"})
 			if err != nil {
 				continue
 			}
@@ -359,8 +419,21 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 				box.Put(d)
 			}
 			for _, c := range reply.Starts {
+				if c.Op == "stop" {
+					laptops.say(m, demoRecord("session.stopped", "", map[string]any{"start_id": c.ID, "ok": true}))
+					continue
+				}
 				st.StartResult(c.ID, true, "")
 				if c.Op != "start" {
+					continue
+				}
+				if h, ok, _ := st.GetHelper(c.Idea); ok { // you asked a new agent about an item
+					sid := "demo-" + c.Name
+					ids[sid] = m
+					r := demoRecord("SessionStart", sid, nil)
+					r.Cwd, r.Env = c.Cwd, map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": c.Name}
+					laptops.say(m, r)
+					later(pace.research, func() { answer(m, sid, h.ItemID) })
 					continue
 				}
 				i, ok, _ := st.GetIdea(c.Idea)
@@ -368,7 +441,7 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 					continue
 				}
 				sid := "demo-" + c.Name
-				ids[sid] = true
+				ids[sid] = m
 				st.PatchSession(sid, store.SessionPatch{Machine: store.Str(m), Name: store.Str(i.Title), State: store.Str("busy"), HasPlugin: store.Bool(true),
 					Cwd: store.Str(c.Cwd), Idea: store.Str(i.ID), StartedAt: store.Int(time.Now().Unix()), LastEventAt: store.Int(time.Now().Unix())})
 				st.IdeaSessionSeen(i.ID, sid, m, c.Name)
@@ -390,7 +463,7 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 				})
 			}
 		}
-		for sid := range ids {
+		for sid, machine := range ids {
 			env := func(k string) string {
 				if k == "DOCKET_SESSION" {
 					return sid
@@ -399,15 +472,49 @@ func demoAgents(ctx context.Context, s *server.Server, post *demoPost, pace demo
 			}
 			var out bytes.Buffer
 			hook.Run("PostToolUse", "claude", strings.NewReader(`{"session_id":"`+sid+`"}`), &out, io.Discard, env)
-			for _, m := range demoTag.FindAllStringSubmatch(out.String(), -1) {
-				text := out.String()
-				later(pace.work, func() { finishDemoItem(s, m[1], text, env) })
+			for _, d := range demoDeliveries(out.String()) {
+				later(pace.work, func() {
+					if !d.asks {
+						finishDemoItem(s, d.item, d.text, env)
+						return
+					}
+					// Its receipt goes through the server's own spool, so it
+					// could come after the answer, which only counts from a
+					// session that has the question.
+					st.ConfirmDeliveryBy(d.nonce, sid)
+					answer(machine, sid, d.item)
+				})
 			}
 		}
 	}
 }
 
-var demoTag = regexp.MustCompile(`\[docket (dk-[a-z0-9]+)`)
+var demoTag = regexp.MustCompile(`\[docket (dk-[a-z0-9]+) #([a-z0-9]+)\]`)
+
+// demoDelivery is one message from docket to a session.
+type demoDelivery struct {
+	item, nonce, text string
+	asks              bool // a question about the item: it isn't your answer to it
+}
+
+// demoDeliveries splits what a session's hook gave it into messages.
+func demoDeliveries(text string) []demoDelivery {
+	var out []demoDelivery
+	tags := demoTag.FindAllStringSubmatchIndex(text, -1)
+	for i, t := range tags {
+		end := len(text)
+		if i+1 < len(tags) {
+			end = tags[i+1][0]
+		}
+		d := demoDelivery{item: text[t[2]:t[3]], nonce: text[t[4]:t[5]], text: text[t[0]:end]}
+		d.asks = strings.Contains(d.text, "docket add "+d.item+" --why")
+		out = append(out, d)
+	}
+	return out
+}
+
+// demoAnswer is what a pretend agent says to any question.
+const demoAnswer = "I looked, and what the item says still holds. I changed nothing.\n\n*The demo gives this answer to every question. A real agent looks into yours, and does what you ask.*"
 
 // finishDemoItem is a pretend agent acting on an answer: it closes the item,
 // and says on the timeline what came of it.

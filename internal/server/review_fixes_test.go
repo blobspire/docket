@@ -339,7 +339,7 @@ func TestClosedItemsCantBeActedOnAgain(t *testing.T) {
 	rec := httptest.NewRecorder()
 	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/dk-c1000001", nil))
 	body := rec.Body.String()
-	if strings.Contains(body, `data-act="snooze"`) || strings.Contains(body, `name="action" value="answer"`) || !strings.Contains(body, `data-act="reopen"`) || !strings.Contains(body, `name="action" value="ask"`) {
+	if strings.Contains(body, `data-act="snooze"`) || strings.Contains(body, `name="action" value="answer"`) || !strings.Contains(body, `data-act="reopen"`) || !strings.Contains(body, `data-ask-agent`) {
 		t.Fatal("a closed item's page still offers actions (or no way to reopen it, or no Ask)")
 	}
 	// Undo reopens it without the stale closing note.

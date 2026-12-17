@@ -12,7 +12,7 @@ system_project = "admin"            # where docket's own health items go (defaul
 
 # An answer for a session that has ended resumes it, which uses your Claude plan.
 # [resume]
-# ended = true                      # false: the answer waits until you reopen the session
+# ended = true                      # false: the answer waits until you reopen the session (docket still resumes ones it started)
 # permission_mode = "auto"          # or default, acceptEdits, plan
 
 # Act-now items push to your phone; their title and first line go through this server.

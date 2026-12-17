@@ -116,8 +116,8 @@ func (s *Server) routerPrompt(d store.Dictation) string {
 	dirs, _ := s.st.ProjectDirs("")
 	sharedListed := 0
 	for _, x := range sessions {
-		if !x.HasPlugin || x.LastEventAt < cutoff {
-			continue
+		if !x.HasPlugin || x.LastEventAt < cutoff || store.IsHelper(x.Idea) {
+			continue // a helper only answers questions about its item
 		}
 		shared := s.isShared(x.Machine)
 		project := ""
@@ -224,7 +224,9 @@ type spot struct {
 	dir    string // as that machine sees it (may start with ~/)
 	kind   string // home | clone | workspace
 	remote string
-	away   string // for a clone: the laptop's checkout, if there is one
+	away   string // for a clone: the laptop's checkout, if there is one; when waiting: the laptop to wait for
+	about  string // for a helper on one of docket's alerts: the machine it's about
+	reach  string // for a helper: the command that reaches the machine its item is about (or came from)
 }
 
 func (sp spot) describe() string {

@@ -54,7 +54,11 @@ func (s *Server) pageIdeas(w http.ResponseWriter, r *http.Request) {
 		byID[d.ID] = d
 		switch d.Status {
 		case store.DictDraft:
-			v.Needs = append(v.Needs, dictCard{d, "Transcribed: check it, then send it"})
+			t := "Transcribed: check it, then send it"
+			if d.AskItem != "" {
+				t = "Your question, transcribed: check it, then send it"
+			}
+			v.Needs = append(v.Needs, dictCard{d, t})
 		case store.DictFailed:
 			v.Needs = append(v.Needs, dictCard{d, firstNonEmptyStr(d.Error, "Something went wrong")})
 		case store.DictRecording:
@@ -67,6 +71,9 @@ func (s *Server) pageIdeas(w http.ResponseWriter, r *http.Request) {
 			v.Pending = append(v.Pending, dictCard{d, t})
 		case store.DictSent, store.DictRouting:
 			t := "Working out where it goes…"
+			if d.AskItem != "" {
+				t = "Sending it to an agent…"
+			}
 			if d.Error != "" && d.Attempts > 0 {
 				t = "Routing (retrying: " + d.Error + ")"
 			}

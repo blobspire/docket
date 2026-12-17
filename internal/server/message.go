@@ -30,7 +30,7 @@ import (
 
 // ingestOptions is what ingest needs from the server.
 func (s *Server) ingestOptions() ingest.Options {
-	return ingest.Options{LeadProject: s.leadProject, SystemProject: s.cfg.SystemProject, Message: s.agentMessage,
+	return ingest.Options{LeadProject: s.leadProject, SystemProject: s.cfg.SystemProject, Message: s.agentMessage, HelperClosed: s.helperClosed,
 		Machine: func(name string) (bool, bool) {
 			m, ok := s.cfg.Machine(name)
 			return ok, m.Shared
