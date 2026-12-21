@@ -657,6 +657,11 @@ func (s *Server) deliverAll(ctx context.Context) {
 	sent, _ := s.st.Deliveries("sent")
 	for _, d := range sent {
 		if time.Since(time.Unix(d.SentAt, 0)) > unconfirmedAfter && d.Attempts < 4 {
+			// A session without docket's hooks never confirms anything: a
+			// retry would only resume it, or type into it, again.
+			if sess, _, _ := s.st.GetSession(d.SessionID); !sess.HasPlugin {
+				continue
+			}
 			work[d.Machine] = append(work[d.Machine], job{d, true})
 		}
 	}

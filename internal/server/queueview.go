@@ -243,6 +243,10 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 	if e := strings.TrimSpace(v.Delivery.Error); e != "" && v.Delivery.Status == "pending" {
 		return "Not delivered yet: " + clip(e, 90), true
 	}
+	// A session without docket's hooks can't confirm it (nor is it retried).
+	if v.Delivery.Status == "sent" && v.Session.ID != "" && !v.Session.HasPlugin {
+		return "Sent; this session has no docket hooks to confirm it", false
+	}
 	// Sent, retried, and still never confirmed: it may never have arrived.
 	if v.Delivery.Status == "sent" && v.Delivery.Attempts >= 4 && time.Since(time.Unix(v.Delivery.SentAt, 0)) > 15*time.Minute {
 		return "Sent, but the agent never confirmed it", true

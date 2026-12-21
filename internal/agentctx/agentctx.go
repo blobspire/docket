@@ -233,6 +233,9 @@ type Overlay struct {
 	Closed   []Closed   `json:"closed,omitempty"`
 	Projects []NewThing `json:"projects,omitempty"`
 	Dirs     []NewThing `json:"dirs,omitempty"`
+	// Progress is the progress entries this machine posted: there's
+	// nothing to close on one (docket done says so).
+	Progress []NewThing `json:"progress,omitempty"`
 	// Seq numbers filings and closings in the order this machine made them
 	// (times are whole seconds, so two in one second would tie).
 	Seq int64 `json:"seq,omitempty"`
@@ -320,6 +323,7 @@ func Remember(f func(*Overlay)) error {
 	o.Closed = keep(o.Closed, func(c Closed) bool { return c.At >= cut })
 	o.Projects = keep(o.Projects, func(p NewThing) bool { return p.At >= cut })
 	o.Dirs = keep(o.Dirs, func(d NewThing) bool { return d.At >= cut })
+	o.Progress = keep(o.Progress, func(p NewThing) bool { return p.At >= cut })
 	b, err := json.Marshal(o)
 	if err != nil {
 		return err
@@ -477,6 +481,16 @@ func (c Context) Merged(o Overlay) Context {
 	}
 	out.Open = open
 	return out
+}
+
+// IsProgress reports a progress entry this machine posted lately.
+func (o Overlay) IsProgress(id string) bool {
+	for _, p := range o.Progress {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // HasDir reports whether this exact folder has a project.

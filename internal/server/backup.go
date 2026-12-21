@@ -167,12 +167,14 @@ func gzipFile(src, dst string) (int64, error) {
 var backupName = regexp.MustCompile(`^docket-\d{4}-\d{2}-\d{2}\.db\.gz$`)
 
 // pruneBackups keeps the newest keep nightly backups (their names sort by
-// day), and always the one just written.
+// day), and always the one just written. Only backups dated before that one
+// are pruned: after the clock went back, those dated later hold older
+// content, and pruning by name would delete the newest instead.
 func pruneBackups(dir string, keep int, just string) {
 	all, _ := filepath.Glob(filepath.Join(dir, "docket-*.db.gz"))
 	var names []string
 	for _, n := range all {
-		if backupName.MatchString(filepath.Base(n)) && n != just {
+		if backupName.MatchString(filepath.Base(n)) && filepath.Base(n) < filepath.Base(just) {
 			names = append(names, n)
 		}
 	}

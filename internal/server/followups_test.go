@@ -3,13 +3,20 @@ package server
 // Tests for the follow-ups in issues #11 and #23.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/blobspire/docket/internal/cli"
 	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
@@ -312,5 +319,116 @@ func TestAnsweredShowsTheNote(t *testing.T) {
 		if got := v.ClosedHow(); got != want {
 			t.Errorf("answer %q: ClosedHow = %q, want %q", a, got, want)
 		}
+	}
+}
+
+// #23: after the clock goes back, pruning keeps the backups written since
+// (the newest content), and leaves the ones dated later alone until the
+// clock passes them.
+func TestBackupPruneAfterClockGoesBack(t *testing.T) {
+	dir := t.TempDir()
+	write := func(d string) string {
+		p := filepath.Join(dir, "docket-"+d+".db.gz")
+		os.WriteFile(p, []byte("x"), 0o600)
+		return p
+	}
+	for _, d := range []string{"2026-12-19", "2026-12-20", "2026-12-21"} {
+		write(d)
+	}
+	for _, d := range []string{"2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"} {
+		pruneBackups(dir, 3, write(d))
+	}
+	names, _ := filepath.Glob(filepath.Join(dir, "*"))
+	var got []string
+	for _, n := range names {
+		got = append(got, filepath.Base(n))
+	}
+	want := []string{"docket-2026-12-11.db.gz", "docket-2026-12-12.db.gz", "docket-2026-12-13.db.gz", "docket-2026-12-19.db.gz", "docket-2026-12-20.db.gz", "docket-2026-12-21.db.gz"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after the clock went back: %v, want %v", got, want)
+	}
+}
+
+// #23: the ideas tick stops an ended idea's idle session, never one waiting
+// on a permission prompt (resumed for a question, say) or busy.
+func TestIdeaTickStopsOnlyIdleSessions(t *testing.T) {
+	e := newEnv(t, "")
+	e.s.startFn = func(context.Context, Machine, string, []string) error { return nil }
+	ended := time.Now().Add(-3 * time.Hour).Unix()
+	for _, state := range []string{"waiting", "busy", "idle"} {
+		id := "idea-tick" + state
+		e.s.st.AddIdea(store.Idea{ID: id, Project: "p", Title: "x", Status: store.IdeaBuilt, Machine: "box", SessionName: id, SessionID: "s-" + id, EndedAt: ended})
+		e.s.st.PatchSession("s-"+id, store.SessionPatch{Machine: store.Str("box"), State: store.Str(state), Idea: store.Str(id), HasPlugin: store.Bool(true)})
+	}
+	e.s.watchIdeas(e.ctx)
+	for state, stopped := range map[string]bool{"waiting": false, "busy": false, "idle": true} {
+		if i, _, _ := e.s.st.GetIdea("idea-tick" + state); (i.StoppedAt != 0) != stopped {
+			t.Errorf("a %s session: stopped %v, want %v", state, i.StoppedAt != 0, stopped)
+		}
+	}
+}
+
+// #23: a session without docket's hooks can never confirm a delivery, so it
+// isn't resumed (or typed into) again for the same one.
+func TestNoRetryForAHooklessSession(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\ncat >/dev/null\nexit 0\n"), 0o755)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	e := newEnv(t, `person = "Cole"
+[[machine]]
+name = "box"
+mode = "local"
+[[machine]]
+name = "desk"
+mode = "pull"
+ssh = "desk.invalid"
+`)
+	e.s.st.PatchSession("hookless-1", store.SessionPatch{Machine: store.Str("desk"), Cwd: store.Str("/w"), State: store.Str("ended"), Kind: store.Str("interactive")})
+	e.s.add(store.Delivery{ID: "01FOLLOWDLV1", ItemID: "dk-x", Machine: "desk", SessionID: "hookless-1", Nonce: "nfol1", Text: "[docket dk-x #nfol1] answer", Kind: "answer"})
+	for i := 0; i < 5; i++ {
+		e.s.deliverAll(e.ctx)
+		time.Sleep(50 * time.Millisecond)
+		// The resumed run finishes (no hooks: no receipt), and 10 minutes pass.
+		e.s.st.PatchSession("hookless-1", store.SessionPatch{State: store.Str("ended")})
+		e.s.st.DB.Exec(`UPDATE deliveries SET sent_at=sent_at-600 WHERE id='01FOLLOWDLV1'`)
+	}
+	b, _ := os.ReadFile(calls)
+	if n := strings.Count(string(b), "resume"); n != 1 {
+		t.Fatalf("the answer resumed the hook-less session %d times, want once", n)
+	}
+	d := deliveriesOf(t, e, "dk-x", "answer", "sent")
+	if len(d) != 1 {
+		t.Fatalf("deliveries %+v", mustDeliveries(t, e, "dk-x"))
+	}
+	v := itemView{Ranked: Ranked{Session: store.Session{ID: "hookless-1"}}, Delivery: d[0]}
+	if note, stuck := v.DeliveryNote(); stuck || !strings.Contains(note, "no docket hooks") {
+		t.Errorf("its note: %q (stuck %v)", note, stuck)
+	}
+}
+
+// #23: docket done on a progress entry says there's nothing to close, and
+// search finds the entry by its next step.
+func TestProgressDoneAndSearch(t *testing.T) {
+	e := newEnv(t, "")
+	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-p", "DOCKET_LEAD": ""})
+	var out bytes.Buffer
+	if err := cli.File("progress", []string{"Finished the parser", "--project", "p", "--new-project", "x", "--next", "zebrafish migration"}, &out, agent); err != nil {
+		t.Fatal(err)
+	}
+	id := regexp.MustCompile(`dk-[a-z0-9]+`).FindString(out.String())
+	if err := e.s.pull(e.ctx, e.m); err != nil {
+		t.Fatal(err)
+	}
+	ingest.Process(e.s.st, 100)
+	out.Reset()
+	if err := cli.Done([]string{id}, &out, agent); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(got, "marked") || !strings.Contains(got, "nothing to close") {
+		t.Errorf("docket done on a progress entry printed %q", got)
+	}
+	if hits, _ := e.s.st.Search("zebrafish", 10); len(hits) != 1 || hits[0].ID != id {
+		t.Errorf("searching its next step finds %v", hits)
 	}
 }

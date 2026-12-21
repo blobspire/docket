@@ -472,9 +472,9 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 		// to an ended laptop session waits there too; its sheet says so.) It's
 		// claimed first, so two overlapping syncs can't both hand it out.
 		if sess.HasPlugin && s.st.ClaimDelivery(d.ID, d.Attempts, "mailbox") {
-			// Writing a local mailbox file can't meaningfully fail; if it ever
-			// does, the missing receipt makes the deliverer resend it, and the
-			// mailbox ignores ids it has already delivered.
+			// It counts as sent from here: nothing hands it out again, even
+			// if this reply never reaches the machine (the deliverer leaves
+			// push machines to their syncs).
 			reply.Deliveries = append(reply.Deliveries, mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet || neverWoken(sess)})
 		}
 	}

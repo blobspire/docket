@@ -665,8 +665,10 @@ func (s *Server) watchIdeas(ctx context.Context) {
 				}
 			}
 		default: // ended: stop its session after a while
+			// Only an idle one: a session busy, or waiting on a permission
+			// prompt (resumed for a question, say), is still at work.
 			if i.SessionName != "" && i.Route != "send" && i.EndedAt > 0 && now.Sub(time.Unix(i.EndedAt, 0)) > stopAfterDone &&
-				(!has || (sess.State != "ended" && sess.State != "busy")) {
+				(!has || sess.State == "idle" || sess.State == "") {
 				s.stopIdeaSession(ctx, i, sess)
 			}
 		}
