@@ -18,6 +18,18 @@
   const recBtn = $("#ds-rec"), msg = $("#ds-msg"), timeEl = $("#ds-time"), bars = $$("#ds-lv i");
   const qBox = $("#ds-q"), toSel = $("#ds-to");
   let opening = 0; // counts openings and closings of the sheet
+  // Each opening of the pop-up has its own state (sh): what it's starting,
+  // recording, stopping or checking. A recording belongs to the opening it
+  // started in, and what happens to it is decided there, whatever is open by
+  // the time its microphone, storage or upload answers.
+  //   starting: a start whose microphone is still opening (a token)
+  //   r: its recording, from the moment the microphone is on until it's
+  //      stopped for good (r.stopped once its microphone is off; paused: the
+  //      locked screen stopped it, to keep going or send)
+  //   stopping: it's being stopped for good
+  //   review: a dictation whose words come back to be checked; waiting: for them
+  let sh = null;
+  const newSheet = () => ({ starting: null, r: null, paused: false, stopping: false, review: null, waiting: false, came: "" });
   let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
   const drafts = new Map(); // typed questions not sent yet, by item
   const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
@@ -166,11 +178,7 @@
   };
 
   // ---- recording ----------------------------------------------------------------------------------
-  let rec = null; // the recording in progress: {d, stream, ctx, node, pcm, n, seq, started, ...}
-  let paused = null; // a dictation the locked screen interrupted, waiting to continue or send
-  let review = null; // a dictation transcribing for the human to check
-  let waiting = false; // for its words: until they're in the box, sending would leave them out
-  let tick = 0;
+  let rec = null; // the recording the microphone is on for: {d, s (its opening), stream, ctx, node, pcm, seq, started, ...}
 
   const setMsg = (t, bad = false) => { if (msg) { msg.textContent = t; msg.classList.toggle("bad", bad); } };
   const showTime = (ms) => { if (timeEl) { const s = Math.floor(ms / 1000); timeEl.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; } };
@@ -209,12 +217,15 @@
     upload(r.d, false).catch(() => {});
   }));
 
-  let starting = false, stopping = false;
   async function startRec(d, stream) {
-    if (rec || starting || stopping) return;
-    starting = true;
+    const s = sh;
+    if (!s || rec || s.starting || s.stopping || s.review) return;
+    if (s.r && !(s.paused && s.r.d === d)) return; // (one at a time; a paused one only goes on)
+    const go = {};
+    s.starting = go;
+    const done = () => { if (s.starting === go) s.starting = null; };
     // Closed, opened for something else, or sent what's typed, meanwhile.
-    const mine = opening, late = () => !isOpen() || mine !== opening || text.readOnly;
+    const late = () => sh !== s || text.readOnly;
     err.textContent = "";
     // Made (and resumed) inside the tap: Safari only lets audio start from one.
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -223,20 +234,20 @@
     try {
       stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (e) {
-      starting = false;
+      done();
       ctx.close().catch(() => {});
-      setMsg(e && e.name === "NotAllowedError" ? "The microphone is blocked for this site. Allow it in your browser's settings, or type instead." : "Couldn't open the microphone: " + (e && e.message || e), true);
+      if (sh === s) setMsg(e && e.name === "NotAllowedError" ? "The microphone is blocked for this site. Allow it in your browser's settings, or type instead." : "Couldn't open the microphone: " + (e && e.message || e), true);
       return;
     }
     if (late()) { // while the microphone was being opened
-      starting = false;
+      done();
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
       return;
     }
     await ctx.resume().catch(() => {});
     const src = ctx.createMediaStreamSource(stream);
-    const r = { d, stream, ctx, src, pcm: [], seq: d.seq || 0, started: Date.now(), before: d.ms || 0, q: Promise.resolve() };
+    const r = { d, s, stream, ctx, src, pcm: [], seq: d.seq || 0, started: Date.now(), before: d.ms || 0, q: Promise.resolve(), stopped: null };
     const resample = resampler(ctx.sampleRate);
     const onFrames = (f) => {
       if (rec !== r) return;
@@ -255,120 +266,147 @@
       r.node = ctx.createScriptProcessor(4096, 1, 1);
       r.node.onaudioprocess = (e) => onFrames(new Float32Array(e.inputBuffer.getChannelData(0)));
     }
-    if (late()) { // while the recorder was being set up
-      starting = false;
+    if (late() || s.stopping) { // while the recorder was being set up
+      done();
       stream.getTracks().forEach((t) => t.stop());
       ctx.close().catch(() => {});
       return;
     }
     src.connect(r.node); r.node.connect(mute);
-    rec = r; paused = null; starting = false;
-    await putDict(d);
-    upload(d, false).catch(() => {}); // creates it on the server now
-    try { r.lock = await navigator.wakeLock?.request("screen"); } catch (_) {}
+    rec = r; s.r = r; s.paused = false;
+    done();
+    // It shows as recording from now on, so a tap now stops this one.
     form.classList.add("rec");
     recBtn.classList.add("on");
     recBtn.setAttribute("aria-label", "Stop recording");
     setMsg("Listening… tap to stop.");
-    clearInterval(tick);
     let lastBeat = 0;
-    tick = setInterval(() => {
+    r.tick = setInterval(() => {
+      if (rec !== r) return clearInterval(r.tick);
       const ms = r.before + Date.now() - r.started;
       if (Date.now() - lastBeat > 5000) { lastBeat = Date.now(); r.d.beat = lastBeat; putDict(r.d); }
       showTime(ms);
-      if (ms > 59.5 * 60 * 1000) stopRec(true); // an hour per dictation
-      if (r.stream.getAudioTracks().every((t) => t.readyState === "ended")) interrupted();
+      if (ms > 59.5 * 60 * 1000) stopRec(s, true); // an hour per dictation
+      else if (r.stream.getAudioTracks().every((t) => t.readyState === "ended")) interrupted(r);
     }, 250);
+    await putDict(d);
+    upload(d, false).catch(() => {}); // creates it on the server now
+    try {
+      const lock = await navigator.wakeLock?.request("screen");
+      if (rec === r) r.lock = lock; else lock?.release?.().catch(() => {});
+    } catch (_) {}
   }
 
-  // stopTracks ends the microphone and saves what's left; the dictation
-  // itself stays open (to continue it, or finish it).
-  async function stopTracks() {
-    const r = rec;
-    if (!r) return null;
-    rec = null;
-    clearInterval(tick);
+  // stopTracks ends a recording's microphone and saves what's left; the
+  // dictation itself stays open (to continue it, or finish it). Stopping it
+  // again gives the same promise.
+  function stopTracks(r) {
+    if (r.stopped) return r.stopped;
+    if (rec === r) rec = null;
+    clearInterval(r.tick);
     r.stream.getTracks().forEach((t) => t.stop());
     try { r.src.disconnect(); r.node.disconnect(); } catch (_) {}
     r.ctx.close().catch(() => {});
     r.lock?.release?.().catch(() => {});
     r.d.ms = r.before + Date.now() - r.started;
-    await flush(r, true);
-    form.classList.remove("rec");
-    recBtn.classList.remove("on");
-    recBtn.setAttribute("aria-label", "Start recording");
-    level(0);
-    return r.d;
+    if (r.s === sh) {
+      form.classList.remove("rec");
+      recBtn.classList.remove("on");
+      recBtn.setAttribute("aria-label", "Start recording");
+      level(0);
+    }
+    return (r.stopped = flush(r, true).then(() => r.d));
   }
 
   // The screen locked or the page went to the background: browsers stop the
   // microphone. Keep what was said; offer to continue or send.
-  async function interrupted() {
-    const d = await stopTracks();
-    if (!d) return;
-    paused = d;
-    setMsg("Paused when the screen locked. Tap to keep going, or Send.", true);
+  async function interrupted(r) {
+    if (r.stopped) return;
+    const s = r.s;
+    await stopTracks(r);
+    if (s.r !== r || s.stopping) return; // sent, or closed, meanwhile: that sees to it
+    s.paused = true;
+    if (s === sh) setMsg("Paused when the screen locked. Tap to keep going, or Send.", true);
   }
 
-  // stopRec ends the recording and finishes the dictation. send forces it to
-  // go to the router whatever the toggle says; closing (the sheet is going
-  // away) skips the review, leaving a draft on the Ideas page.
-  async function stopRec(send = false, closing = false) {
-    if (stopping) return; // (if you've closed it meanwhile, that one sees to the rest)
-    stopping = true;
-    const t = text.value.trim(), p = proj.value, to = q ? toSel.value : "", mine = opening; // read now: closing the sheet clears them
+  // stopRec ends an opening's recording (paused or not) and finishes its
+  // dictation. send forces it to go to the router whatever the toggle says;
+  // closing (the sheet is going away) skips the review, leaving a draft on
+  // the Ideas page. What's typed, and where it goes, are read now: they go
+  // with this recording, and closing the sheet clears them.
+  async function stopRec(s, send = false, closing = false) {
+    const r = s && s.r;
+    if (!r || s.stopping) return;
+    s.stopping = true;
+    const here = s === sh;
+    const t = here ? text.value.trim() : "", p = proj.value, to = here && q ? toSel.value : "";
     const sendNow = send || !auto || auto.checked;
-    let d;
-    try {
-      d = (await stopTracks()) || paused;
-      if (!d) return;
-      paused = null;
-      d.auto = sendNow;
-      d.project = d.ask ? "" : p;
-      if (d.ask && to) d.to = to;
-      d.text = t;
-      d.done = true;
-      await putDict(d);
-    } finally { stopping = false; }
-    if (!isOpen() || mine !== opening) closing = true; // closed (or opened for something else) meanwhile
+    if (here && q) drafts.delete(q.id); // what's typed goes with it
+    const d = await stopTracks(r);
+    s.r = null; s.paused = false;
+    d.auto = sendNow;
+    d.project = d.ask ? "" : p;
+    if (d.ask && to) d.to = to;
+    d.text = t;
+    d.done = true;
+    await putDict(d);
+    s.stopping = false;
+    if (s !== sh) closing = true; // closed (or opened for something else) meanwhile
     if (d.auto || closing) {
       if (!closing) close(true);
-      if (d.ask) drafts.delete(d.ask);
       toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
       upload(d, true).then(refresh, (e) => toast("Your recording couldn't be sent: " + e.message, { err: true }));
       return;
     }
-    review = d;
-    waiting = true;
+    s.review = d;
+    s.waiting = true;
+    s.came = t;
     setMsg("Transcribing…");
     recBtn.disabled = true;
     try {
       await upload(d, true);
-      for (let i = 0; i < 600 && review === d; i++) {
+      for (let i = 0; s.review === d; i++) {
         // (One look that fails isn't the end of it.)
         const j = await fetch(`/dictation/${d.id}`, { signal: timeout(8000) }).then((r) => r.json()).catch(() => ({}));
-        if (review !== d) break; // closed meanwhile: what's here now isn't its
-        if (j.status === "draft" || j.status === "sent" || j.status === "routed" || j.status === "routing") {
+        if (s.review !== d) break; // closed meanwhile: what's here now isn't its
+        if (j.status === "draft") {
           // It starts with what you'd typed before. What you've typed since
           // goes after it. If you've changed what was there, yours stays,
           // and what you said goes after that.
           const now = text.value.trim(), words = j.text || "", said = words.startsWith(t) ? words.slice(t.length).trim() : words;
           const since = now.startsWith(t) && (!t || now === t || /\s/.test(now[t.length])) ? now.slice(t.length).trim() : null;
           if (words) text.value = (since === null ? [now, said] : [words, since]).filter(Boolean).join("\n\n");
-          waiting = false;
-          setMsg(j.status === "draft" ? "Check it, fix anything misheard, then Send." : "Sent.");
+          s.waiting = false;
+          s.came = text.value;
+          setMsg("Check it, fix anything misheard, then Send.");
           text.focus();
           break;
         }
-        if (j.status === "failed") { waiting = false; setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
-        await sleep(1000);
+        if (j.status === "sent" || j.status === "routing" || j.status === "routed") {
+          // It went without you (nothing was heard, so what you'd typed went
+          // as it was; or the Ideas page sent it).
+          s.review = null;
+          close(true);
+          toast(d.ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
+          if (d.ask) window.docketAsked?.(d.ask, false);
+          refresh();
+          break;
+        }
+        if (j.status === "failed") { s.waiting = false; setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
+        if (j.status === "deleted") { // nothing was recorded, or it was deleted on the Ideas page
+          s.review = null; s.waiting = false;
+          setMsg((j.error ? j.error[0].toUpperCase() + j.error.slice(1) : "It was deleted") + ". Tap to talk again, or type it.", true);
+          break;
+        }
+        if (i === 120) setMsg("Still transcribing. You can close this: it'll be on the Ideas page to check and send.");
+        await sleep(i < 120 ? 1000 : 5000);
       }
     } catch (e) {
       const why = "Couldn't send the recording: " + e.message;
-      if (review === d) { review = null; waiting = false; setMsg(why, true); } // there's nothing to wait for: type it instead
+      if (s.review === d) { s.review = null; s.waiting = false; setMsg(why, true); } // there's nothing to wait for: type it instead
       else toast(why, { err: true });
     } finally {
-      recBtn.disabled = !canRecord;
+      if (s === sh) recBtn.disabled = !canRecord;
     }
   }
 
@@ -378,6 +416,7 @@
   function open(record = false, ask = null) {
     if (isOpen()) return;
     opening++;
+    sh = newSheet();
     q = ask;
     const title = $("#ds-title");
     title.textContent = q ? title.dataset.ask : title.dataset.idea;
@@ -395,7 +434,11 @@
     }
     err.textContent = "";
     setBusy(false); // one that's still going is another opening's
+    form.classList.remove("rec"); // (so is one still stopping)
+    recBtn?.classList.remove("on");
+    recBtn?.setAttribute("aria-label", "Start recording");
     scrim.hidden = false;
+    form.scrollTop = 0;
     document.body.classList.add("ds-open");
     if (auto) auto.checked = ls.get("docket.autosend") !== "0";
     // On a project's page, the idea is probably for that project.
@@ -409,14 +452,25 @@
     else text.focus();
   }
   // close hides the sheet. A recording in progress is finished per the
-  // toggle (never thrown away); a draft under review stays on the Ideas page.
+  // toggle (never thrown away); a draft under review stays on the Ideas page,
+  // with what you've added to it.
   function close(quiet = false) {
     if (!isOpen()) return;
-    if (q && !quiet && !rec && !paused && !review) drafts.set(q.id, text.value);
-    if (rec || paused || starting) stopRec(false, true);
-    else if (review && !quiet && !text.readOnly) toast("Saved as a draft on the Ideas page."); // (unless it's being sent)
-    review = null;
-    waiting = false;
+    const s = sh;
+    if (q && !quiet && !s.r && !s.stopping && !s.review) drafts.set(q.id, text.value);
+    if (s.r) stopRec(s, false, true); // (if it's being stopped already, that sees to the rest)
+    else if (s.review && !quiet && !text.readOnly) { // (unless it's being sent)
+      const d = s.review, now = text.value.trim();
+      if (now && now !== s.came.trim()) {
+        post(`/dictation/${d.id}/do/save`, form2({ text: now, came: s.came })).then(async (res) => {
+          if (!res.ok) toast("What you added wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
+        }, () => toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }));
+      }
+      toast("Saved as a draft on the Ideas page.");
+    }
+    s.review = null;
+    s.waiting = false;
+    sh = null;
     q = null;
     opening++;
     scrim.hidden = true;
@@ -428,17 +482,20 @@
   }
 
   async function sendTyped() {
+    const s = sh;
+    if (!s) return;
     const t = text.value.trim();
-    if (rec || paused) return stopRec(true);
+    if (s.stopping) { err.textContent = "Still saving what you said: a moment."; return; }
+    if (s.r) return stopRec(s, true);
+    if (s.starting) return;
     // A send can finish after you've closed this and opened something else,
     // which it then leaves alone.
     const mine = opening, still = () => isOpen() && mine === opening;
     const fail = (why) => { if (still()) err.textContent = why; else toast(why, { err: true }); };
-    if (stopping) return;
-    if (review) {
+    if (s.review) {
       if (sendBtn.disabled) return;
-      if (waiting) { err.textContent = "What you said isn't here yet. Send it once it is."; return; }
-      const ask = q && q.id, sending = review;
+      if (s.waiting) { err.textContent = "What you said isn't here yet. Send it once it is."; return; }
+      const ask = q && q.id, sending = s.review;
       err.textContent = "";
       let res;
       setBusy(true);
@@ -452,7 +509,7 @@
       if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
       if (ask && drafts.get(ask) === t) drafts.delete(ask);
       const there = still();
-      if (there) { review = null; close(true); }
+      if (there) { s.review = null; close(true); }
       toast(ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
       if (ask) window.docketAsked?.(ask, there);
       return refresh();
@@ -491,9 +548,14 @@
   form.addEventListener("submit", (e) => { e.preventDefault(); sendTyped(); });
   auto?.addEventListener("change", () => ls.set("docket.autosend", auto.checked ? "1" : "0"));
   recBtn?.addEventListener("click", () => {
-    if (rec) return stopRec(false);
-    if (paused) return startRec(paused);
-    if (review) return;
+    const s = sh;
+    if (!s) return;
+    if (s.r) { // recording: stop it; paused: keep going (while it pauses or stops: wait)
+      if (rec === s.r) stopRec(s);
+      else if (s.paused && !s.stopping) startRec(s.r.d);
+      return;
+    }
+    if (s.review || s.starting || s.stopping) return;
     startRec(newDict(!auto || auto.checked));
   });
   let downOn = null;
@@ -513,7 +575,7 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && rec) flush(rec, true);
-    if (!document.hidden && rec && rec.stream.getAudioTracks().every((t) => t.readyState === "ended")) interrupted();
+    if (!document.hidden && rec && rec.stream.getAudioTracks().every((t) => t.readyState === "ended")) interrupted(rec);
   });
 
   // ---- the Ideas page's buttons ----------------------------------------------------------------------
@@ -551,5 +613,5 @@
     }
   })();
 
-  window.docketDictate = { open, ask: (item) => open(false, item), close, isOpen, start: (stream) => { open(false); return startRec(newDict(!auto || auto.checked), stream); }, stop: () => stopRec(false) };
+  window.docketDictate = { open, ask: (item) => open(false, item), close, isOpen, start: (stream) => { open(false); return startRec(newDict(!auto || auto.checked), stream); }, stop: () => stopRec(sh) };
 })();

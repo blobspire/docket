@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
@@ -406,6 +407,16 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 				d.AskTo = to
 			}
 			d.Status, d.Error, d.SentAt, d.Attempts = store.DictSent, "", time.Now().Unix(), 0
+		case "save": // what was added to a draft in the pop-up before it was closed
+			if d.Status != store.DictDraft && d.Status != store.DictTranscribing && d.Status != store.DictFailed {
+				return errors.New("it isn't a draft any more")
+			}
+			t := strings.TrimSpace(r.PostFormValue("text"))
+			if t == "" {
+				return errors.New("there's nothing to keep")
+			}
+			// The pop-up had came; its words may have come since.
+			d.Text = clipStr(mergeAdded(r.PostFormValue("came"), t, d.Text), maxDictText) // (still transcribing: they go after this)
 		case "retry":
 			if d.Status != store.DictFailed {
 				return errors.New("only a failed dictation can be retried")
@@ -466,4 +477,24 @@ func (s *Server) finishStale() {
 			s.log.Printf("dictation %s: finishing a stale recording: %v", d.ID, err)
 		}
 	}
+}
+
+// mergeAdded is what a pop-up's box (now) should leave a dictation's text
+// at, when the box started as came and the dictation now says words: what
+// was added goes after words, as the pop-up itself would put it. If what was
+// there has been changed, the box stays as it is, and whatever words said
+// beyond came goes after it.
+func mergeAdded(came, now, words string) string {
+	came, now, words = strings.TrimSpace(came), strings.TrimSpace(now), strings.TrimSpace(words)
+	if words == came {
+		return now
+	}
+	said := words
+	if strings.HasPrefix(words, came) {
+		said = strings.TrimSpace(words[len(came):])
+	}
+	if strings.HasPrefix(now, came) && (came == "" || now == came || unicode.IsSpace(rune(now[len(came)]))) {
+		return joinText(words, now[len(came):])
+	}
+	return joinText(now, said)
 }

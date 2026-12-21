@@ -500,7 +500,9 @@
   };
   const refocus = () => { const b = !solo && sheetEl() && $(".sh-b", sheetEl()); if (b && b.tabIndex === -1) b.focus({ preventScroll: true }); };
   const closeNote = () => { nscrim.hidden = true; noteDone = null; refocus(); };
-  const sendNote = (text) => { const done = noteDone; closeNote(); if (done) done(text); };
+  // Sent, the note closes under you: what you type on isn't shortcuts, here
+  // or on the page an item's own page goes on to.
+  const sendNote = (text) => { const done = noteDone; closeNote(); justTyped(); if (done) done(text); };
 
   // ---- attachment viewer ----------------------------------------------------------------------
   let lbImgs = [], lbAt = 0;
@@ -801,7 +803,7 @@
     const types = k.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey, button = a.matches("a, button, summary");
     const gap = Date.now() - keyAt;
     if (types) keyAt = Date.now(); // (not Shift, on its way to ?)
-    if (k === "Escape") typedAt = 0;
+    if (k === "Escape") { typedAt = 0; ss.set("docket.typed", ""); } // (on the next page too)
     else if (typing || dictating) typedAt = Date.now();
     else if (types && !(k === " " && button)) {
       if (Date.now() - typedAt < 1000) {
