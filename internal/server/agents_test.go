@@ -74,7 +74,7 @@ func TestEndedOpenCodeSessionIsNeverWoken(t *testing.T) {
 	for _, cfg := range []string{"[resume]\nended = false\n", ""} {
 		t.Run(fmt.Sprintf("resume=%v", cfg == ""), func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
-			t.Setenv("PATH", "/usr/bin:/bin") // no opencode here: the delivery stays in the mailbox
+			// No opencode here (testguard hides it): the delivery stays in the mailbox.
 			e := newEnv(t, cfg+"[[machine]]\nname = \"box\"\nmode = \"local\"\n")
 			sid := "ses_d82e241eeffeldxmfuqkIL7eN2"
 			e.s.st.PatchSession(sid, store.SessionPatch{Machine: store.Str("box"), State: store.Str("ended"), HasPlugin: store.Bool(true),

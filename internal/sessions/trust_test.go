@@ -90,9 +90,7 @@ while True:
 `
 
 func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("no tmux")
-	}
+	useRealTmux(t)
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3")
@@ -216,9 +214,7 @@ func TestTrustRunPicksYesOnlyForItsFolder(t *testing.T) {
 // `docket sync` runs under launchd: tmux then printed a tab in a format as
 // "_", which made every check fail on a Mac.
 func TestCheckTmuxReadsThePane(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("no tmux")
-	}
+	useRealTmux(t)
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("LC_CTYPE", "C")
 	t.Setenv("LANG", "C")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/blobspire/docket/internal/testguard"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "demo-model" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	os.Exit(testguard.Main(m)) // no test runs the real claude, tmux, ssh or systemctl
 }
 
 // startDemo runs a demo whose pretend agents take no time.
