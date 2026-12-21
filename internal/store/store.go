@@ -1662,20 +1662,23 @@ func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
 	return s.deliveries(`WHERE item_id=? ORDER BY created_at`, itemID)
 }
 
-// DeliverySent records a send attempt by method, and returns the status the
-// delivery had ("dropped": it was withdrawn while on its way, and went out
-// all the same; it's sent now, and no undo brings it back).
-func (s *Store) DeliverySent(id, method string) (was string, err error) {
+// DeliverySent records a send attempt by method. It reports whether the
+// human's close had withdrawn the delivery while it was on its way: it went
+// out all the same (it's sent now, and no undo brings it back).
+func (s *Store) DeliverySent(id, method string) (withdrawn bool, err error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	defer tx.Rollback()
-	tx.QueryRow(`SELECT status FROM deliveries WHERE id=?`, id).Scan(&was)
-	if _, err := tx.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='', withdrawn_by=0 WHERE id=?`, method, now(), id); err != nil {
-		return "", err
+	var was string
+	var by int64
+	tx.QueryRow(`SELECT status, withdrawn_by FROM deliveries WHERE id=?`, id).Scan(&was, &by)
+	// One its receipt confirmed meanwhile stays confirmed.
+	if _, err := tx.Exec(`UPDATE deliveries SET status=CASE WHEN status='confirmed' THEN 'confirmed' ELSE 'sent' END, method=?, sent_at=?, attempts=attempts+1, error='', withdrawn_by=0 WHERE id=?`, method, now(), id); err != nil {
+		return false, err
 	}
-	return was, tx.Commit()
+	return by != 0 && (was == "dropped" || was == "confirmed"), tx.Commit()
 }
 
 // DeliveryStatus is a delivery's status ("" if there's none).
