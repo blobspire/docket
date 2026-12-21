@@ -299,6 +299,31 @@ var Active = []string{"maybe", "open", "snoozed", "answered"}
 type Store struct {
 	DB   *sql.DB
 	path string
+	// logged, when set (Logging), collects the ids of the decisions this
+	// handle logs.
+	logged *[]int64
+}
+
+// Logging is a handle on the same database that appends the id of every
+// decision it logs to sink, so a caller learns which decision its own call
+// made (another request may log one on the same item at the same moment).
+func (s *Store) Logging(sink *[]int64) *Store {
+	return &Store{DB: s.DB, path: s.path, logged: sink}
+}
+
+// logDecision runs the INSERT INTO decisions q and notes the new row's id
+// for Logging.
+func (s *Store) logDecision(tx *sql.Tx, q string, args ...any) error {
+	res, err := tx.Exec(q, args...)
+	if err != nil {
+		return err
+	}
+	if s.logged != nil {
+		if id, err := res.LastInsertId(); err == nil {
+			*s.logged = append(*s.logged, id)
+		}
+	}
+	return nil
 }
 
 // Path is the database file.
@@ -1149,7 +1174,7 @@ func (s *Store) SetStatusWith(id, status, resolution, action, answer string) err
 		return err
 	}
 	if action != "" {
-		if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,?,?,?)`, id, t, action, answer, prev); err != nil {
+		if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,?,?,?)`, id, t, action, answer, prev); err != nil {
 			return err
 		}
 	}
@@ -1204,7 +1229,7 @@ func (s *Store) SetAnswer(id, answer, action string) error {
 	if _, err := tx.Exec(`UPDATE items SET status='answered', answer=?, answered_at=?, updated_at=? WHERE id=?`, answer, t, t, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,?,?,?)`, id, t, action, answer, prev); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,?,?,?)`, id, t, action, answer, prev); err != nil {
 		return err
 	}
 	return tx.Commit()

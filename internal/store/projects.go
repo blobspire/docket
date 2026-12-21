@@ -481,7 +481,7 @@ func (s *Store) Reclassify(id, project, urgency string) error {
 		return err
 	}
 	b, _ := json.Marshal(prev)
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'reclassify',?,?)`, id, t, string(b), status); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'reclassify',?,?)`, id, t, string(b), status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -679,7 +679,7 @@ func (s *Store) Reopen(id string) error {
 		}
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, prev_status) VALUES (?,?,'reopen',?)`, id, t, prev); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, prev_status) VALUES (?,?,'reopen',?)`, id, t, prev); err != nil {
 		return err
 	}
 	return tx.Commit()

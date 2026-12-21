@@ -869,8 +869,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Until = t
 	}
-	before, _, _, _ := s.st.TopDecision(id)
-	err := s.Decide(id, a)
+	did, err := s.DecideLogged(id, a)
 	if r.Header.Get("X-Requested-With") == "fetch" {
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
@@ -886,7 +885,7 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		// and nothing else (another tab may have acted since).
 		// Nothing logged (a move to where it already is): nothing to undo.
 		decision := ""
-		if did, _, _, _ := s.st.TopDecision(id); did != before && did != 0 {
+		if did != 0 {
 			decision = strconv.FormatInt(did, 10)
 		}
 		json.NewEncoder(w).Encode(map[string]string{"ok": "1", "decision": decision})

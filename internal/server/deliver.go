@@ -56,16 +56,28 @@ func (e changedError) Error() string { return e.msg }
 // hear about it, queues a delivery to the session that filed it. docket only
 // relays decisions the human actually made here; it never decides itself.
 func (s *Server) Decide(id string, a Action) error {
+	_, err := s.DecideLogged(id, a)
+	return err
+}
+
+// DecideLogged is Decide, and also returns the id of the last decision it
+// logged (0: none), so the page's Undo takes back this action and no other.
+func (s *Server) DecideLogged(id string, a Action) (int64, error) {
 	before, _, _ := s.st.GetItem(id)
-	err := s.decide(id, a)
+	var logged []int64
+	err := s.decide(s.st.Logging(&logged), id, a)
 	if err == nil && before.ID != "" {
 		s.ideaDecided(before, a)  // a proposal's idea follows what was decided
 		s.emailDecided(before, a) // and an email reply's thread does too
 	}
-	return err
+	if err != nil || len(logged) == 0 {
+		return 0, err
+	}
+	return logged[len(logged)-1], nil
 }
 
-func (s *Server) decide(id string, a Action) error {
+// decide applies a. st is the store handle that logs its decisions.
+func (s *Server) decide(st *store.Store, id string, a Action) error {
 	it, ok, err := s.st.GetItem(id)
 	if err != nil {
 		return err
@@ -93,7 +105,7 @@ func (s *Server) decide(id string, a Action) error {
 	switch it.Status {
 	case "done", "dismissed", "expired":
 		if a.Kind == "reopen" {
-			return s.reopen(it)
+			return s.reopen(st, it)
 		}
 		if a.Kind != "undo" && a.Kind != "stash" && a.Kind != "unstash" {
 			return errors.New("this item is already closed; reopen it to act on it again")
@@ -139,10 +151,10 @@ func (s *Server) decide(id string, a Action) error {
 		// condition clears.
 		// The same goes for a machine whose login is still failing.
 		if a.Kind == "dismiss" && (it.Source == ingest.SrcWatchdog || it.Source == ingest.SrcFailure) && it.Kind != "rule" {
-			return s.st.Snooze(id, time.Now().Add(24*time.Hour).Unix())
+			return st.Snooze(id, time.Now().Add(24*time.Hour).Unix())
 		}
 		status := map[string]string{"done": "done", "dismiss": "dismissed"}[a.Kind]
-		if err := s.st.SetStatus(id, status, a.Text, a.Kind); err != nil {
+		if err := st.SetStatus(id, status, a.Text, a.Kind); err != nil {
 			return err
 		}
 		if a.Kind == "done" {
@@ -156,19 +168,19 @@ func (s *Server) decide(id string, a Action) error {
 		if (it.Source == ingest.SrcWatchdog || it.Source == ingest.SrcFailure) && !closedStatus(it.Status) {
 			return errors.New("docket closes this itself once it clears; snooze or dismiss it instead")
 		}
-		closed, err := s.st.Stash(id)
+		closed, err := st.Stash(id)
 		if err != nil || !closed {
 			return err
 		}
 		return s.tellDone(it, "")
 	case "unstash":
-		return s.st.Unstash(id, true)
+		return st.Unstash(id, true)
 	case "noise":
-		return s.noise(it, strings.TrimSpace(a.Text))
+		return s.noise(st, it, strings.TrimSpace(a.Text))
 	case "snooze":
-		return s.st.Snooze(id, a.Until.Unix())
+		return st.Snooze(id, a.Until.Unix())
 	case "reopen":
-		return s.reopen(it)
+		return s.reopen(st, it)
 	case "reclassify":
 		p, u := store.Slug(a.Project), a.Urgency
 		if _, ok := urgencyRank[u]; u != "" && !ok {
@@ -186,7 +198,7 @@ func (s *Server) decide(id string, a Action) error {
 		if p != "" {
 			s.st.EnsureProject(p, "")
 		}
-		return s.st.Reclassify(id, p, u)
+		return st.Reclassify(id, p, u)
 	case "undo":
 		// What the decision being undone already told the agent.
 		_, _, _, dts := s.st.TopDecision(id)
@@ -236,7 +248,7 @@ func (s *Server) decide(id string, a Action) error {
 	}
 
 	if it.Kind == "rule" {
-		return s.decideRule(it, a)
+		return s.decideRule(st, it, a)
 	}
 
 	// A work proposal docket filed from an email has no session behind it:
@@ -248,9 +260,9 @@ func (s *Server) decide(id string, a Action) error {
 			if a.Option < 0 || a.Option >= len(it.Options) {
 				return errors.New("no such option")
 			}
-			return s.st.SetAnswer(id, "Chose: "+it.Options[a.Option]+"."+comment(a.Text), "choose")
+			return st.SetAnswer(id, "Chose: "+it.Options[a.Option]+"."+comment(a.Text), "choose")
 		case "approve":
-			return s.st.SetAnswer(id, "Approved."+comment(a.Text), "approve")
+			return st.SetAnswer(id, "Approved."+comment(a.Text), "approve")
 		}
 		return errors.New("choose Build it or Save for later")
 	}
@@ -285,7 +297,7 @@ func (s *Server) decide(id string, a Action) error {
 	default:
 		return fmt.Errorf("unknown action %q", a.Kind)
 	}
-	if err := s.st.SetAnswer(id, answer, logged); err != nil {
+	if err := st.SetAnswer(id, answer, logged); err != nil {
 		return err
 	}
 	return s.queue(it, fmt.Sprintf("%s's answer to %q %s %s", s.cfg.Person, it.Title, store.AnswerMark, answer), "answer")
@@ -344,7 +356,7 @@ func comment(t string) string {
 // it was closed. A close the human made here is undone, with everything it
 // set off (a queued "marked done", a noise mark and its note, an expiry, a
 // rule's approval); one an agent or docket made is reopened.
-func (s *Server) reopen(it store.Item) error {
+func (s *Server) reopen(st *store.Store, it store.Item) error {
 	stashed, undid := it.StashedAt > 0, false
 	// Peel the Stash off the top of the log, one undo at a time, so each
 	// restores what it changed: a Remove, a stash that only kept the item, or
@@ -380,7 +392,7 @@ func (s *Server) reopen(it store.Item) error {
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
 		return s.Decide(it.ID, Action{Kind: "undo", Decision: did})
 	}
-	if err := s.st.Reopen(it.ID); err != nil {
+	if err := st.Reopen(it.ID); err != nil {
 		return err
 	}
 	// The agent closed it; the human says it still needs something.
@@ -432,7 +444,7 @@ func (s *Server) tellDone(it store.Item, note string) error {
 // queue, the note goes to the agent that filed it (only if that session is
 // still running, and without waking it), and every agent sees it in the
 // feedback section of rules.md from then on.
-func (s *Server) noise(it store.Item, note string) error {
+func (s *Server) noise(st *store.Store, it store.Item, note string) error {
 	progress := it.Status == store.StatusLogged
 	if it.Status != "open" && it.Status != "snoozed" && it.Status != "answered" && it.Status != "maybe" && !progress {
 		return errors.New("this item is already closed")
@@ -441,7 +453,7 @@ func (s *Server) noise(it store.Item, note string) error {
 	if note != "" {
 		res += ": " + note
 	}
-	if err := s.st.SetStatusWith(it.ID, "dismissed", res, "noise", note); err != nil {
+	if err := st.SetStatusWith(it.ID, "dismissed", res, "noise", note); err != nil {
 		return err
 	}
 	s.rulesChanged()
