@@ -42,3 +42,30 @@ func TestReplayFollowsServerRecordOrder(t *testing.T) {
 		t.Fatal("an older docket's filing replayed after a newer closing")
 	}
 }
+
+// Review round 1: an overlay the previous release wrote (filings without a
+// record id, every entry numbered by seq) replays in its seq order after
+// the upgrade, ahead of this release's entries.
+func TestOlderOverlayKeepsItsOrder(t *testing.T) {
+	now := time.Now().Unix()
+	ids := func(o Overlay) []string {
+		var out []string
+		for _, it := range (Context{}).Merged(o).Open {
+			out = append(out, it.ID)
+		}
+		return out
+	}
+	// The old binary: file --key ci, done --key ci, file --key ci again.
+	o := Overlay{
+		Filed:  []Item{{ID: "dk-old00001", Key: "ci", Project: "p", CreatedAt: now, Seq: 1}, {ID: "dk-old00002", Key: "ci", Project: "p", CreatedAt: now, Seq: 3}},
+		Closed: []Closed{{Key: "ci", Project: "p", RecordID: "01ZZZZ", At: now, Seq: 2}},
+	}
+	if got := ids(o); len(got) != 1 || got[0] != "dk-old00002" {
+		t.Fatalf("an older docket's file, done, file: open = %v, want dk-old00002", got)
+	}
+	// This release then closes it: by record id, after all of those.
+	o.Closed = append(o.Closed, Closed{ID: "dk-old00002", RecordID: "01AAAA", At: now})
+	if got := ids(o); len(got) != 0 {
+		t.Fatalf("closed after the upgrade: open = %v", got)
+	}
+}

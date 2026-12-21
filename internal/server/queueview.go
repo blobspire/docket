@@ -201,6 +201,16 @@ func (v itemView) Answered() (verb, what string) {
 	return verb, what
 }
 
+// StashNote is what a stashed item's banner says of a close since the
+// stash: one the agent made after the human stashed it while it waited on
+// the agent ("" otherwise).
+func (v itemView) StashNote() string {
+	if !v.Closed() || v.LastAction != store.StashKept {
+		return ""
+	}
+	return v.ClosedHow()
+}
+
 // AnswerNote is the note the human typed with a choice, an approval or a
 // decline ("" if none).
 func (v itemView) AnswerNote() string {
@@ -214,10 +224,15 @@ func (v itemView) answerParts() (verb, what, note string) {
 	case a == "":
 		return "", "", ""
 	case strings.HasPrefix(a, "Chose: "):
+		// The longest option that fits: "v1.2" is a prefix of "v1.2.1".
+		best, note := "", ""
 		for _, o := range v.Options {
-			if rest, ok := strings.CutPrefix(a, "Chose: "+o+"."); ok {
-				return "You chose", o, strings.TrimSpace(rest)
+			if rest, ok := strings.CutPrefix(a, "Chose: "+o+"."); ok && len(o) >= len(best) {
+				best, note = o, strings.TrimSpace(rest)
 			}
+		}
+		if best != "" {
+			return "You chose", best, note
 		}
 		return "You chose", strings.TrimSuffix(strings.TrimPrefix(a, "Chose: "), "."), ""
 	case strings.HasPrefix(a, "Approved."):
@@ -274,6 +289,9 @@ func (v itemView) closedHow(res string) string {
 		}
 		if n := v.AnswerNote(); n != "" {
 			verb += ", with the note “" + n + "”"
+		}
+		if v.Delivery.Status == "dropped" && v.Delivery.CreatedAt >= v.AnsweredAt {
+			verb += " (it never went out)"
 		}
 		if v.Status == "done" && res != "" && res != "resolved by the agent" && res != "Stashed" {
 			verb += "; the agent closed it: " + res
@@ -445,10 +463,7 @@ func (s *Server) rows(rs []Ranked, list string, showProject bool, projects []str
 		ids[i] = r.ID
 	}
 	ev := s.st.EvidenceFor(ids)
-	var ds map[string]store.Delivery
-	if list == "docket" {
-		ds = s.st.LatestDeliveries(ids)
-	}
+	ds := s.st.LatestDeliveries(ids) // a closed item's too: one that never went out says so
 	var last map[string]string
 	if list != "docket" {
 		last = s.st.LastDecisions(ids)

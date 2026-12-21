@@ -154,11 +154,12 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 			return st.Snooze(id, time.Now().Add(24*time.Hour).Unix())
 		}
 		status := map[string]string{"done": "done", "dismiss": "dismissed"}[a.Kind]
+		handed, reached := s.handOffState(it)
 		if err := st.SetStatus(id, status, a.Text, a.Kind); err != nil {
 			return err
 		}
-		if handedOff(it) {
-			return s.closeHandOff(it, a, st.LastLogged())
+		if handed {
+			return s.closeHandOff(it, a.Kind, a.Text, st.LastLogged(), reached)
 		}
 		if a.Kind == "done" {
 			return s.tellDone(it, a.Text)
@@ -177,7 +178,12 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 		}
 		return s.tellDone(it, "")
 	case "unstash":
-		return st.Unstash(id, true)
+		// Remove closes it too: a hand-off it closes is closed as Done is.
+		handed, reached := s.handOffState(it)
+		if err := st.Unstash(id, true); err != nil || !handed {
+			return err
+		}
+		return s.closeHandOff(it, "done", "", st.LastLogged(), reached)
 	case "noise":
 		return s.noise(st, it, strings.TrimSpace(a.Text))
 	case "snooze":
@@ -231,17 +237,18 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 		}
 		if action == "noise" {
 			s.rulesChanged()
-			if sentNoise {
+			if sentNoise && !sentDone {
 				if now, _, _ := s.st.GetItem(id); now.Status == store.StatusLogged {
 					return s.notifyQuietly(it, fmt.Sprintf("%s took back the \"not worth my time\" on your progress entry %q: it's back on the timeline.", s.cfg.Person, it.Title), "note")
 				}
 				return s.notifyQuietly(it, fmt.Sprintf("%s took back the \"not worth my time\" on %q: it's open again.", s.cfg.Person, it.Title), "note")
 			}
 		}
-		if action == "done" || action == "dismiss" {
+		closes := action == "done" || action == "dismiss" || action == "noise" || action == "unstash"
+		if closes {
 			s.kickDeliver() // a hand-off the close withdrew goes out after all
 		}
-		if (action == "done" || action == "dismiss" || action == "stash") && sentDone {
+		if (closes || action == "stash") && sentDone {
 			now, _, _ := s.st.GetItem(id)
 			if now.Status == "open" {
 				msg := fmt.Sprintf("%s reopened %q: it isn't done after all, and it's open again.", s.cfg.Person, it.Title)
@@ -250,7 +257,7 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 				}
 				return s.notifyQuietly(it, msg, "note")
 			}
-			if handedOff(now) { // the hand-off stands again
+			if handed, _ := s.handOffState(now); handed { // the hand-off stands again
 				return s.queue(it, fmt.Sprintf("%s took that back: %q is handed back to you after all, so carry on with it, and close it with docket done when you're through.", s.cfg.Person, it.Title), "note")
 			}
 		}
@@ -342,40 +349,73 @@ func (s *Server) handOffText(it store.Item, note string) string {
 		handOffMark, how, p, within, p, it.ID)
 }
 
-// handedOff reports an item whose latest answer hands it back to its agent,
-// on its way or delivered.
-func handedOff(it store.Item) bool {
-	return (it.Status == "answered" || it.Status == "delivered") && strings.HasPrefix(it.Answer, handOffMark)
+// handOffState reports whether an item waiting on its agent was handed
+// back to it (a hand-off on its way or delivered, whatever was said after
+// it), and whether a hand-off reached, or may have reached, the agent.
+func (s *Server) handOffState(it store.Item) (handed, reached bool) {
+	if it.Status != "answered" && it.Status != "delivered" {
+		return false, false
+	}
+	ds, _ := s.st.ItemDeliveries(it.ID)
+	for _, d := range ds {
+		if d.Kind != "answer" || !strings.Contains(d.Text, handOffMark) {
+			continue
+		}
+		switch d.Status {
+		case "pending":
+			handed = true
+		case "sent", "confirmed":
+			handed, reached = true, true
+		}
+	}
+	return handed, reached
 }
 
 // closeHandOff is the human closing a task they had handed back to its
-// agent (Done: they did it themselves; Dismiss: it isn't wanted). A hand-off
-// still on its way is withdrawn, and undoing the close (decision did) sends
-// it after all. An agent that has it, or may have it, is told at once to
-// stop.
-func (s *Server) closeHandOff(it store.Item, a Action, did int64) error {
+// agent (done: they did it themselves; dismiss or noise: it isn't wanted).
+// What's still on its way to the agent is withdrawn, and undoing the close
+// (decision did) sends it after all. An agent that has, or may have, the
+// hand-off is told at once to stop, unless its session has ended since.
+func (s *Server) closeHandOff(it store.Item, kind, note string, did int64, reached bool) error {
 	if err := s.st.WithdrawAnswers(it.ID, did, "the item was closed before it went out"); err != nil {
 		return err
-	}
-	reached := false
-	ds, _ := s.st.ItemDeliveries(it.ID)
-	for _, d := range ds {
-		if d.Kind == "answer" && (d.Status == "sent" || d.Status == "confirmed") && d.CreatedAt >= it.AnsweredAt {
-			reached = true
-		}
 	}
 	if !reached {
 		return nil
 	}
+	if sess, ok, _ := s.st.GetSession(it.SessionID); ok && sess.State == "ended" {
+		return nil // nothing is working on it; resuming it to say so would waste a turn
+	}
+	return s.queue(it, s.stopText(it, kind, note), "done")
+}
+
+// stopText tells an agent that the task handed back to it was closed.
+func (s *Server) stopText(it store.Item, kind, note string) string {
 	p := s.cfg.Person
 	msg := fmt.Sprintf("%s %s %q, which they had handed back to you: they've done it themselves. Stop working on it, and don't redo any of it; there's nothing to close.", p, doneMark, it.Title)
-	if a.Kind == "dismiss" {
+	if kind != "done" {
 		msg = fmt.Sprintf("%s dismissed %q, which they had handed back to you: they don't want it done. Stop working on it; there's nothing to close. If you already changed something for it, tell them what.", p, it.Title)
 	}
-	if n := strings.TrimSpace(a.Text); n != "" {
+	if n := strings.TrimSpace(note); n != "" {
 		msg += " Their note: " + n
 	}
-	return s.queue(it, msg, "done")
+	return msg
+}
+
+// markSent records that d went out by method. One withdrawn meanwhile (the
+// deliverer had it in hand when the item was closed) went out all the same:
+// if it was a hand-off, the agent is told to stop, as the close would have.
+func (s *Server) markSent(d store.Delivery, method string) {
+	was, err := s.st.DeliverySent(d.ID, method)
+	if err != nil || was != "dropped" || d.Kind != "answer" || !strings.Contains(d.Text, handOffMark) {
+		return
+	}
+	it, ok, _ := s.st.GetItem(d.ItemID)
+	if !ok || !closedStatus(it.Status) {
+		return
+	}
+	_, kind, _, _ := s.st.TopDecision(it.ID)
+	s.queue(it, s.stopText(it, kind, ""), "done")
 }
 
 // handOffNote is the human's note in a hand-off's answer, if they typed one.
@@ -499,12 +539,18 @@ func (s *Server) noise(st *store.Store, it store.Item, note string) error {
 	if note != "" {
 		res += ": " + note
 	}
+	handed, reached := s.handOffState(it)
 	if err := st.SetStatusWith(it.ID, "dismissed", res, "noise", note); err != nil {
 		return err
 	}
 	s.rulesChanged()
 	if it.SessionID == "" || it.Source != ingest.SrcCLI {
 		return nil
+	}
+	if handed { // a task handed back to it: it mustn't go on with it
+		if err := s.closeHandOff(it, "noise", "", st.LastLogged(), reached); err != nil {
+			return err
+		}
 	}
 	msg := fmt.Sprintf("%s marked your docket item %q as not worth their time", s.cfg.Person, it.Title)
 	if note != "" {
@@ -720,6 +766,11 @@ const (
 )
 
 func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
+	// The pass read it a while ago (a slow machine may have gone first): an
+	// undo or a close may have withdrawn it since.
+	if !retry && s.st.DeliveryStatus(d.ID) != "pending" {
+		return
+	}
 	m, ok := s.cfg.Machine(d.Machine)
 	if !ok {
 		if d.LiveOnly {
@@ -783,7 +834,7 @@ func (s *Server) mailbox(ctx context.Context, m Machine, d store.Delivery) {
 		s.st.DeliveryFailed(d.ID, err.Error())
 		return
 	}
-	s.st.DeliverySent(d.ID, "mailbox")
+	s.markSent(d, "mailbox")
 }
 
 func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
@@ -793,7 +844,7 @@ func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d sto
 		s.st.DeliveryFailed(d.ID, err.Error())
 		return
 	}
-	s.st.DeliverySent(d.ID, "tmux")
+	s.markSent(d, "tmux")
 }
 
 // resume restarts a finished session in tmux with the answer as its prompt.
@@ -859,6 +910,6 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 		s.st.DeliveryFailed(d.ID, err.Error())
 		return
 	}
-	s.st.DeliverySent(d.ID, "resume")
+	s.markSent(d, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }

@@ -83,7 +83,7 @@ func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 		{ID: "dk-cwa", Key: "ci", Project: "clok", SessionID: "s2", CreatedAt: now - 30},
 	}}
 	// Resolved from the folder (woodside), not typed: the server closes woodside's.
-	tgt, ok := c.KeyTarget("ci", "woodside", false, "s9")
+	tgt, ok := c.KeyTarget("ci", "woodside", false, "s9", "")
 	if !ok || tgt.ID != "dk-win" {
 		t.Fatalf("target = %+v %v", tgt, ok)
 	}
@@ -97,7 +97,7 @@ func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 		t.Fatalf("after the server applied it, open = %+v", m.Open)
 	}
 	// An explicit project with no match there hides nothing elsewhere.
-	if _, ok := c.KeyTarget("ci", "journal", true, "s1"); ok {
+	if _, ok := c.KeyTarget("ci", "journal", true, "s1", ""); ok {
 		t.Fatal("an explicit project fell back to another project's item")
 	}
 }

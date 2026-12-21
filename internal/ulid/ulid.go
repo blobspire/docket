@@ -12,10 +12,11 @@ import (
 
 const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// New returns a ULID for time t. Two made in the same millisecond by this
-// process sort in the order they were made (the second's random part is the
-// first's plus one), so records a process writes one after another are
-// applied in that order.
+// New returns a ULID for time t. Two made one after the other in the same
+// millisecond (on one goroutine) sort in that order: the second's random
+// part is the first's plus one, so the records a docket command writes in
+// turn are applied in turn. Its random part can be guessed from the last
+// one: use Fresh for an id that must not be.
 func New(t time.Time) string {
 	var b [16]byte
 	ms := uint64(t.UnixMilli())

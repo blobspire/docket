@@ -140,6 +140,13 @@ type Item struct {
 	UpdatedAt int64    `json:"updated_at,omitempty"` // Delivered only: when its answer arrived
 	Aliases   []string `json:"aliases,omitempty"`    // other ids agents were told for it (re-filings)
 	Record    string   `json:"record,omitempty"`     // overlay only: the filing's record id
+	// Seq is an older docket's place for an overlay entry (before record
+	// ids ordered them): read, never written.
+	Seq int64 `json:"seq,omitempty"`
+	// Delivered only: the folder it was filed from, and whether the session
+	// that filed it has ended (docket done --key with no project).
+	Dir   string `json:"dir,omitempty"`
+	Ended bool   `json:"ended,omitempty"`
 }
 
 // Path is ~/.docket/context.json.
@@ -251,6 +258,7 @@ type Closed struct {
 	Project  string `json:"project,omitempty"`
 	RecordID string `json:"record"` // the done record; once seen, the server's copy is the truth
 	At       int64  `json:"at"`
+	Seq      int64  `json:"seq,omitempty"` // an older docket's order (Item.Seq)
 }
 
 // Retention is how long overlay entries count. It is shorter than the window
@@ -394,6 +402,7 @@ func (c Context) Merged(o Overlay) Context {
 	}
 	type event struct {
 		rec     string // its record's id
+		seq     int64  // an older docket's order
 		at      int64
 		filing  *Item
 		closing *Closed
@@ -402,26 +411,39 @@ func (c Context) Merged(o Overlay) Context {
 	for i := range o.Filed {
 		it := &o.Filed[i]
 		if it.CreatedAt >= cut && !seen[it.ID] && !have[it.ID] {
-			events = append(events, event{rec: it.Record, at: it.CreatedAt, filing: it})
+			events = append(events, event{rec: it.Record, seq: it.Seq, at: it.CreatedAt, filing: it})
 		}
 	}
 	for i := range o.Closed {
 		x := &o.Closed[i]
 		if x.At >= cut && (x.RecordID == "" || !seen[x.RecordID]) {
-			events = append(events, event{rec: x.RecordID, at: x.At, closing: x})
+			events = append(events, event{rec: x.RecordID, seq: x.Seq, at: x.At, closing: x})
 		}
 	}
 	// In the order the server applies them: by record id (a ULID, so in
 	// the order they were made, whichever docket process wrote its entry
-	// here first). An older docket's filings (no record id) came first;
-	// among themselves, by time, a filing before a closing in the same
-	// second.
+	// here first). Older dockets' entries came before any of this one's:
+	// first those with neither (by time, a filing before a closing in the
+	// same second), then those numbered in the order they were written
+	// (seq; their filings had no record id).
+	era := func(e event) int {
+		switch {
+		case e.seq > 0:
+			return 1
+		case e.rec == "":
+			return 0
+		}
+		return 2
+	}
 	sort.SliceStable(events, func(a, b int) bool {
 		ea, eb := events[a], events[b]
-		if (ea.rec == "") != (eb.rec == "") {
-			return ea.rec == ""
+		if era(ea) != era(eb) {
+			return era(ea) < era(eb)
 		}
-		if ea.rec != eb.rec {
+		if ea.seq != eb.seq {
+			return ea.seq < eb.seq
+		}
+		if era(ea) == 2 && ea.rec != eb.rec {
 			return ea.rec < eb.rec
 		}
 		if ea.at != eb.at {
@@ -472,11 +494,25 @@ func (c Context) Merged(o Overlay) Context {
 	var open []Item
 	for _, e := range entries {
 		if !e.gone {
-			e.Item.Record = ""
+			e.Item.Record, e.Item.Seq = "", 0
 			open = append(open, e.Item)
 		}
 	}
 	out.Open = open
+	// A delivered item this machine closed since (by id: KeyTarget found
+	// it) isn't a target any more.
+	out.Delivered = nil
+	for _, it := range c.Delivered {
+		closed := false
+		for _, ev := range events {
+			if ev.closing != nil && ev.closing.ID != "" && ev.closing.ID == it.ID {
+				closed = true
+			}
+		}
+		if !closed {
+			out.Delivered = append(out.Delivered, it)
+		}
+	}
 	return out
 }
 
@@ -507,9 +543,10 @@ func (c Context) HasDir(dir string) bool {
 // session's delivered one (the project's, then, unless it was named, any);
 // the machine's delivered one in the project from the last week; unless
 // the project was named,
-// the machine's newest open one. A delivered target isn't in Open, so
-// docket list hides nothing for it.
-func (c Context) KeyTarget(k, project string, explicit bool, session string) (Item, bool) {
+// the machine's newest open one; with no project, the one delivered item
+// with the key filed from dir by a session that has ended. A delivered
+// target isn't in Open, so docket list hides nothing for it.
+func (c Context) KeyTarget(k, project string, explicit bool, session, dir string) (Item, bool) {
 	// newest picks as the server's queries order: the latest time, then
 	// the higher id.
 	newest := func(items []Item, at func(Item) int64, ok func(Item) bool) (Item, bool) {
@@ -560,7 +597,24 @@ func (c Context) KeyTarget(k, project string, explicit bool, session string) (It
 	if explicit {
 		return Item{}, false
 	}
-	return newest(c.Open, created, func(Item) bool { return true })
+	if it, ok := newest(c.Open, created, func(Item) bool { return true }); ok {
+		return it, true
+	}
+	// No project at all: the one delivered item with the key filed from
+	// this folder by a session that has ended.
+	if project != "" || dir == "" {
+		return Item{}, false
+	}
+	var match []Item
+	for _, it := range c.Delivered {
+		if it.Key == k && it.Dir == dir && it.Ended && it.UpdatedAt >= week {
+			match = append(match, it)
+		}
+	}
+	if len(match) != 1 {
+		return Item{}, false
+	}
+	return match[0], true
 }
 
 // MatchID finds the peers an address names by id alone: a [ref] or a bare

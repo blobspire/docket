@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -479,7 +480,7 @@ func TestKeyTargetMatchesTheServer(t *testing.T) {
 		for _, id := range order {
 			sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s1", Item: &record.Item{ID: id, Kind: "ask", Title: id, Project: proj[id], Explicit: true, Key: "ci"}}, at)
 		}
-		local, ok := machineContext(t, e).KeyTarget("ci", "zzz", false, "s1")
+		local, ok := machineContext(t, e).KeyTarget("ci", "zzz", false, "s1", "")
 		sendAt(t, e, record.Record{Event: "cli.done", SessionID: "s1", Done: &record.Done{Key: "ci", Project: "zzz"}}, at.Add(time.Second))
 		if !ok || statusOf(e, local.ID) != "done" {
 			t.Errorf("filed in order %v: docket list hides %q, but the server left it %s", order, local.ID, statusOf(e, local.ID))
@@ -499,7 +500,7 @@ func TestKeyTargetMatchesTheServer(t *testing.T) {
 		project  string
 		explicit bool
 	}{{"pa", false}, {"", false}, {"pa", true}} {
-		local, ok := c.KeyTarget("ci", tc.project, tc.explicit, "s1")
+		local, ok := c.KeyTarget("ci", tc.project, tc.explicit, "s1", "")
 		if !ok || local.ID != "dk-mine0001" {
 			t.Errorf("done --key ci (project %q, explicit %v) from s1: KeyTarget %q %v, want its own delivered dk-mine0001", tc.project, tc.explicit, local.ID, ok)
 		}
@@ -508,4 +509,304 @@ func TestKeyTargetMatchesTheServer(t *testing.T) {
 	if m, o := statusOf(e, "dk-mine0001"), statusOf(e, "dk-other001"); m != "done" || o != "open" {
 		t.Fatalf("server: mine %s, other %s", m, o)
 	}
+}
+
+func liveSession(e *env, sid string) {
+	e.s.st.PatchSession(sid, store.SessionPatch{Machine: store.Str("box"), State: store.Str("idle"), HasPlugin: store.Bool(true), Cwd: store.Str("/w")})
+}
+
+// Review round 1: every way the human closes a handed-back task handles
+// the hand-off as Done does: Remove from the Stash, "not worth my time", a
+// close after a follow-up, and one the deliverer had in hand. A stop isn't
+// sent to a session that has ended.
+func TestEveryCloseOfAHandOffHandlesIt(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	liveSession(e, "s")
+	handOff := func(id string, deliver bool) {
+		t.Helper()
+		st.UpsertItem(store.Item{ID: id, Kind: "human_task", Title: "Restart " + id, Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
+		if err := e.s.Decide(id, Action{Kind: "handoff"}); err != nil {
+			t.Fatal(err)
+		}
+		if deliver {
+			confirmAnswer(t, e, id)
+		}
+	}
+	stops := func(id string) int { return len(deliveriesOf(t, e, id, "done", "")) }
+	pendingAnswers := func(id string) int { return len(deliveriesOf(t, e, id, "answer", "pending")) }
+
+	// Remove from the Stash: withdraws one on its way, stops one delivered.
+	handOff("dk-cl000001", false)
+	e.s.Decide("dk-cl000001", Action{Kind: "stash"})
+	if err := e.s.Decide("dk-cl000001", Action{Kind: "unstash"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pendingAnswers("dk-cl000001"); n != 0 {
+		t.Errorf("Remove from the Stash left the hand-off on its way (%d)", n)
+	}
+	e.s.Decide("dk-cl000001", Action{Kind: "undo"})
+	if n := pendingAnswers("dk-cl000001"); n != 1 {
+		t.Errorf("undoing the Remove didn't put the hand-off back on its way (%d)", n)
+	}
+	handOff("dk-cl000002", true)
+	e.s.Decide("dk-cl000002", Action{Kind: "stash"})
+	e.s.Decide("dk-cl000002", Action{Kind: "unstash"})
+	if n := stops("dk-cl000002"); n != 1 {
+		t.Errorf("Remove from the Stash of a delivered hand-off: %d stop messages", n)
+	}
+	e.s.Decide("dk-cl000002", Action{Kind: "undo"})
+	if n := len(deliveriesOf(t, e, "dk-cl000002", "done", "pending")); n != 0 {
+		t.Errorf("undoing the Remove left its stop message on its way")
+	}
+
+	// Not worth my time, before it went out.
+	handOff("dk-cl000003", false)
+	if err := e.s.Decide("dk-cl000003", Action{Kind: "noise", Text: "never file this"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pendingAnswers("dk-cl000003"); n != 0 {
+		t.Errorf("not worth my time left the hand-off on its way (%d)", n)
+	}
+	e.s.Decide("dk-cl000003", Action{Kind: "undo"})
+	if n := pendingAnswers("dk-cl000003"); n != 1 {
+		t.Errorf("undoing it didn't put the hand-off back (%d)", n)
+	}
+
+	// ...after it went out (sent, not yet confirmed): the stop, and an undo
+	// takes the stop back.
+	handOff("dk-cl000008", false)
+	st.DeliverySent(deliveriesOf(t, e, "dk-cl000008", "answer", "pending")[0].ID, "mailbox")
+	if err := e.s.Decide("dk-cl000008", Action{Kind: "noise"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := stops("dk-cl000008"); n != 1 {
+		t.Errorf("not worth my time on a hand-off that went out: %d stop messages", n)
+	}
+	e.s.Decide("dk-cl000008", Action{Kind: "undo"})
+	if n := len(deliveriesOf(t, e, "dk-cl000008", "done", "pending")); n != 0 {
+		t.Errorf("undoing not worth my time left its stop message on its way")
+	}
+
+	// A follow-up after the hand-off reached the agent, then Done.
+	handOff("dk-cl000004", true)
+	if err := e.s.Decide("dk-cl000004", Action{Kind: "answer", Text: "also reboot the switch"}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.Decide("dk-cl000004", Action{Kind: "done", Text: "did both myself"})
+	if n, p := stops("dk-cl000004"), pendingAnswers("dk-cl000004"); n != 1 || p != 0 {
+		t.Errorf("Done after a follow-up on a delivered hand-off: %d stops, %d answers still on their way", n, p)
+	}
+
+	// The deliverer read it before the Done, and sends it after.
+	handOff("dk-cl000005", false)
+	var held store.Delivery
+	due, _ := st.DueDeliveries()
+	for _, d := range due {
+		if d.ItemID == "dk-cl000005" {
+			held = d
+		}
+	}
+	e.s.Decide("dk-cl000005", Action{Kind: "done"})
+	e.s.deliverOne(e.ctx, held, false)
+	if n := len(deliveriesOf(t, e, "dk-cl000005", "answer", "sent")); n != 0 {
+		t.Errorf("the deliverer sent a hand-off withdrawn while it held it")
+	}
+	// ...or it was already sending: then the agent is told to stop.
+	handOff("dk-cl000006", false)
+	ds := deliveriesOf(t, e, "dk-cl000006", "answer", "pending")
+	e.s.Decide("dk-cl000006", Action{Kind: "done"})
+	e.s.markSent(ds[0], "mailbox")
+	if n := stops("dk-cl000006"); n != 1 {
+		t.Errorf("a withdrawn hand-off that went out all the same: %d stop messages", n)
+	}
+
+	// The session that had it has ended: nothing to stop.
+	handOff("dk-cl000007", true)
+	st.PatchSession("s", store.SessionPatch{State: store.Str("ended")})
+	e.s.Decide("dk-cl000007", Action{Kind: "done"})
+	if n := stops("dk-cl000007"); n != 0 {
+		t.Errorf("a stop was queued for a session that has ended (%d): it would be resumed for nothing", n)
+	}
+}
+
+// Review round 1: the agent's note in answer to a Done is kept when the
+// human stashed or moved the item afterwards.
+func TestAgentNoteAfterDoneThenStash(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	liveSession(e, "s")
+	for _, then := range []Action{{Kind: "stash"}} {
+		id := "dk-nt0000" + then.Kind[:2]
+		st.UpsertItem(store.Item{ID: id, Kind: "human_task", Title: "Restart the router", Project: "w", SessionID: "s", Machine: "box", Source: "cli"})
+		e.s.Decide(id, Action{Kind: "handoff"})
+		confirmAnswer(t, e, id)
+		e.s.Decide(id, Action{Kind: "done", Text: "did it"})
+		if err := e.s.Decide(id, then); err != nil {
+			t.Fatal(err)
+		}
+		e.send(t, record.Record{Event: "cli.done", SessionID: "s", Done: &record.Done{ItemID: id, Note: "I had already changed the config"}}, ingest.Options{})
+		if it, _, _ := st.GetItem(id); it.AgentNote != "I had already changed the config" {
+			t.Errorf("Done, then %s: the agent's note is %q", then.Kind, it.AgentNote)
+		}
+	}
+}
+
+// Review round 1: the longest option that fits is the one chosen, and a
+// follow-up withdrawn before it went out says so.
+func TestAnsweredDetails(t *testing.T) {
+	for _, c := range []struct {
+		answer string
+		opts   []string
+		want   string
+	}{
+		{"Chose: Use v1.5.", []string{"Use v1", "Use v1.5"}, "You chose “Use v1.5”"},
+		{"Chose: v1.2.1. staging only", []string{"v1.2", "v1.2.1"}, "You chose “v1.2.1”, with the note “staging only”"},
+		{"Chose: Yes. But only on staging.", []string{"Yes", "Yes. But only on staging"}, "You chose “Yes. But only on staging”"},
+	} {
+		v := itemView{Ranked: Ranked{Item: store.Item{Status: "done", Answer: c.answer, Options: c.opts}}, LastAction: "choose"}
+		if got := v.ClosedHow(); got != c.want {
+			t.Errorf("%q: ClosedHow = %q, want %q", c.answer, got, c.want)
+		}
+	}
+
+	e := newEnv(t, "")
+	e.file(t, "s", record.Item{ID: "dk-fu000001", Kind: "ask", Title: "which?", Project: "w", Options: []string{"a", "b"}})
+	e.s.Decide("dk-fu000001", Action{Kind: "choose", Option: 0})
+	confirmAnswer(t, e, "dk-fu000001")
+	e.s.Decide("dk-fu000001", Action{Kind: "answer", Text: "actually use b"})
+	e.send(t, record.Record{Event: "cli.done", SessionID: "s", Done: &record.Done{ItemID: "dk-fu000001", Note: "done with a"}}, ingest.Options{})
+	it, _, _ := e.s.st.GetItem("dk-fu000001")
+	v := e.s.rows([]Ranked{{Item: it}}, "list", false, nil)[0]
+	if got := v.ClosedHow(); !strings.Contains(got, "(it never went out)") {
+		t.Errorf("ClosedHow = %q for a follow-up withdrawn when the agent closed (delivery %+v, answered at %d)", got, v.Delivery, it.AnsweredAt)
+	}
+}
+
+// Review round 1: a stashed item its agent closed since shows the agent's
+// close on its sheet, not the waiting answer.
+func TestStashedSheetShowsTheAgentsClose(t *testing.T) {
+	e := newEnv(t, "")
+	e.file(t, "s", record.Item{ID: "dk-ss000001", Kind: "ask", Title: "which GPU?", Project: "w", Options: []string{"A100", "H100"}})
+	e.s.Decide("dk-ss000001", Action{Kind: "choose", Option: 0, Text: "Friday only"})
+	confirmAnswer(t, e, "dk-ss000001")
+	e.s.Decide("dk-ss000001", Action{Kind: "stash"})
+	e.send(t, record.Record{Event: "cli.done", SessionID: "s", Done: &record.Done{ItemID: "dk-ss000001", Note: "booked the A100 for Friday"}}, ingest.Options{})
+	rec := httptest.NewRecorder()
+	e.s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/item/dk-ss000001", nil))
+	if body := rec.Body.String(); !strings.Contains(body, "the agent closed it: booked the A100 for Friday") {
+		t.Errorf("the stashed sheet doesn't show the agent's close")
+	}
+}
+
+// Review round 1: a session.started for a start meant for another machine
+// changes nothing (start ids are guessable from their neighbours).
+func TestStartResultOnlyFromItsMachine(t *testing.T) {
+	e := newEnv(t, "")
+	st := e.s.st
+	st.AddStart(store.Start{ID: "01START000000000000000LAP1", Machine: "laptop", Op: "start", Name: "idea-x"})
+	e.send(t, record.Record{Event: "session.started", Payload: json.RawMessage(`{"start_id":"01START000000000000000LAP1","ok":false,"error":"no"}`)}, ingest.Options{})
+	starts, _ := st.Starts("laptop", "")
+	if len(starts) != 1 || starts[0].Status != "pending" {
+		t.Fatalf("another machine's report changed the start: %+v", starts)
+	}
+}
+
+// Review round 1: docket done <progress id> --why still sends the note: it
+// answers the human's question about the entry.
+func TestProgressDoneWithANoteAnswersTheQuestion(t *testing.T) {
+	e := newEnv(t, "")
+	agent := getenv(map[string]string{"DOCKET_SESSION": "sess-p", "DOCKET_LEAD": ""})
+	var out bytes.Buffer
+	if err := cli.File("progress", []string{"Finished the parser", "--project", "p", "--new-project", "x"}, &out, agent); err != nil {
+		t.Fatal(err)
+	}
+	id := regexp.MustCompile(`dk-[a-z0-9]+`).FindString(out.String())
+	e.s.pull(e.ctx, e.m)
+	ingest.Process(e.s.st, 100)
+	if err := e.s.Decide(id, Action{Kind: "ask", Text: "which parser?"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range deliveriesOf(t, e, id, "ask", "") { // it reached the agent
+		e.s.st.ConfirmDelivery(d.Nonce)
+	}
+	out.Reset()
+	if err := cli.Done([]string{id, "--why", "the YAML one"}, &out, agent); err != nil {
+		t.Fatal(err)
+	}
+	e.s.pull(e.ctx, e.m)
+	ingest.Process(e.s.st, 100)
+	if asks, _ := e.s.st.UnansweredAsks(id); len(asks) != 0 {
+		t.Errorf("the note didn't answer the question: %d unanswered (printed %q)", len(asks), out.String())
+	}
+	if it, _, _ := e.s.st.GetItem(id); it.Status != store.StatusLogged {
+		t.Errorf("the progress entry is %s", it.Status)
+	}
+}
+
+// Review round 1: KeyTarget follows the server in the cases left over: a
+// done --key with no project (the folder fallback), a delivered item moved
+// to another project, a session's own delivered item over 30 days old (the
+// server no longer looks that far either), and a second done --key before
+// the next sync.
+func TestKeyTargetMatchesTheServerToo(t *testing.T) {
+	statusOf := func(e *env, id string) string { it, _, _ := e.s.st.GetItem(id); return it.Status }
+	delivered := func(e *env, sid, cwd, id, project, key string, at time.Time) {
+		t.Helper()
+		sendAt(t, e, record.Record{Event: "cli.file", SessionID: sid, Cwd: cwd, Item: &record.Item{ID: id, Kind: "ask", Title: id, Project: project, Explicit: true, Key: key, Options: []string{"y", "n"}}}, at)
+		e.s.Decide(id, Action{Kind: "choose", Option: 0})
+		confirmAnswer(t, e, id)
+	}
+	check := func(e *env, c agentctx.Context, key, project string, explicit bool, sid, cwd string) {
+		t.Helper()
+		local, ok := c.KeyTarget(key, project, explicit, sid, cwd)
+		before := map[string]string{}
+		for _, it := range append(append([]agentctx.Item{}, c.Open...), c.Delivered...) {
+			before[it.ID] = statusOf(e, it.ID)
+		}
+		sendAt(t, e, record.Record{Event: "cli.done", SessionID: sid, Cwd: cwd, Done: &record.Done{Key: key, Project: project, Explicit: explicit}}, time.Now())
+		closed := ""
+		for id, was := range before {
+			if was != "done" && statusOf(e, id) == "done" {
+				closed = id
+			}
+		}
+		if closed != local.ID || ok != (closed != "") {
+			t.Errorf("done --key %s (project %q, explicit %v) from %s in %q: KeyTarget %q %v, the server closed %q", key, project, explicit, sid, cwd, local.ID, ok, closed)
+		}
+	}
+	now := time.Now()
+
+	// No project: the folder fallback, for an ended session's item.
+	e := newEnv(t, "")
+	e.s.st.PatchSession("s-old", store.SessionPatch{State: store.Str("ended"), Machine: store.Str("box")})
+	delivered(e, "s-old", "/home/u", "dk-kt000001", "clok", "migrate", now.Add(-time.Hour))
+	check(e, machineContext(t, e), "migrate", "", false, "s-new", "/elsewhere")
+	check(e, machineContext(t, e), "migrate", "", false, "s-new", "/home/u")
+
+	// Moved to another project: the server goes by the project it was filed in.
+	e = newEnv(t, "")
+	e.s.st.EnsureProject("pb", "")
+	delivered(e, "s1", "", "dk-kt000002", "pa", "ci", now.Add(-time.Hour))
+	e.s.st.DB.Exec(`UPDATE items SET project='pb', pinned='project' WHERE id='dk-kt000002'`)
+	check(e, machineContext(t, e), "ci", "pb", true, "s2", "")
+	check(e, machineContext(t, e), "ci", "pa", true, "s2", "")
+
+	// The session's own delivered item, 40 days old, and another's open one.
+	e = newEnv(t, "")
+	delivered(e, "s1", "", "dk-kt000003", "pa", "ci", now.Add(-40*24*time.Hour))
+	e.s.st.DB.Exec(`UPDATE items SET updated_at=? WHERE id='dk-kt000003'`, now.Add(-40*24*time.Hour).Unix())
+	sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s2", Item: &record.Item{ID: "dk-kt000004", Kind: "ask", Title: "other", Project: "pb", Explicit: true, Key: "ci"}}, now.Add(-time.Minute))
+	check(e, machineContext(t, e), "ci", "", false, "s1", "")
+
+	// Two done --key ci before a sync: the second doesn't pick the first's
+	// item again.
+	e = newEnv(t, "")
+	delivered(e, "s1", "", "dk-kt000005", "pa", "ci", now.Add(-time.Hour))
+	sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s2", Item: &record.Item{ID: "dk-kt000006", Kind: "ask", Title: "other", Project: "pb", Explicit: true, Key: "ci"}}, now.Add(-time.Minute))
+	c := machineContext(t, e)
+	first, _ := c.KeyTarget("ci", "", false, "s1", "")
+	o := agentctx.Overlay{Closed: []agentctx.Closed{{ID: first.ID, RecordID: "01ZZZZZZZZZZZZZZZZZZZZZZZZ", At: now.Unix()}}}
+	sendAt(t, e, record.Record{Event: "cli.done", SessionID: "s1", Done: &record.Done{Key: "ci"}}, now)
+	check(e, c.Merged(o), "ci", "", false, "s1", "")
 }

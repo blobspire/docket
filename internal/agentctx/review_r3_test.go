@@ -12,10 +12,10 @@ func TestKeyTargetPrefersThisSession(t *testing.T) {
 		{ID: "dk-mine", Key: "ci", Project: "a", SessionID: "s1", CreatedAt: now - 60},
 		{ID: "dk-other", Key: "ci", Project: "b", SessionID: "s2", CreatedAt: now - 30},
 	}}
-	if got, ok := c.KeyTarget("ci", "zzz", false, "s1"); !ok || got.ID != "dk-mine" {
+	if got, ok := c.KeyTarget("ci", "zzz", false, "s1", ""); !ok || got.ID != "dk-mine" {
 		t.Fatalf("target = %+v", got)
 	}
-	if got, _ := c.KeyTarget("ci", "zzz", false, "s9"); got.ID != "dk-other" {
+	if got, _ := c.KeyTarget("ci", "zzz", false, "s9", ""); got.ID != "dk-other" {
 		t.Fatalf("machine fallback should be the newest: %+v", got)
 	}
 }

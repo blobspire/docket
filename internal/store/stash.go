@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Phrases in the messages docket sends agents. Deliveries record their
@@ -144,6 +145,15 @@ func (s *Store) TopDecision(id string) (did int64, action, prev string, ts int64
 	return
 }
 
+// ClosingDecision is the latest logged decision on an item that could have
+// changed its status: a move doesn't, nor does a stash (or Remove) of an
+// item that was already closed.
+func (s *Store) ClosingDecision(id string) (action, prev string) {
+	s.DB.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? AND action<>'reclassify'
+		AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
+	return
+}
+
 // DeliveredBySession finds the session's own item with a delivered answer
 // filed with this key: the exact project-scoped key first, then (unless the
 // project was named) the agent's key in any project.
@@ -151,7 +161,7 @@ func (s *Store) DeliveredBySession(projectKey, k, session string, anyProject boo
 	if session == "" {
 		return Item{}, false
 	}
-	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? ORDER BY updated_at DESC, id DESC`, session)
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? AND updated_at>=? ORDER BY updated_at DESC, id DESC`, session, DeliveredSince())
 	for _, it := range rs {
 		if it.DedupeKey == projectKey {
 			return it, true
@@ -182,15 +192,15 @@ func (s *Store) DeliveredOnMachine(projectKey, machine string) (Item, bool) {
 
 // DeliveredOnMachineByKey finds the one item with a delivered answer filed
 // with this agent key, in any project, from the same machine and folder
-// within a week by a session that has since ended (or that docket never
-// saw): for a done --key that names no project, from that session cleared
-// or resumed under a new id. Two or more match: none (it can't tell which).
+// within a week by a session docket saw end: for a done --key that names
+// no project, from that session cleared or resumed under a new id. Two or
+// more match: none (it can't tell which).
 func (s *Store) DeliveredOnMachineByKey(k, machine, cwd string) (Item, bool) {
 	if machine == "" || k == "" || cwd == "" {
 		return Item{}, false
 	}
 	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND machine=? AND cwd=? AND updated_at>=?
-		AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.id=items.session_id AND x.state<>'ended')`, machine, cwd, now()-7*24*60*60)
+		AND EXISTS (SELECT 1 FROM sessions x WHERE x.id=items.session_id AND x.state='ended')`, machine, cwd, now()-7*24*60*60)
 	var found []Item
 	for _, it := range rs {
 		if AgentKey(it.DedupeKey) == k {
@@ -201,6 +211,31 @@ func (s *Store) DeliveredOnMachineByKey(k, machine, cwd string) (Item, bool) {
 		return Item{}, false
 	}
 	return found[0], true
+}
+
+// DeliveredSince is how far back docket done --key looks for a session's
+// own delivered item: 30 days, day-aligned (the context lists the same
+// ones, and stays the same within a day).
+func DeliveredSince() int64 {
+	t := time.Unix(now(), 0).UTC().Truncate(24 * time.Hour)
+	return t.Add(-30 * 24 * time.Hour).Unix()
+}
+
+// KeyProject is the project an agent key was filed in ("key:<project>:<k>").
+func KeyProject(dedupeKey string) string {
+	rest, ok := strings.CutPrefix(dedupeKey, "key:")
+	if !ok {
+		return ""
+	}
+	p, _, _ := strings.Cut(rest, ":")
+	return p
+}
+
+// SessionEnded reports a session docket knows to have ended.
+func (s *Store) SessionEnded(id string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE id=? AND state='ended'`, id).Scan(&n)
+	return n > 0
 }
 
 // DeliveredKeyed lists a machine's items with a key whose answer was

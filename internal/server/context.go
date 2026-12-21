@@ -84,11 +84,13 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 	sort.Slice(c.Open, func(i, j int) bool { return c.Open[i].ID < c.Open[j].ID })
 	// Its delivered keyed items, for docket done --key to pick as the server
 	// will. Day-aligned like Seen, so the window doesn't change the file.
-	month := s.cfg.Now().Truncate(24 * time.Hour).Add(-30 * 24 * time.Hour).Unix()
-	if ds, err := s.st.DeliveredKeyed(machine, month, 300); err == nil {
+	// Its project is the one its key was filed in, which the server matches
+	// on (the human may have moved it since).
+	if ds, err := s.st.DeliveredKeyed(machine, store.DeliveredSince(), 2000); err == nil {
 		for _, it := range ds {
-			c.Delivered = append(c.Delivered, agentctx.Item{ID: it.ID, Title: it.Title, Kind: it.Kind, Project: it.Project,
-				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt})
+			c.Delivered = append(c.Delivered, agentctx.Item{ID: it.ID, Kind: it.Kind, Project: store.KeyProject(it.DedupeKey),
+				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+				Dir: it.Cwd, Ended: s.st.SessionEnded(it.SessionID)})
 			asOf = max(asOf, it.UpdatedAt)
 		}
 	}

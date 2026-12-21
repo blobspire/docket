@@ -219,7 +219,7 @@
   <div class="sh-b"><div class="sh-in">
     {{if .Error}}<p class="banner stuck">{{template "i" "alert"}}<span>{{.Error}}</span></p>{{end}}
     {{$verb := $it.AnswerVerb}}{{$what := $it.AnswerWhat}}
-    {{if $it.Stashed}}<div class="banner kept" data-part="state">{{template "i" "stash"}}<div><b>On your Stash.</b> You stashed it {{ago $it.StashedAt}}. It leaves the Stash after 30 days.{{if $verb}} {{$verb}}{{with $what}} “{{.}}”{{end}}{{with $it.AnswerNote}}, with the note “{{.}}”{{end}}.{{end}}</div></div>
+    {{if $it.Stashed}}<div class="banner kept" data-part="state">{{template "i" "stash"}}<div><b>On your Stash.</b> You stashed it {{ago $it.StashedAt}}. It leaves the Stash after 30 days.{{with $it.StashNote}} {{.}}.{{else}}{{if $verb}} {{$verb}}{{with $what}} “{{.}}”{{end}}{{with $it.AnswerNote}}, with the note “{{.}}”{{end}}.{{end}}{{end}}</div></div>
     {{else if $it.Closed}}<div class="banner" data-part="state">{{template "i" "check"}}<div><b>Closed {{ago (closedAt $it.Item)}}.</b> {{$it.ClosedHow}}.</div></div>
     {{else if $it.Waiting}}{{$note := $it.DeliveryText}}
       {{if $it.Stuck}}<div class="banner stuck" data-part="state">{{template "i" "alert"}}<div><b>Your answer hasn't reached the agent.</b> {{$verb}}{{with $what}} “{{.}}”{{end}}{{with $it.AnswerNote}}, with the note “{{.}}”{{end}} {{ago $it.AnsweredAt}}. {{$note}}.{{with $it.ResumeCommand}}<div class="acts"><button type="button" class="sb" data-copy="{{.}}">{{template "i" "copy"}}Copy the command to resume it</button></div>{{end}}</div></div>

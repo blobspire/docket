@@ -1376,16 +1376,16 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 	// its way when an expiry is undone.
 	// (Only deliveries queued from that decision on: an earlier answer still
 	// on its way stays.)
-	kind := ""
+	var kinds []string
 	switch {
 	case action == "answer" || action == "approve" || action == "decline" || action == "choose":
-		kind = "answer"
-	case action == "done" || action == "dismiss" || (action == "stash" && (prev == "open" || prev == "maybe")): // a stash that closed it queued a "marked done"
-		kind = "done"
+		kinds = []string{"answer"}
+	case action == "done" || action == "dismiss" || action == "unstash" || (action == "stash" && (prev == "open" || prev == "maybe")): // a stash that closed it queued a "marked done"; a close of a hand-off, a "stop"
+		kinds = []string{"done"}
 	case action == "noise":
-		kind = "noise"
+		kinds = []string{"noise", "done"}
 	}
-	if kind != "" {
+	for _, kind := range kinds {
 		tx.Exec(`DELETE FROM deliveries WHERE item_id=? AND status='pending' AND created_at>=? AND `+kindIs[kind], id, dts)
 	}
 	// And put back what it withdrew (a hand-off the close stopped).
@@ -1662,10 +1662,27 @@ func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
 	return s.deliveries(`WHERE item_id=? ORDER BY created_at`, itemID)
 }
 
-// DeliverySent records a send attempt by method.
-func (s *Store) DeliverySent(id, method string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='' WHERE id=?`, method, now(), id)
-	return err
+// DeliverySent records a send attempt by method, and returns the status the
+// delivery had ("dropped": it was withdrawn while on its way, and went out
+// all the same; it's sent now, and no undo brings it back).
+func (s *Store) DeliverySent(id, method string) (was string, err error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	tx.QueryRow(`SELECT status FROM deliveries WHERE id=?`, id).Scan(&was)
+	if _, err := tx.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='', withdrawn_by=0 WHERE id=?`, method, now(), id); err != nil {
+		return "", err
+	}
+	return was, tx.Commit()
+}
+
+// DeliveryStatus is a delivery's status ("" if there's none).
+func (s *Store) DeliveryStatus(id string) string {
+	var st string
+	s.DB.QueryRow(`SELECT status FROM deliveries WHERE id=?`, id).Scan(&st)
+	return st
 }
 
 // DeliveryFailed records a failed attempt; the delivery stays pending.
