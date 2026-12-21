@@ -230,7 +230,7 @@ func File(cmd string, args []string, stdout io.Writer, getenv func(string) strin
 		// doesn't seem to lower it. A progress entry isn't an open item:
 		// docket list never shows it.
 		if !progress {
-			o.Filed = append(o.Filed, agentctx.Item{ID: it.ID, Title: it.Title, Kind: kind, Project: project, Urgency: urgency, Key: it.Key, SessionID: r.SessionID, CreatedAt: at})
+			o.Filed = append(o.Filed, agentctx.Item{ID: it.ID, Title: it.Title, Kind: kind, Project: project, Urgency: urgency, Key: it.Key, SessionID: r.SessionID, CreatedAt: at, Record: r.ID})
 		} else {
 			o.Progress = append(o.Progress, agentctx.NewThing{Name: it.Title, ID: it.ID, At: at})
 		}

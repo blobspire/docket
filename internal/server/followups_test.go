@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/cli"
 	"github.com/blobspire/docket/internal/ingest"
 	"github.com/blobspire/docket/internal/record"
@@ -430,5 +432,80 @@ func TestProgressDoneAndSearch(t *testing.T) {
 	}
 	if hits, _ := e.s.st.Search("zebrafish", 10); len(hits) != 1 || hits[0].ID != id {
 		t.Errorf("searching its next step finds %v", hits)
+	}
+}
+
+var keySeq int
+
+// sendAt sends a record through ingest stamped ts, from machine box.
+func sendAt(t *testing.T, e *env, r record.Record, ts time.Time) {
+	t.Helper()
+	keySeq++
+	r.V, r.ID, r.Machine = 1, fmt.Sprintf("01FOLLOWKEY%015d", keySeq), "box"
+	r.TS = ts.UTC().Format(time.RFC3339Nano)
+	b, _ := json.Marshal(r)
+	if _, err := e.s.st.IngestBatch("box", []store.RawEvent{{ID: r.ID, TS: r.TS, Event: r.Event, SessionID: r.SessionID, Body: b}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingest.ProcessWith(e.s.st, 50, e.s.ingestOptions()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func machineContext(t *testing.T, e *env) agentctx.Context {
+	t.Helper()
+	data, err := e.s.ContextFor("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c agentctx.Context
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// #23: docket done --key hides, in docket list, the item the server
+// closes: with two filed in the same second (either order), and when the
+// session's delivered item with the key goes before another's open one.
+func TestKeyTargetMatchesTheServer(t *testing.T) {
+	statusOf := func(e *env, id string) string { it, _, _ := e.s.st.GetItem(id); return it.Status }
+	for _, order := range [][2]string{{"dk-aaaaaaa1", "dk-bbbbbbb2"}, {"dk-bbbbbbb2", "dk-aaaaaaa1"}} {
+		e := newEnv(t, "")
+		e.s.st.EnsureProject("pa", "")
+		e.s.st.EnsureProject("pb", "")
+		at := time.Now().Truncate(time.Second)
+		proj := map[string]string{"dk-aaaaaaa1": "pa", "dk-bbbbbbb2": "pb"}
+		for _, id := range order {
+			sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s1", Item: &record.Item{ID: id, Kind: "ask", Title: id, Project: proj[id], Explicit: true, Key: "ci"}}, at)
+		}
+		local, ok := machineContext(t, e).KeyTarget("ci", "zzz", false, "s1")
+		sendAt(t, e, record.Record{Event: "cli.done", SessionID: "s1", Done: &record.Done{Key: "ci", Project: "zzz"}}, at.Add(time.Second))
+		if !ok || statusOf(e, local.ID) != "done" {
+			t.Errorf("filed in order %v: docket list hides %q, but the server left it %s", order, local.ID, statusOf(e, local.ID))
+		}
+	}
+
+	e := newEnv(t, "")
+	e.s.st.EnsureProject("pa", "")
+	e.s.st.EnsureProject("pb", "")
+	now := time.Now()
+	sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s1", Item: &record.Item{ID: "dk-mine0001", Kind: "ask", Title: "mine", Project: "pa", Explicit: true, Key: "ci", Options: []string{"y", "n"}}}, now.Add(-time.Hour))
+	e.s.Decide("dk-mine0001", Action{Kind: "choose", Option: 0})
+	confirmAnswer(t, e, "dk-mine0001")
+	sendAt(t, e, record.Record{Event: "cli.file", SessionID: "s2", Item: &record.Item{ID: "dk-other001", Kind: "ask", Title: "other", Project: "pb", Explicit: true, Key: "ci"}}, now.Add(-time.Minute))
+	c := machineContext(t, e)
+	for _, tc := range []struct {
+		project  string
+		explicit bool
+	}{{"pa", false}, {"", false}, {"pa", true}} {
+		local, ok := c.KeyTarget("ci", tc.project, tc.explicit, "s1")
+		if !ok || local.ID != "dk-mine0001" {
+			t.Errorf("done --key ci (project %q, explicit %v) from s1: KeyTarget %q %v, want its own delivered dk-mine0001", tc.project, tc.explicit, local.ID, ok)
+		}
+	}
+	sendAt(t, e, record.Record{Event: "cli.done", SessionID: "s1", Done: &record.Done{Key: "ci", Project: "pa"}}, now)
+	if m, o := statusOf(e, "dk-mine0001"), statusOf(e, "dk-other001"); m != "done" || o != "open" {
+		t.Fatalf("server: mine %s, other %s", m, o)
 	}
 }

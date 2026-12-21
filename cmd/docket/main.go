@@ -1014,7 +1014,7 @@ func initServer(machine, person, publicURL, topic, tz string, service bool, stdo
 			person = "the user"
 		}
 		if topic == "" {
-			topic = "docket-" + strings.ToLower(ulid.New(time.Now())[10:26])
+			topic = "docket-" + strings.ToLower(ulid.Fresh(time.Now())[10:26])
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return err

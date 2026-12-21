@@ -375,7 +375,9 @@ func (s *Store) ActiveByKey(key string) (Item, bool) {
 // project) by the given session, or failing that from the given machine.
 func (s *Store) ActiveByAgentKey(k, session, machine string) (Item, bool) {
 	find := func(col, val string) (Item, bool) {
-		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND `+col+`=? AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC`, val)
+		// Newest first; filed in the same second, the higher id (as
+		// agentctx.KeyTarget picks it for docket list).
+		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND `+col+`=? AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC, id DESC`, val)
 		if err != nil {
 			return Item{}, false
 		}
@@ -637,7 +639,7 @@ func (s *Store) MovedByKey(k, project, session, machine string) (Item, bool) {
 			continue
 		}
 		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND instr(pinned,'project')>0 AND project=? AND `+q.col+`=?
-			AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC`, project, q.val)
+			AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC, id DESC`, project, q.val)
 		if err != nil {
 			return Item{}, false
 		}

@@ -151,7 +151,7 @@ func (s *Store) DeliveredBySession(projectKey, k, session string, anyProject boo
 	if session == "" {
 		return Item{}, false
 	}
-	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? ORDER BY updated_at DESC, rowid DESC`, session)
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? ORDER BY updated_at DESC, id DESC`, session)
 	for _, it := range rs {
 		if it.DedupeKey == projectKey {
 			return it, true
@@ -176,7 +176,7 @@ func (s *Store) DeliveredOnMachine(projectKey, machine string) (Item, bool) {
 		return Item{}, false
 	}
 	it, err := scanItem(s.DB.QueryRow(`SELECT `+itemCols+` FROM items WHERE dedupe_key=? AND status='delivered' AND machine=? AND updated_at>=?
-		ORDER BY updated_at DESC, rowid DESC LIMIT 1`, projectKey, machine, now()-7*24*60*60))
+		ORDER BY updated_at DESC, id DESC LIMIT 1`, projectKey, machine, now()-7*24*60*60))
 	return it, err == nil
 }
 
@@ -201,6 +201,14 @@ func (s *Store) DeliveredOnMachineByKey(k, machine, cwd string) (Item, bool) {
 		return Item{}, false
 	}
 	return found[0], true
+}
+
+// DeliveredKeyed lists a machine's items with a key whose answer was
+// delivered, changed since since, newest first (at most limit): what
+// docket done --key may close instead of an open item.
+func (s *Store) DeliveredKeyed(machine string, since int64, limit int) ([]Item, error) {
+	return s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND machine=? AND source='cli' AND updated_at>=?
+		ORDER BY updated_at DESC, id DESC LIMIT ?`, machine, since, limit)
 }
 
 // WaitWindow is how long an item whose answer reached its agent stays on the
