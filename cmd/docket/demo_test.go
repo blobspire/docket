@@ -15,7 +15,9 @@ import (
 // The demo calls the docket binary in place of the claude CLI; here that
 // binary is the test itself.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "demo-model" {
+	// demo-model: the demo's pretend agent. DOCKET_TEST_AS_DOCKET: the
+	// server's docket, behind sync_test.go's fake ssh.
+	if len(os.Args) > 1 && os.Args[1] == "demo-model" || os.Getenv("DOCKET_TEST_AS_DOCKET") == "1" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())

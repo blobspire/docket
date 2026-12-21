@@ -27,6 +27,7 @@ import (
 	"github.com/blobspire/docket/internal/config"
 	"github.com/blobspire/docket/internal/hook"
 	"github.com/blobspire/docket/internal/mailbox"
+	"github.com/blobspire/docket/internal/pushack"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/server"
 	"github.com/blobspire/docket/internal/sessions"
@@ -653,7 +654,6 @@ func syncCmd(args []string, stdout io.Writer) error {
 			defer os.WriteFile(stamp, []byte(time.Now().Format(time.RFC3339)), 0o600)
 		}
 	}
-	sessJSON, _ := json.Marshal(env)
 	sent, delivered := 0, 0
 	for page := 0; page < 50; page++ {
 		var exp bytes.Buffer
@@ -667,9 +667,13 @@ func syncCmd(args []string, stdout io.Writer) error {
 			// then has its SessionStart in this batch, never both.
 			if blocked := sessions.TrustBlocked(); len(blocked) > 0 {
 				env["_blocked"] = blocked
-				sessJSON, _ = json.Marshal(env)
 			}
 		}
+		// What earlier syncs handed this machine and it kept: the server
+		// hands out again what it isn't told reached here.
+		ackD, ackS := pushack.Load().Pending()
+		env["_acks"] = server.Acks{Deliveries: ackD, Starts: ackS}
+		sessJSON, _ := json.Marshal(env)
 		var buf bytes.Buffer
 		buf.Write(sessJSON)
 		buf.WriteByte('\n')
@@ -689,11 +693,17 @@ func syncCmd(args []string, stdout io.Writer) error {
 		if err == nil && reply.Cursor != "" {
 			sp.Ack(c, 72*time.Hour)
 		}
+		if reply.AcksOK {
+			pushack.Sent(ackD, ackS)
+		}
+		var got []string
 		for _, d := range reply.Deliveries {
 			if err := box.Put(d); err == nil {
 				delivered++
+				got = append(got, d.ID)
 			}
 		}
+		pushack.Received(got)
 		if reply.Rules != nil {
 			server.WriteRules([]byte(*reply.Rules))
 		}
@@ -701,7 +711,9 @@ func syncCmd(args []string, stdout io.Writer) error {
 			agentctx.Write([]byte(*reply.Context))
 		}
 		for _, st := range reply.Starts {
-			runStart(st, sp)
+			if pushack.ClaimStart(st.ID) { // one handed out again runs once
+				runStart(st, sp)
+			}
 		}
 		for _, sha := range reply.WantBlobs {
 			if f, err := os.Open(filepath.Join(sp.Dir, "blobs", sha)); err == nil {
@@ -713,8 +725,7 @@ func syncCmd(args []string, stdout io.Writer) error {
 		if !tr.More {
 			break
 		}
-		next, _ := json.Marshal(map[string]any{"_sessions": nil, "_context_hash": agentctx.CurrentHash(), "_rules_hash": server.RulesHash()})
-		sessJSON = next
+		env = map[string]any{"_sessions": nil, "_context_hash": agentctx.CurrentHash(), "_rules_hash": server.RulesHash()}
 	}
 	// An answer no waiter took (the session sat idle past its waiter's 12
 	// hours) is typed into the session's tmux pane, as the server does for
@@ -909,6 +920,7 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 				Blocked     map[string]string `json:"_blocked"`
 				ContextHash *string           `json:"_context_hash"`
 				RulesHash   *string           `json:"_rules_hash"`
+				Acks        *server.Acks      `json:"_acks"`
 			}
 			if json.Unmarshal(all[:i], &env) == nil {
 				if string(env.Sessions) != "null" {
@@ -924,6 +936,7 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 				if env.RulesHash != nil {
 					have.Rules = *env.RulesHash
 				}
+				have.Acks = env.Acks
 			}
 			all = all[i+1:]
 		}

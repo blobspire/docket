@@ -19,6 +19,7 @@ Packages, in data-flow order:
 | `internal/cli` | `docket ask/task/review/…`, `list`, `projects` |
 | `internal/agentctx` | `~/.docket/context.json`: what an agent machine knows about projects and its open items |
 | `internal/spool` | the per-machine append-only log and its export/ack protocol |
+| `internal/pushack` | a laptop's acknowledgements of what its syncs received |
 | `internal/server` | collector, delivery, chief of staff, leads, brain, web UI |
 | `internal/ingest` | the deterministic rules that turn records into items |
 | `internal/store` | SQLite (pure Go; FTS5 for search) |
