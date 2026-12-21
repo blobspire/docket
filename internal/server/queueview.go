@@ -197,25 +197,39 @@ func (v itemView) MoreImages() int {
 // Answered describes the human's answer in their own terms: "You chose" and
 // the option, "You replied" and the words, "You approved".
 func (v itemView) Answered() (verb, what string) {
+	verb, what, _ = v.answerParts()
+	return verb, what
+}
+
+// AnswerNote is the note the human typed with a choice, an approval or a
+// decline ("" if none).
+func (v itemView) AnswerNote() string {
+	_, _, note := v.answerParts()
+	return clip(note, 80)
+}
+
+func (v itemView) answerParts() (verb, what, note string) {
 	a := strings.TrimSpace(v.Answer)
 	switch {
 	case a == "":
-		return "", ""
+		return "", "", ""
 	case strings.HasPrefix(a, "Chose: "):
 		for _, o := range v.Options {
-			if strings.HasPrefix(a, "Chose: "+o+".") {
-				return "You chose", o
+			if rest, ok := strings.CutPrefix(a, "Chose: "+o+"."); ok {
+				return "You chose", o, strings.TrimSpace(rest)
 			}
 		}
-		return "You chose", strings.TrimSuffix(strings.TrimPrefix(a, "Chose: "), ".")
+		return "You chose", strings.TrimSuffix(strings.TrimPrefix(a, "Chose: "), "."), ""
 	case strings.HasPrefix(a, "Approved."):
-		return "You approved it", ""
+		return "You approved it", "", strings.TrimSpace(strings.TrimPrefix(a, "Approved."))
+	case strings.HasPrefix(a, "Declined: don't do this."):
+		return "You declined it", "", strings.TrimSpace(strings.TrimPrefix(a, "Declined: don't do this."))
 	case strings.HasPrefix(a, "Declined: "):
-		return "You declined it", ""
+		return "You declined it", "", ""
 	case strings.HasPrefix(a, handOffMark):
-		return "You handed it back", clip(handOffNote(a), 80)
+		return "You handed it back", clip(handOffNote(a), 80), ""
 	}
-	return "You replied", clip(a, 80)
+	return "You replied", clip(a, 80), ""
 }
 
 // DeliveryNote says where a waiting item's answer is, and whether it's stuck.
@@ -239,9 +253,23 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 // ClosedHow says how a closed (or stashed) item got that way.
 func (v itemView) ClosedHow() string {
 	res := strings.TrimRight(strings.TrimSpace(v.Resolution), ".")
-	if verb, what := v.Answered(); verb != "" && (v.Waiting() || v.LastAction == "answer" || v.LastAction == "choose" || v.LastAction == "approve" || v.LastAction == "decline") {
+	how := v.closedHow(res)
+	if n := strings.TrimRight(strings.TrimSpace(v.AgentNote), "."); n != "" {
+		how += "; the agent's note: " + n
+	}
+	return how
+}
+
+func (v itemView) closedHow(res string) string {
+	// A stash that kept an item waiting on its agent (stashKept) closed
+	// nothing: if it's closed now, the agent closed it.
+	if verb, what := v.Answered(); verb != "" && (v.Waiting() || v.LastAction == "answer" || v.LastAction == "choose" || v.LastAction == "approve" || v.LastAction == "decline" ||
+		v.LastAction == store.StashKept) {
 		if what != "" {
 			verb += " “" + what + "”"
+		}
+		if n := v.AnswerNote(); n != "" {
+			verb += ", with the note “" + n + "”"
 		}
 		if v.Status == "done" && res != "" && res != "resolved by the agent" && res != "Stashed" {
 			verb += "; the agent closed it: " + res

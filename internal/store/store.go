@@ -147,17 +147,6 @@ CREATE TABLE IF NOT EXISTS decisions (
   prev_status TEXT NOT NULL DEFAULT '',
   context TEXT NOT NULL DEFAULT ''
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id UNINDEXED, title, body, quote, answer, resolution, tokenize='porter unicode61');
-CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN
-  INSERT INTO items_fts(id, title, body, quote, answer, resolution) VALUES (new.id, new.title, new.body, new.quote, new.answer, new.resolution);
-END;
-CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE OF title, body, quote, answer, resolution ON items BEGIN
-  DELETE FROM items_fts WHERE id = old.id;
-  INSERT INTO items_fts(id, title, body, quote, answer, resolution) VALUES (new.id, new.title, new.body, new.quote, new.answer, new.resolution);
-END;
-CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN
-  DELETE FROM items_fts WHERE id = old.id;
-END;
 CREATE TABLE IF NOT EXISTS jobs (
   scope TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -293,6 +282,69 @@ CREATE TABLE IF NOT EXISTS starts (
 CREATE INDEX IF NOT EXISTS starts_status ON starts(machine, status);
 `
 
+// ftsSchema is the search index over items (made after migrate, which adds
+// the columns it reads). ftsColumns are the columns it indexes; ensureFTS
+// rebuilds an index that lacks the last of them.
+const ftsColumns = `title, body, quote, answer, resolution, next, agent_note`
+
+var ftsSchema = `
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(id UNINDEXED, ` + ftsColumns + `, tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN
+  INSERT INTO items_fts(id, ` + ftsColumns + `) VALUES (new.id, ` + newCols + `);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE OF ` + ftsColumns + ` ON items BEGIN
+  DELETE FROM items_fts WHERE id = old.id;
+  INSERT INTO items_fts(id, ` + ftsColumns + `) VALUES (new.id, ` + newCols + `);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN
+  DELETE FROM items_fts WHERE id = old.id;
+END;
+`
+
+var newCols = "new." + strings.ReplaceAll(ftsColumns, ", ", ", new.")
+
+// ensureFTS makes the search index, or rebuilds one an older docket made
+// with fewer columns (it didn't search a progress entry's next step), and
+// fills it from the items.
+func ensureFTS(db *sql.DB) error {
+	has := func(q interface {
+		QueryRow(string, ...any) *sql.Row
+	}) (exists, current bool) {
+		var n, cur int
+		q.QueryRow(`SELECT COUNT(*), COALESCE(SUM(name='agent_note'),0) FROM pragma_table_info('items_fts')`).Scan(&n, &cur)
+		return n > 0, cur > 0
+	}
+	if exists, current := has(db); exists && current {
+		_, err := db.Exec(ftsSchema) // the triggers, if a crash left them out
+		return err
+	}
+	// One transaction, checked again inside it: another docket process
+	// opening the same database may be doing this too.
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	exists, current := has(tx)
+	if exists && current {
+		return nil
+	}
+	if exists {
+		for _, q := range []string{`DROP TRIGGER IF EXISTS items_fts_ai`, `DROP TRIGGER IF EXISTS items_fts_au`, `DROP TRIGGER IF EXISTS items_fts_ad`, `DROP TABLE items_fts`} {
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(ftsSchema); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO items_fts(id, ` + ftsColumns + `) SELECT id, ` + ftsColumns + ` FROM items`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Active statuses: the item still needs someone.
 var Active = []string{"maybe", "open", "snoozed", "answered"}
 
@@ -309,6 +361,14 @@ type Store struct {
 // made (another request may log one on the same item at the same moment).
 func (s *Store) Logging(sink *[]int64) *Store {
 	return &Store{DB: s.DB, path: s.path, logged: sink}
+}
+
+// LastLogged is the id of the last decision this handle logged (0: none).
+func (s *Store) LastLogged() int64 {
+	if s.logged == nil || len(*s.logged) == 0 {
+		return 0
+	}
+	return (*s.logged)[len(*s.logged)-1]
 }
 
 // logDecision runs the INSERT INTO decisions q and notes the new row's id
@@ -357,12 +417,9 @@ func Open(path string) (*Store, error) {
 	}
 	db.Exec(`UPDATE email_messages SET seq=rowid WHERE seq=0`)                                               // messages from before seq existed
 	db.Exec(`UPDATE email_drafts SET basis=(SELECT COALESCE(MAX(seq),0) FROM email_messages) WHERE basis=0`) // drafts from before basis existed
-	// Databases created before search existed: index their items once.
-	var indexed, items int
-	db.QueryRow(`SELECT COUNT(*) FROM items_fts`).Scan(&indexed)
-	db.QueryRow(`SELECT COUNT(*) FROM items`).Scan(&items)
-	if indexed == 0 && items > 0 {
-		db.Exec(`INSERT INTO items_fts(id, title, body, quote, answer, resolution) SELECT id, title, body, quote, answer, resolution FROM items`)
+	if err := ensureFTS(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: search index: %w", err)
 	}
 	upgradeItems(db)
 	return &Store{DB: db, path: path}, nil
@@ -436,6 +493,8 @@ var added = []struct{ table, column, ddl string }{
 	{"sessions", "limit_nudges", "INTEGER NOT NULL DEFAULT 0"},
 	{"sessions", "limit_nudged_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"deliveries", "limit_hit_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "withdrawn_by", "INTEGER NOT NULL DEFAULT 0"},
+	{"items", "agent_note", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -488,7 +547,7 @@ func (s *Store) Search(q string, limit int) ([]Item, error) {
 	if len(terms) == 0 {
 		return nil, nil
 	}
-	rows, err := s.DB.Query(`SELECT `+prefixed("i.", itemCols)+` FROM items_fts f JOIN items i ON i.id = f.id WHERE items_fts MATCH ? ORDER BY bm25(items_fts, 0, 8, 2, 2, 4, 1) LIMIT ?`, strings.Join(terms, " "), limit)
+	rows, err := s.DB.Query(`SELECT `+prefixed("i.", itemCols)+` FROM items_fts f JOIN items i ON i.id = f.id WHERE items_fts MATCH ? ORDER BY bm25(items_fts, 0, 8, 2, 2, 4, 1, 2, 1) LIMIT ?`, strings.Join(terms, " "), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -954,6 +1013,7 @@ type Item struct {
 	StashedAt    int64  // when the human put it on their Stash (0: never)
 	Record       string // where the full version lives in the project (a path or URL), as the agent said
 	Next         string // a progress entry: what the agent is starting next
+	AgentNote    string // the agent's closing note, sent after the human had closed it
 
 	// Ongoing marks an upsert that re-checks a standing condition (a session
 	// still waiting, a machine still down). It refreshes the item without
@@ -961,13 +1021,13 @@ type Item struct {
 	Ongoing bool
 }
 
-const itemCols = `id, kind, status, title, body, options, recommend, blocking, blocks, physical, due, COALESCE(dedupe_key,''), source, machine, session_id, lead, cwd, quote, created_at, updated_at, last_seen_at, mention_count, COALESCE(snoozed_until,0), COALESCE(resolved_at,0), resolution, answer, COALESCE(answered_at,0), COALESCE(pushed_at,0), chief_note, project, component, place, urgency, urgent_since, expires_at, pinned, stashed_at, record, next`
+const itemCols = `id, kind, status, title, body, options, recommend, blocking, blocks, physical, due, COALESCE(dedupe_key,''), source, machine, session_id, lead, cwd, quote, created_at, updated_at, last_seen_at, mention_count, COALESCE(snoozed_until,0), COALESCE(resolved_at,0), resolution, answer, COALESCE(answered_at,0), COALESCE(pushed_at,0), chief_note, project, component, place, urgency, urgent_since, expires_at, pinned, stashed_at, record, next, agent_note`
 
 func scanItem(sc interface{ Scan(...any) error }) (Item, error) {
 	var it Item
 	var opts string
 	var blocking, physical int
-	err := sc.Scan(&it.ID, &it.Kind, &it.Status, &it.Title, &it.Body, &opts, &it.Recommend, &blocking, &it.Blocks, &physical, &it.Due, &it.DedupeKey, &it.Source, &it.Machine, &it.SessionID, &it.Lead, &it.Cwd, &it.Quote, &it.CreatedAt, &it.UpdatedAt, &it.LastSeenAt, &it.MentionCount, &it.SnoozedUntil, &it.ResolvedAt, &it.Resolution, &it.Answer, &it.AnsweredAt, &it.PushedAt, &it.ChiefNote, &it.Project, &it.Component, &it.Place, &it.Urgency, &it.UrgentSince, &it.ExpiresAt, &it.Pinned, &it.StashedAt, &it.Record, &it.Next)
+	err := sc.Scan(&it.ID, &it.Kind, &it.Status, &it.Title, &it.Body, &opts, &it.Recommend, &blocking, &it.Blocks, &physical, &it.Due, &it.DedupeKey, &it.Source, &it.Machine, &it.SessionID, &it.Lead, &it.Cwd, &it.Quote, &it.CreatedAt, &it.UpdatedAt, &it.LastSeenAt, &it.MentionCount, &it.SnoozedUntil, &it.ResolvedAt, &it.Resolution, &it.Answer, &it.AnsweredAt, &it.PushedAt, &it.ChiefNote, &it.Project, &it.Component, &it.Place, &it.Urgency, &it.UrgentSince, &it.ExpiresAt, &it.Pinned, &it.StashedAt, &it.Record, &it.Next, &it.AgentNote)
 	it.Blocking, it.Physical = blocking != 0, physical != 0
 	_ = json.Unmarshal([]byte(opts), &it.Options)
 	return it, err
@@ -1304,7 +1364,8 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 		expires_at=CASE WHEN ?='expire' THEN 0 ELSE expires_at END,
 		stashed_at=CASE WHEN ? IN ('stash','unstash') THEN ? ELSE stashed_at END,
 		resolution=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN '' ELSE resolution END,
-		resolved_at=CASE WHEN ? IN ('done','dismissed','expired') THEN COALESCE(resolved_at, ?) ELSE NULL END WHERE id=?`, prev, now(), action, action, action, stashedAt, prev, prev, now(), id); err != nil {
+		agent_note=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN '' ELSE agent_note END,
+		resolved_at=CASE WHEN ? IN ('done','dismissed','expired') THEN COALESCE(resolved_at, ?) ELSE NULL END WHERE id=?`, prev, now(), action, action, action, stashedAt, prev, prev, prev, now(), id); err != nil {
 		if isDedupeConflict(err) {
 			return "", errors.New("can't undo: an open item with the same key has been filed since")
 		}
@@ -1319,13 +1380,17 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 	switch {
 	case action == "answer" || action == "approve" || action == "decline" || action == "choose":
 		kind = "answer"
-	case action == "done" || (action == "stash" && (prev == "open" || prev == "maybe")): // a stash that closed it queued a "marked done"
+	case action == "done" || action == "dismiss" || (action == "stash" && (prev == "open" || prev == "maybe")): // a stash that closed it queued a "marked done"
 		kind = "done"
 	case action == "noise":
 		kind = "noise"
 	}
 	if kind != "" {
 		tx.Exec(`DELETE FROM deliveries WHERE item_id=? AND status='pending' AND created_at>=? AND `+kindIs[kind], id, dts)
+	}
+	// And put back what it withdrew (a hand-off the close stopped).
+	if _, err := tx.Exec(`UPDATE deliveries SET status='pending', error='', withdrawn_by=0 WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, id, did); err != nil {
+		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM decisions WHERE id=?`, did); err != nil {
 		return "", err
@@ -1501,6 +1566,15 @@ func (s *Store) MessagesTo(machine, session, from string, onlyFrom bool, t int64
 func (s *Store) RefuseMessage(id, fromMachine, fromSession, to, why string) error {
 	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, error, created_at, kind, question, from_machine, from_session) VALUES (?,'','','','','','dropped',?,?,'message',?,?,?)`,
 		id, why, now(), to, fromMachine, fromSession)
+	return err
+}
+
+// WithdrawAnswers takes the human's answers to an item that haven't gone out
+// yet off the queue: the item was closed first. by is the decision that
+// closed it, and undoing that decision puts them back (UndoIf); 0 (the agent
+// closed it) is for good.
+func (s *Store) WithdrawAnswers(itemID string, by int64, why string) error {
+	_, err := s.DB.Exec(`UPDATE deliveries SET status='dropped', error=?, withdrawn_by=? WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, why, by, itemID)
 	return err
 }
 
@@ -1787,6 +1861,13 @@ func (s *Store) UsageSince(day string) ([]Usage, error) {
 // SetChiefNote stores the chief of staff's annotation on an item.
 func (s *Store) SetChiefNote(id, note string) error {
 	_, err := s.DB.Exec(`UPDATE items SET chief_note=?, updated_at=? WHERE id=?`, note, now(), id)
+	return err
+}
+
+// SetAgentNote keeps the note an agent closed an item with after the human
+// had already closed it.
+func (s *Store) SetAgentNote(id, note string) error {
+	_, err := s.DB.Exec(`UPDATE items SET agent_note=?, updated_at=? WHERE id=?`, note, now(), id)
 	return err
 }
 

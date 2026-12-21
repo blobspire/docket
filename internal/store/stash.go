@@ -180,6 +180,29 @@ func (s *Store) DeliveredOnMachine(projectKey, machine string) (Item, bool) {
 	return it, err == nil
 }
 
+// DeliveredOnMachineByKey finds the one item with a delivered answer filed
+// with this agent key, in any project, from the same machine and folder
+// within a week by a session that has since ended (or that docket never
+// saw): for a done --key that names no project, from that session cleared
+// or resumed under a new id. Two or more match: none (it can't tell which).
+func (s *Store) DeliveredOnMachineByKey(k, machine, cwd string) (Item, bool) {
+	if machine == "" || k == "" || cwd == "" {
+		return Item{}, false
+	}
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND machine=? AND cwd=? AND updated_at>=?
+		AND NOT EXISTS (SELECT 1 FROM sessions x WHERE x.id=items.session_id AND x.state<>'ended')`, machine, cwd, now()-7*24*60*60)
+	var found []Item
+	for _, it := range rs {
+		if AgentKey(it.DedupeKey) == k {
+			found = append(found, it)
+		}
+	}
+	if len(found) != 1 {
+		return Item{}, false
+	}
+	return found[0], true
+}
+
 // WaitWindow is how long an item whose answer reached its agent stays on the
 // docket (under "Waiting on agents") for the agent to close it.
 const WaitWindow = 24 * 60 * 60
@@ -276,15 +299,15 @@ func (s *Store) LastDecisions(ids []string) map[string]string {
 		return out
 	}
 	q, args := in(ids)
-	rows, err := s.DB.Query(`SELECT item_id, action FROM decisions WHERE item_id IN (`+q+`) ORDER BY id`, args...)
+	rows, err := s.DB.Query(`SELECT item_id, action, prev_status FROM decisions WHERE item_id IN (`+q+`) ORDER BY id`, args...)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, a string
-		if rows.Scan(&id, &a) == nil {
-			out[id] = a
+		var id, a, prev string
+		if rows.Scan(&id, &a, &prev) == nil {
+			out[id] = lastAction(a, prev)
 		}
 	}
 	return out

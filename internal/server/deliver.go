@@ -157,6 +157,9 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 		if err := st.SetStatus(id, status, a.Text, a.Kind); err != nil {
 			return err
 		}
+		if handedOff(it) {
+			return s.closeHandOff(it, a, st.LastLogged())
+		}
 		if a.Kind == "done" {
 			return s.tellDone(it, a.Text)
 		}
@@ -235,13 +238,20 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 				return s.notifyQuietly(it, fmt.Sprintf("%s took back the \"not worth my time\" on %q: it's open again.", s.cfg.Person, it.Title), "note")
 			}
 		}
-		if (action == "done" || action == "stash") && sentDone {
-			if now, _, _ := s.st.GetItem(id); now.Status == "open" {
+		if action == "done" || action == "dismiss" {
+			s.kickDeliver() // a hand-off the close withdrew goes out after all
+		}
+		if (action == "done" || action == "dismiss" || action == "stash") && sentDone {
+			now, _, _ := s.st.GetItem(id)
+			if now.Status == "open" {
 				msg := fmt.Sprintf("%s reopened %q: it isn't done after all, and it's open again.", s.cfg.Person, it.Title)
 				if loudDone { // the done woke it: so does this
 					return s.queue(it, msg, "note")
 				}
 				return s.notifyQuietly(it, msg, "note")
+			}
+			if handedOff(now) { // the hand-off stands again
+				return s.queue(it, fmt.Sprintf("%s took that back: %q is handed back to you after all, so carry on with it, and close it with docket done when you're through.", s.cfg.Person, it.Title), "note")
 			}
 		}
 		return nil
@@ -330,6 +340,42 @@ func (s *Server) handOffText(it store.Item, note string) string {
 		"sending something as them, anything physical), do everything else and file just that step as a new item. "+
 		"Either way, close this one when you're through: docket done %s --why \"<what you did, and anything you filed for what's left>\".",
 		handOffMark, how, p, within, p, it.ID)
+}
+
+// handedOff reports an item whose latest answer hands it back to its agent,
+// on its way or delivered.
+func handedOff(it store.Item) bool {
+	return (it.Status == "answered" || it.Status == "delivered") && strings.HasPrefix(it.Answer, handOffMark)
+}
+
+// closeHandOff is the human closing a task they had handed back to its
+// agent (Done: they did it themselves; Dismiss: it isn't wanted). A hand-off
+// still on its way is withdrawn, and undoing the close (decision did) sends
+// it after all. An agent that has it, or may have it, is told at once to
+// stop.
+func (s *Server) closeHandOff(it store.Item, a Action, did int64) error {
+	if err := s.st.WithdrawAnswers(it.ID, did, "the item was closed before it went out"); err != nil {
+		return err
+	}
+	reached := false
+	ds, _ := s.st.ItemDeliveries(it.ID)
+	for _, d := range ds {
+		if d.Kind == "answer" && (d.Status == "sent" || d.Status == "confirmed") && d.CreatedAt >= it.AnsweredAt {
+			reached = true
+		}
+	}
+	if !reached {
+		return nil
+	}
+	p := s.cfg.Person
+	msg := fmt.Sprintf("%s %s %q, which they had handed back to you: they've done it themselves. Stop working on it, and don't redo any of it; there's nothing to close.", p, doneMark, it.Title)
+	if a.Kind == "dismiss" {
+		msg = fmt.Sprintf("%s dismissed %q, which they had handed back to you: they don't want it done. Stop working on it; there's nothing to close. If you already changed something for it, tell them what.", p, it.Title)
+	}
+	if n := strings.TrimSpace(a.Text); n != "" {
+		msg += " Their note: " + n
+	}
+	return s.queue(it, msg, "done")
 }
 
 // handOffNote is the human's note in a hand-off's answer, if they typed one.

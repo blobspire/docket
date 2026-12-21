@@ -383,7 +383,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 				if !ok && !d.Explicit {
 					it, ok = s.ActiveByAgentKey(k, "", r.Machine)
 				}
-
+				// No project at all (outside any repository): the one
+				// delivered item with this key filed from this folder by a
+				// session that's gone (this one, before a /clear or resume).
+				if !ok && pk == "" {
+					it, ok = s.DeliveredOnMachineByKey(k, r.Machine, cwd)
+				}
 				return it, ok
 			}
 			it, ok = byKey(o.agentKey(d.Key, r.Machine))
@@ -399,7 +404,8 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
-		if ok && d.Note != "" && hasReceivedAsk(s, it.ID) {
+		answers := ok && d.Note != "" && hasReceivedAsk(s, it.ID)
+		if answers {
 			if err := addAnswer(s, it.ID, clip(d.Note, 20000)); err != nil {
 				return err
 			}
@@ -407,10 +413,26 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		// Only an item that still needs someone (or one whose answer the
 		// agent has, waiting for it to close the loop): an agent's "done"
 		// must never overwrite the human's dismissal or "not worth my time".
-		if !ok || !(active(it.Status) || it.Status == "delivered") {
+		if !ok {
 			return nil
 		}
-		return s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), "")
+		// The human closed it first (they did it themselves, say): the
+		// agent's note is kept beside their close, which stands.
+		if (it.Status == "done" || it.Status == "dismissed") && strings.TrimSpace(d.Note) != "" && !answers {
+			if _, act, prev, _ := s.TopDecision(it.ID); humanClosed(act, prev) {
+				return s.SetAgentNote(it.ID, clip(strings.TrimSpace(d.Note), 2000))
+			}
+			return nil
+		}
+		if !(active(it.Status) || it.Status == "delivered") {
+			return nil
+		}
+		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
+			return err
+		}
+		// An answer still on its way would only resume a finished session
+		// with a question that's settled.
+		return s.WithdrawAnswers(it.ID, 0, "the agent closed the item before it went out")
 
 	case "SessionStart":
 		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}
@@ -802,6 +824,18 @@ func keyNorm(k string) string {
 
 // itemIDOK is a plain item id, like the CLI makes (dk-…).
 var itemIDOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// humanClosed reports a latest decision that closed the item: the human's
+// done, dismissal or "not worth my time", or a stash or Remove that closed it.
+func humanClosed(action, prev string) bool {
+	switch action {
+	case "done", "dismiss", "noise", "unstash":
+		return true
+	case "stash":
+		return prev == "open" || prev == "snoozed" || prev == "maybe"
+	}
+	return false
+}
 
 func active(status string) bool {
 	return status == "maybe" || status == "open" || status == "snoozed" || status == "answered"
