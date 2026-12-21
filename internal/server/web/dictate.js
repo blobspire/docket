@@ -487,7 +487,6 @@
     const t = text.value.trim();
     if (s.stopping) { err.textContent = "Still saving what you said: a moment."; return; }
     if (s.r) return stopRec(s, true);
-    if (s.starting) return;
     // A send can finish after you've closed this and opened something else,
     // which it then leaves alone.
     const mine = opening, still = () => isOpen() && mine === opening;
