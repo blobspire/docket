@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -116,11 +115,20 @@ type fileState struct {
 	Offset int64           `json:"offset"`
 	Size   int64           `json:"size"`
 	Days   map[string]*Day `json:"days"`
-	// Recent holds the last API requests counted in this file. Claude Code
-	// writes one line per content block of a reply (thinking, text, each
-	// tool call), and every line repeats the whole reply's usage, so a
-	// reply is counted once, by its message and request ids.
-	Recent []string `json:"recent,omitempty"`
+	// Replies are the replies this file was credited with, by message id.
+	// Claude Code writes one line per content block of a reply (thinking,
+	// text, each tool call), each repeating the reply's usage, and a forked
+	// session's file (and its copy of subagents/) repeats the replies it
+	// was forked from. A reply counts once, in the first file it's read in.
+	Replies map[string]*reply `json:"replies,omitempty"`
+}
+
+// reply is one counted reply: its day, and the output tokens counted for it.
+// Older Claude Code wrote a reply's first line before it finished, with
+// fewer output tokens than the lines after it.
+type reply struct {
+	Day    string `json:"d"`
+	Output int64  `json:"o"`
 }
 
 // cacheVersion changes whenever counting changes, so totals cached by an
@@ -132,9 +140,10 @@ type cache struct {
 	Files   map[string]*fileState `json:"files"`
 }
 
-// recentKeep is how many request ids a file remembers. A reply's lines are
-// written together, so a few are plenty.
-const recentKeep = 16
+// keepReplies is how far back a file remembers its replies, at least: as far
+// as the server asks (8 days), so a fork of a session in that window doesn't
+// count its replies again.
+const keepReplies = 8 * 24 * time.Hour
 
 // Scan returns per-session, per-day token totals for transcripts modified
 // since `since`. Subagent transcripts count toward their parent session. It
@@ -149,6 +158,12 @@ func Scan(since time.Time) ([]Day, error) {
 	if c.Files == nil || c.Version != cacheVersion {
 		c = cache{Version: cacheVersion, Files: map[string]*fileState{}}
 	}
+	owner := map[string]string{} // message id -> the file credited with it
+	for p, st := range c.Files {
+		for id := range st.Replies {
+			owner[id] = p
+		}
+	}
 	seen := map[string]bool{}
 	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
@@ -161,18 +176,39 @@ func Scan(since time.Time) ([]Day, error) {
 		seen[path] = true
 		st := c.Files[path]
 		if st == nil || info.Size() < st.Offset {
-			st = &fileState{Days: map[string]*Day{}} // new or rewritten
+			if st != nil { // rewritten: its replies are read again
+				for id := range st.Replies {
+					if owner[id] == path {
+						delete(owner, id)
+					}
+				}
+			}
+			st = &fileState{Days: map[string]*Day{}, Replies: map[string]*reply{}}
 			c.Files[path] = st
 		}
+		if st.Replies == nil {
+			st.Replies = map[string]*reply{}
+		}
 		if info.Size() > st.Offset {
-			readFrom(path, st, parentSession(root, path))
+			readFrom(path, st, parentSession(root, path), owner)
 		}
 		st.Size = info.Size()
 		return nil
 	})
-	for p := range c.Files {
+	keepFrom := time.Now().Add(-keepReplies)
+	if since.Before(keepFrom) {
+		keepFrom = since
+	}
+	keep := keepFrom.UTC().Format("2006-01-02")
+	for p, st := range c.Files {
 		if !seen[p] {
 			delete(c.Files, p)
+			continue
+		}
+		for id, r := range st.Replies {
+			if r.Day < keep {
+				delete(st.Replies, id)
+			}
 		}
 	}
 	if b, err := json.Marshal(c); err == nil {
@@ -224,7 +260,7 @@ func parentSession(root, path string) string {
 	return ""
 }
 
-func readFrom(path string, st *fileState, parent string) {
+func readFrom(path string, st *fileState, parent string, owner map[string]string) {
 	f, err := os.Open(path)
 	if err != nil {
 		return
@@ -267,15 +303,6 @@ func readFrom(path string, st *fileState, parent string) {
 		if u.Input+u.Output+u.CacheWrite+u.CacheRead == 0 {
 			continue
 		}
-		if key := l.Message.ID + "|" + l.RequestID; key != "|" {
-			if slices.Contains(st.Recent, key) {
-				continue // another line of a reply already counted
-			}
-			st.Recent = append(st.Recent, key)
-			if len(st.Recent) > recentKeep {
-				st.Recent = st.Recent[len(st.Recent)-recentKeep:]
-			}
-		}
 		sid := l.SessionID
 		if parent != "" {
 			sid = parent
@@ -283,6 +310,25 @@ func readFrom(path string, st *fileState, parent string) {
 		day := "unknown"
 		if t, err := time.Parse(time.RFC3339Nano, l.Timestamp); err == nil {
 			day = t.UTC().Format("2006-01-02")
+		}
+		id := firstNonEmpty(l.Message.ID, l.RequestID)
+		if id != "" {
+			if o, ok := owner[id]; ok && o != path {
+				continue // a fork's copy of a reply counted in another file
+			}
+			if r := st.Replies[id]; r != nil {
+				// Another line of a reply already counted: only output
+				// tokens an earlier line hadn't reported yet are new.
+				if u.Output > r.Output {
+					if d := st.Days[sid+"|"+r.Day]; d != nil {
+						d.Output += u.Output - r.Output
+					}
+					r.Output = u.Output
+				}
+				continue
+			}
+			st.Replies[id] = &reply{Day: day, Output: u.Output}
+			owner[id] = path
 		}
 		k := sid + "|" + day
 		d := st.Days[k]
@@ -296,4 +342,11 @@ func readFrom(path string, st *fileState, parent string) {
 		d.CacheRead += u.CacheRead
 	}
 	st.Offset = off
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

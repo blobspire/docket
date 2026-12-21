@@ -113,3 +113,46 @@ func TestScanCountsEachReplyOnce(t *testing.T) {
 		t.Fatalf("after an old cache = %+v", days)
 	}
 }
+
+// A forked session's file repeats the replies it was forked from (with the
+// original or a new session id), and copies the original's subagents/. Each
+// reply counts once in all. A reply whose first line was written before it
+// finished counts its final output. A rewritten file counts its replies anew.
+func TestScanCountsForkedAndGrowingRepliesOnce(t *testing.T) {
+	claude, home := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("DOCKET_HOME", home)
+	proj := filepath.Join(claude, "projects", "-w")
+	for _, s := range []string{"s1", "s2", "s3"} {
+		os.MkdirAll(filepath.Join(proj, s, "subagents"), 0o700)
+	}
+	stamp := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	line := func(sid, msg string, out int) string {
+		return `{"type":"assistant","sessionId":"` + sid + `","requestId":"r-` + msg + `","timestamp":"` + stamp + `","message":{"id":"` + msg + `","usage":{"input_tokens":1,"output_tokens":` + itoa(out) + `,"cache_read_input_tokens":10}}}` + "\n"
+	}
+	write := func(rel, s string) { os.WriteFile(filepath.Join(proj, rel), []byte(s), 0o600) }
+	since := time.Now().Add(-48 * time.Hour)
+	out := func() map[string]int64 {
+		days, _ := Scan(since)
+		m := map[string]int64{}
+		for _, d := range days {
+			m[d.SessionID] += d.Output
+		}
+		return m
+	}
+	write("s1.jsonl", line("s1", "m1", 4)+line("s1", "m1", 40)) // first line written mid-reply
+	write("s1/subagents/a.jsonl", line("agent-a", "m3", 100))
+	if got := out(); got["s1"] != 140 {
+		t.Fatalf("original = %v", got)
+	}
+	write("s2.jsonl", line("s1", "m1", 40)+line("s2", "m2", 7)) // fork keeping s1's id on copies
+	write("s2/subagents/a.jsonl", line("agent-a", "m3", 100))   // its copy of subagents/
+	write("s3.jsonl", line("s3", "m1", 40)+line("s3", "m4", 9)) // fork rewriting the id
+	if got := out(); got["s1"] != 140 || got["s2"] != 7 || got["s3"] != 9 {
+		t.Fatalf("after forks = %v", got)
+	}
+	write("s1.jsonl", line("s1", "m1", 40)) // rewritten, shorter
+	if got := out(); got["s1"] != 140 || got["s2"] != 7 || got["s3"] != 9 {
+		t.Fatalf("after a rewrite = %v", got)
+	}
+}
