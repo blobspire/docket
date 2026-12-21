@@ -3,6 +3,7 @@ package usage
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,4 +66,50 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return s
+}
+
+// Claude Code writes a line per content block of a reply, each repeating the
+// reply's usage: the reply counts once, even when its lines are read by two
+// scans. Totals cached by an older docket are recounted.
+func TestScanCountsEachReplyOnce(t *testing.T) {
+	claude := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("DOCKET_HOME", home)
+	proj := filepath.Join(claude, "projects", "-w-site")
+	os.MkdirAll(proj, 0o700)
+	path := filepath.Join(proj, "s1.jsonl")
+	stamp := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	block := func(msg, req, kind string) string {
+		return `{"type":"assistant","sessionId":"s1","requestId":"` + req + `","timestamp":"` + stamp + `","message":{"id":"` + msg + `","content":[{"type":"` + kind + `"}],` +
+			`"usage":{"input_tokens":2,"output_tokens":40,"cache_creation_input_tokens":300,"cache_read_input_tokens":5000}}}` + "\n"
+	}
+	result := `{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}` + "\n"
+	os.WriteFile(path, []byte(block("m1", "r1", "thinking")+block("m1", "r1", "text")+block("m1", "r1", "tool_use")), 0o600)
+	since := time.Now().Add(-48 * time.Hour)
+	days, _ := Scan(since)
+	if len(days) != 1 || days[0].Output != 40 || days[0].CacheRead != 5000 || days[0].CacheWrite != 300 || days[0].Input != 2 {
+		t.Fatalf("one reply in three lines = %+v", days)
+	}
+	// The reply's last tool call lands after a tool result, in the next
+	// scan; then a second reply.
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(result + block("m1", "r1", "tool_use") + block("m2", "r2", "text") + block("m2", "r2", "tool_use"))
+	f.Close()
+	days, _ = Scan(since)
+	if len(days) != 1 || days[0].Output != 80 || days[0].CacheRead != 10000 {
+		t.Fatalf("two replies = %+v", days)
+	}
+	// An older docket's cache, with every line counted, is read again.
+	b, _ := os.ReadFile(filepath.Join(home, "usage-cache.json"))
+	old := strings.Replace(string(b), `"version":2`, `"version":0`, 1)
+	old = strings.Replace(old, `"output":80`, `"output":200`, 1)
+	if old == string(b) {
+		t.Fatalf("cache = %s", b)
+	}
+	os.WriteFile(filepath.Join(home, "usage-cache.json"), []byte(old), 0o600)
+	days, _ = Scan(since)
+	if len(days) != 1 || days[0].Output != 80 {
+		t.Fatalf("after an old cache = %+v", days)
+	}
 }

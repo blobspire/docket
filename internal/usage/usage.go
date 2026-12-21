@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,11 +116,25 @@ type fileState struct {
 	Offset int64           `json:"offset"`
 	Size   int64           `json:"size"`
 	Days   map[string]*Day `json:"days"`
+	// Recent holds the last API requests counted in this file. Claude Code
+	// writes one line per content block of a reply (thinking, text, each
+	// tool call), and every line repeats the whole reply's usage, so a
+	// reply is counted once, by its message and request ids.
+	Recent []string `json:"recent,omitempty"`
 }
 
+// cacheVersion changes whenever counting changes, so totals cached by an
+// older docket are read again from the start.
+const cacheVersion = 2
+
 type cache struct {
-	Files map[string]*fileState `json:"files"`
+	Version int                   `json:"version"`
+	Files   map[string]*fileState `json:"files"`
 }
+
+// recentKeep is how many request ids a file remembers. A reply's lines are
+// written together, so a few are plenty.
+const recentKeep = 16
 
 // Scan returns per-session, per-day token totals for transcripts modified
 // since `since`. Subagent transcripts count toward their parent session. It
@@ -131,8 +146,8 @@ func Scan(since time.Time) ([]Day, error) {
 	if b, err := os.ReadFile(cachePath); err == nil {
 		json.Unmarshal(b, &c)
 	}
-	if c.Files == nil {
-		c.Files = map[string]*fileState{}
+	if c.Files == nil || c.Version != cacheVersion {
+		c = cache{Version: cacheVersion, Files: map[string]*fileState{}}
 	}
 	seen := map[string]bool{}
 	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -234,7 +249,9 @@ func readFrom(path string, st *fileState, parent string) {
 			SessionID string `json:"sessionId"`
 			Cwd       string `json:"cwd"`
 			Timestamp string `json:"timestamp"`
+			RequestID string `json:"requestId"`
 			Message   struct {
+				ID    string `json:"id"`
 				Usage struct {
 					Input      int64 `json:"input_tokens"`
 					Output     int64 `json:"output_tokens"`
@@ -249,6 +266,15 @@ func readFrom(path string, st *fileState, parent string) {
 		u := l.Message.Usage
 		if u.Input+u.Output+u.CacheWrite+u.CacheRead == 0 {
 			continue
+		}
+		if key := l.Message.ID + "|" + l.RequestID; key != "|" {
+			if slices.Contains(st.Recent, key) {
+				continue // another line of a reply already counted
+			}
+			st.Recent = append(st.Recent, key)
+			if len(st.Recent) > recentKeep {
+				st.Recent = st.Recent[len(st.Recent)-recentKeep:]
+			}
 		}
 		sid := l.SessionID
 		if parent != "" {
