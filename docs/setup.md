@@ -130,7 +130,7 @@ docket itself uses very little of your plan. Measured over a week of heavy use o
 
 - **In every session:** the CLAUDE.md block and the skill's one-line listing (about 800 tokens, cached), the skill when an agent files something, and the `docket` commands agents run. Together that came to about 0.5% of those sessions' usage, weighted by API prices.
 - **Its own model calls**, all capped: weekly preference rules (a few cents a week), the router for each idea you dictate, and, if you set up email, three triage passes a day (about $0.15 a day at API prices) and a draft for each email that needs a reply (up to $5 each).
-- **Work it starts for you:** answers resuming ended sessions, sessions told to continue after a usage limit, idea sessions, leads on a schedule. That is your agents working, not docket's overhead, and it's where a usage figure for docket would come from. `[resume]`, `[limits]`, a lead's `schedule` and `[email]` control each.
+- **Work it starts for you:** answers resuming ended sessions, sessions told to continue after a usage limit, idea sessions, leads on a schedule. That is your agents working, not docket's overhead, and it's where a usage figure for docket would come from. `[resume]`, `[limits]`, `[ideas]` and a lead's `schedule` control each.
 
 The Health page shows tokens by lead, and by project for sessions no lead owns. Versions before 0.10.2 counted most replies two to three times there.
 

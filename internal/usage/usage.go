@@ -120,6 +120,8 @@ type fileState struct {
 	// text, each tool call), each repeating the reply's usage, and a forked
 	// session's file (and its copy of subagents/) repeats the replies it
 	// was forked from. A reply counts once, in the first file it's read in.
+	// They're kept as long as Days, so a later fork or a wider scan can't
+	// count them again.
 	Replies map[string]*reply `json:"replies,omitempty"`
 }
 
@@ -139,11 +141,6 @@ type cache struct {
 	Version int                   `json:"version"`
 	Files   map[string]*fileState `json:"files"`
 }
-
-// keepReplies is how far back a file remembers its replies, at least: as far
-// as the server asks (8 days), so a fork of a session in that window doesn't
-// count its replies again.
-const keepReplies = 8 * 24 * time.Hour
 
 // Scan returns per-session, per-day token totals for transcripts modified
 // since `since`. Subagent transcripts count toward their parent session. It
@@ -195,20 +192,9 @@ func Scan(since time.Time) ([]Day, error) {
 		st.Size = info.Size()
 		return nil
 	})
-	keepFrom := time.Now().Add(-keepReplies)
-	if since.Before(keepFrom) {
-		keepFrom = since
-	}
-	keep := keepFrom.UTC().Format("2006-01-02")
-	for p, st := range c.Files {
+	for p := range c.Files {
 		if !seen[p] {
 			delete(c.Files, p)
-			continue
-		}
-		for id, r := range st.Replies {
-			if r.Day < keep {
-				delete(st.Replies, id)
-			}
 		}
 	}
 	if b, err := json.Marshal(c); err == nil {

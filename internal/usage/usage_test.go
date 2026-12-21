@@ -156,3 +156,40 @@ func TestScanCountsForkedAndGrowingRepliesOnce(t *testing.T) {
 		t.Fatalf("after a rewrite = %v", got)
 	}
 }
+
+// The server's 8-day scans don't make a wider scan, or a fork made later,
+// count a reply older than 8 days again.
+func TestScanWindowsDontRecountOldReplies(t *testing.T) {
+	claude, home := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("DOCKET_HOME", home)
+	proj := filepath.Join(claude, "projects", "-w")
+	os.MkdirAll(proj, 0o700)
+	now := time.Now()
+	line := func(sid, msg string, out int, at time.Time) string {
+		return `{"type":"assistant","sessionId":"` + sid + `","timestamp":"` + at.UTC().Format(time.RFC3339) + `","message":{"id":"` + msg + `","usage":{"output_tokens":` + itoa(out) + `}}}` + "\n"
+	}
+	old, recent := now.Add(-10*24*time.Hour), now.Add(-time.Hour)
+	week, month := now.Add(-8*24*time.Hour), now.Add(-30*24*time.Hour)
+	out := func(since time.Time) map[string]int64 {
+		days, _ := Scan(since)
+		m := map[string]int64{}
+		for _, d := range days {
+			m[d.SessionID] += d.Output
+		}
+		return m
+	}
+	os.WriteFile(filepath.Join(proj, "s1.jsonl"), []byte(line("s1", "m1", 100, old)+line("s1", "m2", 5, recent)), 0o600)
+	out(week)
+	os.WriteFile(filepath.Join(proj, "s2.jsonl"), []byte(line("s1", "m1", 100, old)+line("s1", "m2", 5, recent)+line("s2", "m3", 7, now)), 0o600)
+	out(week)
+	if got := out(month); got["s1"] != 105 || got["s2"] != 7 {
+		t.Fatalf("30 days after 8-day scans = %v", got)
+	}
+	if got := out(week); got["s1"] != 5 || got["s2"] != 7 {
+		t.Fatalf("8 days = %v", got)
+	}
+	if got := out(month); got["s1"] != 105 || got["s2"] != 7 {
+		t.Fatalf("30 days again = %v", got)
+	}
+}
