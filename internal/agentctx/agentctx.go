@@ -473,17 +473,35 @@ func (c Context) Merged(o Overlay) Context {
 		}
 		return ea.filing != nil && eb.closing != nil
 	})
-	live := func(key, project string) *entry {
+	// The entry a filing merges into, as the server finds it: by its key's
+	// project, else one moved into the project (this session's first).
+	live := func(key, project, session string) *entry {
+		if key == "" {
+			return nil
+		}
 		for _, e := range entries {
-			if !e.gone && key != "" && e.Key == key && firstNonEmpty(e.KeyProject, e.Project) == project { // as the server merges: by its key
+			if !e.gone && e.Key == key && firstNonEmpty(e.KeyProject, e.Project) == project {
 				return e
 			}
 		}
-		return nil
+		if project == "" || project == unsorted {
+			return nil
+		}
+		var best *entry
+		for _, e := range entries {
+			if e.gone || e.Key != key || !e.Moved || e.Project != project {
+				continue
+			}
+			mineE, mineB := session != "" && e.SessionID == session, best != nil && session != "" && best.SessionID == session
+			if best == nil || (mineE && !mineB) || (mineE == mineB && (e.CreatedAt > best.CreatedAt || (e.CreatedAt == best.CreatedAt && e.ID > best.ID))) {
+				best = e
+			}
+		}
+		return best
 	}
 	for _, ev := range events {
 		if it := ev.filing; it != nil {
-			if e := live(it.Key, it.Project); e != nil {
+			if e := live(it.Key, it.Project, it.SessionID); e != nil {
 				e.Aliases = append(e.Aliases, e.ID)
 				e.ID, e.Title, e.local = it.ID, it.Title, true
 				e.ids = append(e.ids, it.ID)

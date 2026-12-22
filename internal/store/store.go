@@ -1306,6 +1306,19 @@ func (s *Store) Undo(id string) (string, error) { return s.UndoIf(id, 0) }
 // UndoIf is Undo, but only if the latest decision is still the one with id
 // expect (0: any). Two clicks racing can't undo two decisions.
 func (s *Store) UndoIf(id string, expect int64) (string, error) {
+	return s.undo(id, expect, false)
+}
+
+// UndoToAgentClose undoes the human's close (decision expect) of an item
+// its agent closed too since: the item stays closed, by the agent (with
+// its note), and nothing the human's close withdrew goes out; an answer
+// still on its way is withdrawn, as the agent's close does. One
+// transaction, so the deliverer never sees the item open in between.
+func (s *Store) UndoToAgentClose(id string, expect int64) (string, error) {
+	return s.undo(id, expect, true)
+}
+
+func (s *Store) undo(id string, expect int64, toAgent bool) (string, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return "", err
@@ -1364,6 +1377,10 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 			prev = "delivered"
 		}
 	}
+	status := prev
+	if toAgent {
+		status = "done"
+	}
 	// Back to an open state: the closing note no longer describes it.
 	if _, err := tx.Exec(`UPDATE items SET status=?, snoozed_until=NULL, updated_at=?, answer=CASE WHEN ? IN ('answer','approve','decline','choose') THEN '' ELSE answer END,
 		expires_at=CASE WHEN ?='expire' THEN 0 ELSE expires_at END,
@@ -1371,7 +1388,7 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 		resolution=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN '' ELSE resolution END,
 		agent_note=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN '' ELSE agent_note END,
 		agent_closed_at=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN 0 ELSE agent_closed_at END,
-		resolved_at=CASE WHEN ? IN ('done','dismissed','expired') THEN COALESCE(resolved_at, ?) ELSE NULL END WHERE id=?`, prev, now(), action, action, action, stashedAt, prev, prev, prev, prev, now(), id); err != nil {
+		resolved_at=CASE WHEN ? IN ('done','dismissed','expired') THEN COALESCE(resolved_at, ?) ELSE NULL END WHERE id=?`, status, now(), action, action, action, stashedAt, status, status, status, status, now(), id); err != nil {
 		if isDedupeConflict(err) {
 			return "", errors.New("can't undo: an open item with the same key has been filed since")
 		}
@@ -1394,8 +1411,21 @@ func (s *Store) UndoIf(id string, expect int64) (string, error) {
 	for _, kind := range kinds {
 		tx.Exec(`DELETE FROM deliveries WHERE item_id=? AND status='pending' AND created_at>=? AND `+kindIs[kind], id, dts)
 	}
-	// And put back what it withdrew (a hand-off the close stopped).
-	if _, err := tx.Exec(`UPDATE deliveries SET status='pending', error='', withdrawn_by=0 WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, id, did); err != nil {
+	if toAgent {
+		// Closed by the agent, as of when it closed it.
+		if _, err := tx.Exec(`UPDATE items SET resolution=CASE WHEN agent_note<>'' THEN agent_note ELSE 'resolved by the agent' END,
+			resolved_at=CASE WHEN agent_closed_at>0 THEN agent_closed_at ELSE resolved_at END, agent_note='', agent_closed_at=0 WHERE id=?`, id); err != nil {
+			return "", err
+		}
+		const why = "the agent closed the item before it went out"
+		if _, err := tx.Exec(`UPDATE deliveries SET withdrawn_by=0, error=? WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, why, id, did); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=?, withdrawn_by=0 WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, why, id); err != nil {
+			return "", err
+		}
+	} else if _, err := tx.Exec(`UPDATE deliveries SET status='pending', error='', withdrawn_by=0 WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, id, did); err != nil {
+		// And put back what it withdrew (a hand-off the close stopped).
 		return "", err
 	}
 	if _, err := tx.Exec(`DELETE FROM decisions WHERE id=?`, did); err != nil {
@@ -1894,7 +1924,8 @@ func (s *Store) SetChiefNote(id, note string) error {
 // already closed, with its note ("" if none): it's kept beside the human's
 // close.
 func (s *Store) SetAgentClose(id, note string) error {
-	_, err := s.DB.Exec(`UPDATE items SET agent_note=?, agent_closed_at=?, updated_at=? WHERE id=?`, note, now(), now(), id)
+	// A second done without a note keeps the first one's.
+	_, err := s.DB.Exec(`UPDATE items SET agent_note=CASE WHEN ?<>'' THEN ? ELSE agent_note END, agent_closed_at=?, updated_at=? WHERE id=?`, note, note, now(), now(), id)
 	return err
 }
 

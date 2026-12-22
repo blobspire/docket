@@ -210,12 +210,12 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 		return st.Reclassify(id, p, u)
 	case "undo":
 		// What the decision being undone already told the agent.
-		_, top, _, dts := s.st.TopDecision(id)
+		topID, _, _, dts := s.st.TopDecision(id)
 		// The agent closed it too since the human's close: undoing theirs
 		// leaves the agent's (it's finished; waiting on it again would wait
 		// for nothing).
-		closing, _ := s.st.ClosingDecision(id)
-		agentToo := it.AgentClosedAt > 0 && closedStatus(it.Status) && top == closing
+		closing := s.st.ClosingDecisionOf(id)
+		agentToo := topID == closing.ID && store.AgentClosedToo(it, closing)
 		sentNoise, sentDone, loudDone := false, false, false
 		if ds, _ := s.st.ItemDeliveries(id); len(ds) > 0 {
 			for _, d := range ds {
@@ -228,7 +228,11 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 				}
 			}
 		}
-		action, err := s.st.UndoIf(id, a.Decision)
+		undo := s.st.UndoIf
+		if agentToo {
+			undo = s.st.UndoToAgentClose
+		}
+		action, err := undo(id, a.Decision)
 		if err != nil {
 			return err
 		}
@@ -244,7 +248,7 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 			if action == "noise" {
 				s.rulesChanged()
 			}
-			return s.closedByAgent(it)
+			return nil
 		}
 		if action == "noise" {
 			s.rulesChanged()
@@ -269,7 +273,7 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 				return s.notifyQuietly(it, msg, "note")
 			}
 			if handed, _ := s.handOffState(now); handed { // the hand-off stands again
-				return s.queue(it, fmt.Sprintf("%s took that back: %q is handed back to you after all, so carry on with it, and close it with docket done when you're through.", s.cfg.Person, it.Title), "note")
+				return s.queue(it, fmt.Sprintf("%s "+tookBack+": %q is handed back to you after all, so carry on with it, and close it with docket done when you're through.", s.cfg.Person, it.Title), "note")
 			}
 		}
 		return nil
@@ -400,15 +404,8 @@ func (s *Server) closeHandOff(it store.Item, kind, note string, did int64, reach
 	return s.queue(it, s.stopText(it, kind, note), "done")
 }
 
-// closedByAgent leaves an item closed by its agent once the human's close
-// of it is undone (the agent closed it too meanwhile): with the agent's
-// note, and nothing of the human's close (or of what it withdrew) going out.
-func (s *Server) closedByAgent(it store.Item) error {
-	if err := s.st.SetStatus(it.ID, "done", firstNonEmptyStr(it.AgentNote, "resolved by the agent"), ""); err != nil {
-		return err
-	}
-	return s.st.WithdrawAnswers(it.ID, 0, "the agent closed the item before it went out")
-}
+// tookBack marks the message that a close's undo sends after its stop.
+const tookBack = "took that back"
 
 // handedBack marks a stop message (stopText).
 const handedBack = "which they had handed back to you"
@@ -522,7 +519,8 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
-		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil || it.AgentClosedAt == 0 {
+		agentToo := store.AgentClosedToo(it, s.st.ClosingDecisionOf(it.ID))
+		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil || !agentToo {
 			return err
 		}
 		// The agent closed it too: the undo left it closed by the agent,
@@ -836,9 +834,19 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 	sess, _, _ := s.st.GetSession(d.SessionID)
 	stop := d.Kind == "done" && strings.Contains(d.Text, handedBack)
 	if stop && retry {
-		// The close it reports was undone since: the hand-off stands.
-		if it, ok, _ := s.st.GetItem(d.ItemID); ok && !closedStatus(it.Status) {
-			s.st.DeliveryDropped(d.ID, "the close was undone")
+		// Only for the close that stands: not one undone since (the
+		// hand-off stood again, or the agent closed it after).
+		it, _, _ := s.st.GetItem(d.ItemID)
+		c := s.st.ClosingDecisionOf(d.ItemID)
+		closes := c.Action == "done" || c.Action == "dismiss" || c.Action == "noise" || c.Action == "unstash" || c.Action == "stash"
+		undone := !closedStatus(it.Status) || !closes
+		if ds, _ := s.st.ItemDeliveries(d.ItemID); !undone {
+			for _, x := range ds { // ids are in the order made
+				undone = undone || (x.Kind == "note" && x.ID > d.ID && strings.Contains(x.Text, tookBack))
+			}
+		}
+		if undone {
+			s.st.DeliveryDropped(d.ID, "the close it reports was undone")
 			return
 		}
 	}

@@ -275,6 +275,8 @@ func (v itemView) ClosedHow() string {
 	how := v.closedHow(res)
 	if n := strings.TrimRight(strings.TrimSpace(v.AgentNote), "."); n != "" {
 		how += "; the agent's note: " + n
+	} else if v.AgentClosedAt > 0 && v.Closed() {
+		how += "; the agent closed it too"
 	}
 	return how
 }

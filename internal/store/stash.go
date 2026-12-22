@@ -149,9 +149,29 @@ func (s *Store) TopDecision(id string) (did int64, action, prev string, ts int64
 // changed its status: a move doesn't, nor does a stash (or Remove) of an
 // item that was already closed.
 func (s *Store) ClosingDecision(id string) (action, prev string) {
-	s.DB.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? AND action<>'reclassify'
-		AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
+	d := s.ClosingDecisionOf(id)
+	return d.Action, d.Prev
+}
+
+// Logged is a logged decision (its id, action, prior status and time).
+type Logged struct {
+	ID           int64
+	Action, Prev string
+	TS           int64
+}
+
+// ClosingDecisionOf is ClosingDecision, with its id and time.
+func (s *Store) ClosingDecisionOf(id string) (d Logged) {
+	s.DB.QueryRow(`SELECT id, action, prev_status, ts FROM decisions WHERE item_id=? AND action<>'reclassify'
+		AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&d.ID, &d.Action, &d.Prev, &d.TS)
 	return
+}
+
+// AgentClosedToo reports that the agent closed it after the human's close
+// (decision d) did: not an older close's record (one a reopen by an older
+// docket left behind, say).
+func AgentClosedToo(it Item, d Logged) bool {
+	return it.AgentClosedAt > 0 && d.ID > 0 && it.AgentClosedAt >= d.TS && closedStatus(it.Status)
 }
 
 // DeliveredBySession finds the session's own item with a delivered answer
