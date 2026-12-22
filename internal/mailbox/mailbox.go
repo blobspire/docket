@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +33,9 @@ type Delivery struct {
 	// Quiet deliveries never wake an idle session: the waiter ignores them,
 	// and the next hook that runs in the session hands them over.
 	Quiet bool `json:"quiet,omitempty"`
+	// When it was put (Claim reads it; Unclaim puts it back as it was, so it
+	// has waited as long as it had).
+	PutAt time.Time `json:"-"`
 }
 
 var safe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -41,6 +45,38 @@ type Box struct{ Dir string }
 func (b Box) inbox(sid string) string   { return filepath.Join(b.Dir, "inbox", sid) }
 func (b Box) claimed(sid string) string { return filepath.Join(b.Dir, "claimed", sid) }
 
+// lock holds a session's box while a delivery is put or claimed, so a claim
+// can't land between Put's look for an earlier copy and its write (a
+// delivery handed again would land twice).
+func (b Box) lock(sid string) (unlock func()) {
+	dir := filepath.Join(b.Dir, "locks")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return func() {}
+	}
+	p := filepath.Join(dir, sid)
+	// Until it holds the file at the path (each retry is a GC that removed
+	// the one it waited on).
+	for {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return func() {}
+		}
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+			f.Close()
+			return func() {}
+		}
+		// GC removed the file while this waited for it: lock the new one.
+		// (Anything else, it's held.)
+		held, err1 := f.Stat()
+		now, err2 := os.Stat(p)
+		if err1 != nil || (err2 != nil && !os.IsNotExist(err2)) || (err2 == nil && os.SameFile(held, now)) {
+			return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+		}
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}
+}
+
 // Put stores a delivery for its session.
 func (b Box) Put(d Delivery) error {
 	if !safe.MatchString(d.SessionID) || !safe.MatchString(d.ID) {
@@ -49,8 +85,12 @@ func (b Box) Put(d Delivery) error {
 	if strings.TrimSpace(d.Text) == "" {
 		return errors.New("mailbox: empty delivery")
 	}
-	if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), d.ID+".json")); err == nil {
-		return nil // already delivered: a resend must not deliver twice
+	defer b.lock(d.SessionID)()
+	// Already delivered, quiet or not: a resend must not deliver twice.
+	for _, n := range []string{d.ID + ".json", d.ID + ".q.json"} {
+		if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), n)); err == nil {
+			return nil
+		}
 	}
 	dir := b.inbox(d.SessionID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -64,14 +104,33 @@ func (b Box) Put(d Delivery) error {
 	if d.Quiet {
 		name = d.ID + ".q.json"
 	}
-	if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), name)); err == nil {
-		return nil
+	// Already waiting (handed out again): it keeps the wait it had.
+	var waiting time.Time
+	for _, n := range []string{d.ID + ".json", d.ID + ".q.json"} {
+		if info, err := os.Stat(filepath.Join(dir, n)); err == nil {
+			waiting = info.ModTime()
+		}
 	}
 	tmp := filepath.Join(dir, "."+d.ID+".tmp")
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, name))
+	if !waiting.IsZero() {
+		os.Chtimes(tmp, waiting, waiting)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	// Waiting under its other name (handed again, quiet then loud or the
+	// other way): this copy replaces it.
+	other := d.ID + ".q.json"
+	if d.Quiet {
+		other = d.ID + ".json"
+	}
+	if err := os.Remove(filepath.Join(dir, other)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // Pending reports whether a session has anything waiting.
@@ -141,6 +200,10 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 	if !safe.MatchString(sid) {
 		return nil, nil
 	}
+	if _, err := os.Stat(b.inbox(sid)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil // nothing ever put here (no lock file made for it)
+	}
+	defer b.lock(sid)()
 	ents, err := os.ReadDir(b.inbox(sid))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -164,12 +227,20 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 		if err := os.Rename(filepath.Join(b.inbox(sid), n), dst); err != nil {
 			continue // someone else claimed it first
 		}
+		var putAt time.Time
+		if info, err := os.Stat(dst); err == nil {
+			putAt = info.ModTime()
+		}
+		// Its age (for GC) counts from now, not from when it was put.
+		t := time.Now()
+		os.Chtimes(dst, t, t)
 		data, err := os.ReadFile(dst)
 		if err != nil {
 			continue
 		}
 		var d Delivery
 		if json.Unmarshal(data, &d) == nil {
+			d.PutAt = putAt
 			out = append(out, d)
 		}
 	}
@@ -181,6 +252,7 @@ func (b Box) Unclaim(sid string, ds []Delivery) {
 	if !safe.MatchString(sid) {
 		return
 	}
+	defer b.lock(sid)()
 	for _, d := range ds {
 		if !safe.MatchString(d.ID) {
 			continue
@@ -190,7 +262,10 @@ func (b Box) Unclaim(sid string, ds []Delivery) {
 			name = d.ID + ".q.json"
 		}
 		os.MkdirAll(b.inbox(sid), 0o700)
-		os.Rename(filepath.Join(b.claimed(sid), name), filepath.Join(b.inbox(sid), name))
+		back := filepath.Join(b.inbox(sid), name)
+		if os.Rename(filepath.Join(b.claimed(sid), name), back) == nil && !d.PutAt.IsZero() {
+			os.Chtimes(back, d.PutAt, d.PutAt)
+		}
 	}
 }
 
@@ -203,18 +278,81 @@ func Text(ds []Delivery) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// GC deletes claimed deliveries older than age.
+// Remember is how long a claimed delivery is remembered (as an empty file
+// once GC has emptied it): a laptop's sync may hand one out again long
+// after (its item closed and reopened), and Put must still know it.
+const Remember = 180 * 24 * time.Hour
+
+// GC empties claimed deliveries older than age, and deletes what's been
+// remembered for Remember.
 func (b Box) GC(age time.Duration) {
 	root := filepath.Join(b.Dir, "claimed")
 	sessions, _ := os.ReadDir(root)
 	for _, s := range sessions {
-		dir := filepath.Join(root, s.Name())
-		files, _ := os.ReadDir(dir)
-		for _, f := range files {
-			if info, err := f.Info(); err == nil && time.Since(info.ModTime()) > age {
-				os.Remove(filepath.Join(dir, f.Name()))
-			}
-		}
-		os.Remove(dir) // only succeeds when empty
+		b.gcClaimed(s.Name(), age)
 	}
+	// A session's lock, once it has nothing left in the box.
+	locks, _ := os.ReadDir(filepath.Join(b.Dir, "locks"))
+	for _, l := range locks {
+		if _, err := os.Stat(b.inbox(l.Name())); err == nil {
+			continue
+		}
+		if _, err := os.Stat(b.claimed(l.Name())); err == nil {
+			continue
+		}
+		if info, err := l.Info(); err == nil && time.Since(info.ModTime()) > age {
+			b.dropLock(l.Name())
+		}
+	}
+}
+
+// dropLock removes a session's lock file, unless someone holds it (a locker
+// that was waiting for it finds it gone, and locks a new one).
+func (b Box) dropLock(sid string) {
+	p := filepath.Join(b.Dir, "locks", sid)
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if _, err := os.Stat(b.inbox(sid)); err == nil {
+		return // put since
+	}
+	// Another GC removed it meanwhile, and the file there now is someone
+	// else's.
+	if held, err := f.Stat(); err != nil {
+		return
+	} else if now, err := os.Stat(p); err != nil || !os.SameFile(held, now) {
+		return
+	}
+	os.Remove(p)
+}
+
+// gcClaimed is GC for one session's claimed deliveries, under its lock (a
+// claim or an unclaim in progress sees its file whole).
+func (b Box) gcClaimed(sid string, age time.Duration) {
+	if !safe.MatchString(sid) {
+		return
+	}
+	defer b.lock(sid)()
+	dir := b.claimed(sid)
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		info, err := f.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, f.Name())
+		switch {
+		case info.Size() > 0 && time.Since(info.ModTime()) > age:
+			os.Truncate(p, 0) // its text goes; that it was delivered stays
+		case info.Size() == 0 && time.Since(info.ModTime()) > Remember:
+			os.Remove(p)
+		}
+	}
+	os.Remove(dir) // only succeeds when empty
 }

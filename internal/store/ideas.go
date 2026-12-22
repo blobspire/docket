@@ -532,9 +532,15 @@ func (s *Store) StartsForIdea(ideaID string) ([]Start, error) {
 }
 
 // StartSent marks a start handed to its machine. It reports whether this
-// call was the one that did (a start is only ever handed out once).
-func (s *Store) StartSent(id string) bool {
-	res, err := s.DB.Exec(`UPDATE starts SET status='sent', sent_at=? WHERE id=? AND status='pending'`, now(), id)
+// call was the one that did (so two overlapping syncs hand it out once; a
+// laptop that acknowledges may be handed it again, StartSentAck).
+func (s *Store) StartSent(id string) bool { return s.StartSentAck(id, false) }
+
+// StartSentAck is StartSent for a laptop that acknowledges what it receives
+// (ackDue): until it does, the start may be handed out again (the laptop
+// runs one start only once).
+func (s *Store) StartSentAck(id string, ackDue bool) bool {
+	res, err := s.DB.Exec(`UPDATE starts SET status='sent', sent_at=?, ack_due=?, hands=hands+1 WHERE id=? AND status='pending'`, now(), ackDue, id)
 	if err != nil {
 		return false
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/blobspire/docket/internal/config"
 	"github.com/blobspire/docket/internal/hook"
 	"github.com/blobspire/docket/internal/mailbox"
+	"github.com/blobspire/docket/internal/pushack"
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/server"
 	"github.com/blobspire/docket/internal/sessions"
@@ -653,13 +654,18 @@ func syncCmd(args []string, stdout io.Writer) error {
 			defer os.WriteFile(stamp, []byte(time.Now().Format(time.RFC3339)), 0o600)
 		}
 	}
-	sessJSON, _ := json.Marshal(env)
 	sent, delivered := 0, 0
-	for page := 0; page < 50; page++ {
+	for page := 0; page < maxSyncPages; page++ {
 		var exp bytes.Buffer
 		tr, err := sp.Export(&exp, sp.Acked(), 4<<20)
 		if err != nil {
 			return err
+		}
+		if tr.More && page == maxSyncPages-1 {
+			// The last page this sync sends: the server hands out what's
+			// waiting on a sync's last page. The rest goes next time.
+			tr.More = false
+			exp = lastPage(exp.Bytes(), tr)
 		}
 		if page == 0 {
 			// Idea sessions waiting for their folder to be trusted, looked
@@ -667,9 +673,13 @@ func syncCmd(args []string, stdout io.Writer) error {
 			// then has its SessionStart in this batch, never both.
 			if blocked := sessions.TrustBlocked(); len(blocked) > 0 {
 				env["_blocked"] = blocked
-				sessJSON, _ = json.Marshal(env)
 			}
 		}
+		// What earlier syncs handed this machine and it kept: the server
+		// hands out again what it isn't told reached here.
+		ackD, ackS := pushack.Load().Pending()
+		env["_acks"] = server.Acks{Deliveries: ackD, Starts: ackS}
+		sessJSON, _ := json.Marshal(env)
 		var buf bytes.Buffer
 		buf.Write(sessJSON)
 		buf.WriteByte('\n')
@@ -689,11 +699,22 @@ func syncCmd(args []string, stdout io.Writer) error {
 		if err == nil && reply.Cursor != "" {
 			sp.Ack(c, 72*time.Hour)
 		}
+		if reply.AcksOK {
+			pushack.Sent(ackD, ackS)
+		}
+		var got []string
+		have := pushack.Load()
 		for _, d := range reply.Deliveries {
+			if have.Has(d.ID) { // handed out again: it's here already
+				got = append(got, d.ID)
+				continue
+			}
 			if err := box.Put(d); err == nil {
 				delivered++
+				got = append(got, d.ID)
 			}
 		}
+		pushack.Received(got)
 		if reply.Rules != nil {
 			server.WriteRules([]byte(*reply.Rules))
 		}
@@ -701,7 +722,9 @@ func syncCmd(args []string, stdout io.Writer) error {
 			agentctx.Write([]byte(*reply.Context))
 		}
 		for _, st := range reply.Starts {
-			runStart(st, sp)
+			if pushack.ClaimStart(st.ID) { // one handed out again runs once
+				runStart(st, sp)
+			}
 		}
 		for _, sha := range reply.WantBlobs {
 			if f, err := os.Open(filepath.Join(sp.Dir, "blobs", sha)); err == nil {
@@ -713,8 +736,7 @@ func syncCmd(args []string, stdout io.Writer) error {
 		if !tr.More {
 			break
 		}
-		next, _ := json.Marshal(map[string]any{"_sessions": nil, "_context_hash": agentctx.CurrentHash(), "_rules_hash": server.RulesHash()})
-		sessJSON = next
+		env = map[string]any{"_sessions": nil, "_context_hash": agentctx.CurrentHash(), "_rules_hash": server.RulesHash()}
 	}
 	// An answer no waiter took (the session sat idle past its waiter's 12
 	// hours) is typed into the session's tmux pane, as the server does for
@@ -909,6 +931,7 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 				Blocked     map[string]string `json:"_blocked"`
 				ContextHash *string           `json:"_context_hash"`
 				RulesHash   *string           `json:"_rules_hash"`
+				Acks        *server.Acks      `json:"_acks"`
 			}
 			if json.Unmarshal(all[:i], &env) == nil {
 				if string(env.Sessions) != "null" {
@@ -924,6 +947,7 @@ func serverCmd(args []string, stdin io.Reader, stdout io.Writer) error {
 				if env.RulesHash != nil {
 					have.Rules = *env.RulesHash
 				}
+				have.Acks = env.Acks
 			}
 			all = all[i+1:]
 		}
@@ -1056,4 +1080,23 @@ func initServer(machine, person, publicURL, topic, tz string, service bool, stdo
 		fmt.Fprintf(stdout, "Phone pushes for act-now items go through %s, topic %q. Subscribe to it in the ntfy app, then: docket server test-push\nA push carries the item's title and first line through that service; set topic = \"\" in the config to turn pushes off.\n", cfg.Ntfy.Server, cfg.Ntfy.Topic)
 	}
 	return nil
+}
+
+// maxSyncPages is how many pages one docket sync sends at most.
+const maxSyncPages = 50
+
+// lastPage rewrites an export's trailer (its last line) to tr.
+func lastPage(exp []byte, tr spool.Trailer) bytes.Buffer {
+	body := bytes.TrimRight(exp, "\n")
+	if i := bytes.LastIndexByte(body, '\n'); i >= 0 {
+		body = body[:i+1]
+	} else {
+		body = nil
+	}
+	var out bytes.Buffer
+	out.Write(body)
+	tb, _ := json.Marshal(tr)
+	out.Write(tb)
+	out.WriteByte('\n')
+	return out
 }

@@ -38,6 +38,7 @@ Some observations that shaped the design:
 - **Spool:** hourly append-only JSONL segments, written under `flock`. Each record has a ULID id, the machine, the event, the session id, the working directory, tmux location, and the hook payload with long strings truncated. Evidence files are stored by content hash.
 - **Pull protocol:** `docket spool export --cursor C` returns only complete lines plus a trailer with the next cursor. The server stores the records (`INSERT OR IGNORE` by id) and the cursor in one transaction, then sends `docket spool ack C`. Delivery is at-least-once and de-duplicated.
 - **Direction:** the server opens every connection with the system `ssh`. Laptops that sleep and lab machines that can't reach the server still work.
+- **Push machines (laptops):** `docket sync` sends the spool the same way, and the reply carries the answers and session starts waiting for the laptop. The laptop acknowledges what it kept in its next sync (`~/.docket/state/acks.json`). After a sync's last page, the server hands out again anything an earlier sync handed over that was never acknowledged, unless the same sync brought its receipt or its start's result. It tries at most 5 times, then marks it as never received. A start handed out twice runs only once: the laptop remembers the starts it ran for a week.
 
 ## Capture: agents decide
 

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -255,6 +256,9 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 		}
 		return "Delivered, no reply yet", false
 	}
+	if v.Delivery.Status == "dropped" && v.Delivery.Error == store.NeverAcked {
+		return "Sent " + strconv.Itoa(v.Delivery.Attempts) + " times, but the laptop never confirmed it got it", true
+	}
 	if e := strings.TrimSpace(v.Delivery.Error); e != "" && v.Delivery.Status == "pending" {
 		return "Not delivered yet: " + clip(e, 90), true
 	}
@@ -295,7 +299,9 @@ func (v itemView) closedHow(res string) string {
 		if n := v.AnswerNote(); n != "" {
 			verb += ", with the note “" + n + "”"
 		}
-		if v.Delivery.Status == "dropped" && v.Delivery.CreatedAt >= v.AnsweredAt {
+		if v.Delivery.Status == "dropped" && v.Delivery.Error == store.NeverAcked {
+			verb += " (the laptop never confirmed it got it)"
+		} else if v.Delivery.Status == "dropped" && v.Delivery.CreatedAt >= v.AnsweredAt {
 			verb += " (it never went out)"
 		}
 		if v.Status == "done" && res != "Stashed" {
