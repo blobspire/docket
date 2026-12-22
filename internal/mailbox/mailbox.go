@@ -66,10 +66,11 @@ func (b Box) lock(sid string) (unlock func()) {
 			return func() {}
 		}
 		// GC removed the file while this waited for it: lock the new one.
-		if held, err := f.Stat(); err == nil {
-			if now, err := os.Stat(p); err == nil && os.SameFile(held, now) {
-				return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
-			}
+		// (Anything else, it's held.)
+		held, err1 := f.Stat()
+		now, err2 := os.Stat(p)
+		if err1 != nil || (err2 != nil && !os.IsNotExist(err2)) || (err2 == nil && os.SameFile(held, now)) {
+			return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
 		}
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
@@ -103,9 +104,19 @@ func (b Box) Put(d Delivery) error {
 	if d.Quiet {
 		name = d.ID + ".q.json"
 	}
+	// Already waiting (handed out again): it keeps the wait it had.
+	var waiting time.Time
+	for _, n := range []string{d.ID + ".json", d.ID + ".q.json"} {
+		if info, err := os.Stat(filepath.Join(dir, n)); err == nil {
+			waiting = info.ModTime()
+		}
+	}
 	tmp := filepath.Join(dir, "."+d.ID+".tmp")
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
+	}
+	if !waiting.IsZero() {
+		os.Chtimes(tmp, waiting, waiting)
 	}
 	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 		return err

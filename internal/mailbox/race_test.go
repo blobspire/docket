@@ -206,3 +206,17 @@ func TestUnclaimKeepsTheWait(t *testing.T) {
 		t.Fatalf("waiting %v after the unclaim", w)
 	}
 }
+
+// Handed out again while it still waits (round 7), it keeps its wait.
+func TestPutAgainKeepsTheWait(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	d := Delivery{ID: "d1", SessionID: "s1", Nonce: "n", Text: "x", Quiet: true}
+	b.Put(d)
+	hour := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(b.inbox("s1"), "d1.q.json"), hour, hour)
+	d.Quiet = false
+	b.Put(d)
+	if w := b.LoudWaiting("s1"); w < 59*time.Minute {
+		t.Fatalf("waiting %v after the second put", w)
+	}
+}
