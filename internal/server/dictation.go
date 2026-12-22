@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/blobspire/docket/internal/store"
 	"github.com/blobspire/docket/internal/ulid"
@@ -78,7 +79,15 @@ func (s *Server) dictationNew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := store.Dictation{ID: id, Login: r.Header.Get("Tailscale-User-Login"), Source: "text",
-		Text: text, ProjectHint: store.Slug(r.PostFormValue("project")), AutoSend: r.PostFormValue("auto_send") != "0"}
+		Text: text, ProjectHint: store.Slug(r.PostFormValue("project")), AutoSend: r.PostFormValue("auto_send") != "0",
+		AskItem: r.PostFormValue("ask"), AskTo: r.PostFormValue("to")}
+	if d.AskItem != "" {
+		if _, ok, _ := s.st.ResolveItem(d.AskItem); !ok {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "that item is gone"})
+			return
+		}
+		d.ProjectHint = ""
+	}
 	switch {
 	case voice:
 		if s.cfg.Transcribe.URL == "" {
@@ -183,6 +192,15 @@ func (s *Server) dictationFinish(w http.ResponseWriter, r *http.Request) {
 	if v := r.PostFormValue("auto_send"); v != "" {
 		b := v != "0"
 		auto = &b
+	}
+	if to := r.PostFormValue("to"); to != "" { // who it's for may have changed while it was recorded
+		s.st.EditDictation(id, func(d *store.Dictation) error {
+			if d.AskItem == "" || d.Status != store.DictRecording {
+				return errors.New("not a question being recorded")
+			}
+			d.AskTo = to
+			return nil
+		})
 	}
 	d, err := s.finishDictation(id, auto, r.PostFormValue("project"), r.PostFormValue("text"), false)
 	if errors.Is(err, errGone) {
@@ -360,6 +378,9 @@ func (s *Server) dictationGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "status": d.Status, "text": d.Text, "transcript": d.Transcript, "error": d.Error, "audio_ms": d.AudioMS})
 }
 
+// savedKey prefixes the kv record of a save of a dictation kept (by its id).
+const savedKey = "dict:saved:"
+
 // dictationAct handles the Ideas page's buttons on a dictation: send a
 // reviewed draft, retry a failure, delete it.
 func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
@@ -370,13 +391,31 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
+	// A save is kept once however often it's sent (a retry, or a later page
+	// sending what an earlier one may have, two at once included): by its
+	// id, or (from a page older than ids) by what it says.
+	saveKey := ""
+	if action == "save" {
+		sid := clipStr(r.PostFormValue("save_id"), 64)
+		if sid == "" {
+			h := sha256.Sum256([]byte(r.PostFormValue("came") + "\x00" + r.PostFormValue("text")))
+			sid = "c:" + hex.EncodeToString(h[:16])
+		}
+		saveKey = savedKey + id + ":" + sid
+		if claimed, err := s.st.Claim(saveKey, strconv.FormatInt(time.Now().Unix(), 10)); err != nil || !claimed {
+			s.actDone(w, r, "/ideas", err) // kept already (or it can't be: say so, and it's sent again)
+			return
+		}
+	}
 	_, err := s.st.EditDictation(id, func(d *store.Dictation) error {
 		switch action {
 		case "send":
-			if d.Status != store.DictDraft && !(d.Status == store.DictFailed && d.Transcript+d.Text != "") {
+			// (A failed one can go with what's typed in its place.)
+			typed := strings.TrimSpace(r.PostFormValue("text"))
+			if d.Status != store.DictDraft && !(d.Status == store.DictFailed && d.Transcript+d.Text+typed != "") {
 				return errors.New("only a draft can be sent")
 			}
-			if t := strings.TrimSpace(r.PostFormValue("text")); t != "" {
+			if t := typed; t != "" {
 				d.Text = clipStr(t, maxDictText)
 			}
 			if strings.TrimSpace(d.Text) == "" {
@@ -385,7 +424,20 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 			if p := r.PostFormValue("project"); p != "" {
 				d.ProjectHint = store.Slug(p)
 			}
+			if to := r.PostFormValue("to"); to != "" && d.AskItem != "" {
+				d.AskTo = to
+			}
 			d.Status, d.Error, d.SentAt, d.Attempts = store.DictSent, "", time.Now().Unix(), 0
+		case "save": // what was added to a draft in the pop-up before it was closed
+			if d.Status != store.DictDraft && d.Status != store.DictTranscribing && d.Status != store.DictFailed {
+				return errors.New("it isn't a draft any more")
+			}
+			t := strings.TrimSpace(r.PostFormValue("text"))
+			if t == "" {
+				return errors.New("there's nothing to keep")
+			}
+			// The pop-up had came; its words may have come since.
+			d.Text = clipStr(mergeAdded(r.PostFormValue("came"), t, d.Text), maxDictText) // (still transcribing: they go after this)
 		case "retry":
 			if d.Status != store.DictFailed {
 				return errors.New("only a failed dictation can be retried")
@@ -406,6 +458,9 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if err != nil && saveKey != "" {
+		s.st.Unset(saveKey) // not kept: it can be sent again
+	}
 	if err == nil {
 		s.kickTranscribe()
 		s.kickIdeas()
@@ -446,4 +501,24 @@ func (s *Server) finishStale() {
 			s.log.Printf("dictation %s: finishing a stale recording: %v", d.ID, err)
 		}
 	}
+}
+
+// mergeAdded is what a pop-up's box (now) should leave a dictation's text
+// at, when the box started as came and the dictation now says words: what
+// was added goes after words, as the pop-up itself would put it. If what was
+// there has been changed, the box stays as it is, and whatever words said
+// beyond came goes after it.
+func mergeAdded(came, now, words string) string {
+	came, now, words = strings.TrimSpace(came), strings.TrimSpace(now), strings.TrimSpace(words)
+	if words == came {
+		return now
+	}
+	said := words
+	if strings.HasPrefix(words, came) {
+		said = strings.TrimSpace(words[len(came):])
+	}
+	if strings.HasPrefix(now, came) && (came == "" || now == came || unicode.IsSpace(rune(now[len(came)]))) {
+		return joinText(words, now[len(came):])
+	}
+	return joinText(now, said)
 }

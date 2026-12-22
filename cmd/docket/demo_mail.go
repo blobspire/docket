@@ -93,6 +93,10 @@ func demoMailFrom(text string) (demoMail, bool) {
 	return demoMail{}, false
 }
 
+// demoMailAnswer is what the email agent says to any question. docket shows
+// it as plain text.
+const demoMailAnswer = "I read the email, and the reply and the plan still fit it.\n\nThe demo gives this answer to every question about an email. A real agent reads the conversation and your code, and can't do anything else."
+
 var demoThread = regexp.MustCompile(`(?s)=== (T\d+) · .*?\nLatest from: ([^\n]*)`)
 
 // demoMailModel sorts the demo's mail and drafts its replies, the way the
@@ -104,7 +108,9 @@ func demoMailModel(stdin io.Reader, stdout io.Writer) error {
 	}
 	prompt := string(b)
 	var answer any
-	if _, thread, ok := strings.Cut(prompt, "\n## The thread\n"); ok {
+	if strings.HasPrefix(prompt, "You answer ") { // a question about an email, which changes nothing
+		answer = map[string]string{"answer": demoMailAnswer}
+	} else if _, thread, ok := strings.Cut(prompt, "\n## The thread\n"); ok {
 		m, ok := demoMailFrom(thread)
 		if !ok {
 			return errors.New("the demo has no reply for this email")

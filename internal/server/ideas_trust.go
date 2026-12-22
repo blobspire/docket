@@ -115,6 +115,16 @@ func (s *Server) ApplyTrustBlocked(machine string, blocked map[string]string) {
 	if len(blocked) == 0 {
 		return
 	}
+	// New agents' runs too.
+	if hs, err := s.st.Helpers(store.HelpStarting); err == nil {
+		for _, h := range hs {
+			dir, ok := blocked[h.Run]
+			if !ok || h.Run == "" || h.Machine != machine || h.SessionID != "" || s.helpTrustPending(h) {
+				continue
+			}
+			s.markHelperTrust(context.Background(), h, firstNonEmptyStr(dir, h.Dir))
+		}
+	}
 	ideas, err := s.st.Ideas(store.IdeaStarting, store.IdeaFailed)
 	if err != nil {
 		return
@@ -144,16 +154,26 @@ func (s *Server) trustPending(i store.Idea) bool {
 }
 
 // trustStillWanted reports whether a laptop should still answer the trust
-// question the human tapped for: the idea still waits on that run.
+// question the human tapped for: the idea (or new agent) still waits on that
+// run.
 func (s *Server) trustStillWanted(st store.Start) bool {
+	if store.IsHelper(st.IdeaID) { // a new agent's run, after Try again
+		h, ok, _ := s.st.GetHelper(st.IdeaID)
+		return ok && h.Run == st.Name && h.SessionID == "" && h.Status == store.HelpStarting
+	}
 	i, ok, _ := s.st.GetIdea(st.IdeaID)
 	return ok && i.SessionName == st.Name && i.SessionID == "" &&
 		(i.Status == store.IdeaStarting || (i.Status == store.IdeaFailed && i.Blocked == blockedTrust))
 }
 
 // startStillWanted reports whether a laptop should still run a start: its
-// idea still waits on that run.
+// idea (or the new agent docket started to answer a question) still waits
+// on that run.
 func (s *Server) startStillWanted(st store.Start) bool {
+	if store.IsHelper(st.IdeaID) {
+		h, ok, _ := s.st.GetHelper(st.IdeaID)
+		return ok && h.Run == st.Name && h.SessionID == "" && h.Status == store.HelpStarting
+	}
 	i, ok, _ := s.st.GetIdea(st.IdeaID)
 	return ok && i.SessionName == st.Name && i.SessionID == "" && i.Status == store.IdeaStarting
 }

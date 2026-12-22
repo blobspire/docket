@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -88,6 +89,10 @@ func (s *Server) routeOne(ctx context.Context, d store.Dictation) {
 		return nil
 	})
 	if err != nil {
+		return
+	}
+	if d.AskItem != "" { // a question about an item: it goes to an agent as it is
+		s.askDictation(d)
 		return
 	}
 	out, err := s.route(ctx, d)
@@ -268,7 +273,7 @@ func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	// meanwhile wins, and once it's starting the page won't take one.
 	old := i
 	run := ""
-	claimed, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+	claimed, err := s.st.ClaimIdea(i.ID, func(x *store.Idea) error {
 		if x.Status != store.IdeaQueued && x.Status != store.IdeaWaiting {
 			return errors.New("no longer queued")
 		}
@@ -348,30 +353,43 @@ func (s *Server) localMachine() (Machine, bool) {
 // An idea that has to run on one machine (i.Want) only looks there, and
 // fails if it can't run there.
 func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, err error) {
-	avoid := map[string]string{} // machines a start for this idea failed on since the last fresh try, and why
-	if starts, _ := s.st.StartsForIdea(i.ID); len(starts) > 0 {
-		for _, st := range starts {
-			if st.Op == "start" && st.Status == "failed" && st.CreatedAt > i.ResetAt {
-				if _, seen := avoid[st.Machine]; !seen {
-					avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
-				}
+	return s.placeProject(ctx, i.Project, s.failedStarts(i.ID, i.ResetAt), s.tiedTo(i), "")
+}
+
+// failedStarts is the laptops a start for an idea (or a helper) failed on
+// since the last fresh try, and why.
+func (s *Server) failedStarts(id string, since int64) map[string]string {
+	avoid := map[string]string{}
+	starts, _ := s.st.StartsForIdea(id)
+	for _, st := range starts {
+		if st.Op == "start" && st.Status == "failed" && st.CreatedAt > since {
+			if _, seen := avoid[st.Machine]; !seen {
+				avoid[st.Machine] = firstNonEmptyStr(st.Error, "it failed")
 			}
 		}
 	}
-	want := s.tiedTo(i)
-	if want != "" && !s.mayWork(want, i.Project) {
+	return avoid
+}
+
+// placeProject is place for any session of a project. It skips the machines
+// in avoid, which says why each can't take it, and only looks on want, if
+// it's given. A folder of the project on prefer comes first, if that machine
+// is always on. When it says to wait, sp.away is the laptop to wait for, if
+// there is one. A shared machine takes only its own projects' work.
+func (s *Server) placeProject(ctx context.Context, project string, avoid map[string]string, want, prefer string) (sp spot, wait bool, err error) {
+	if want != "" && !s.mayWork(want, project) {
 		want = "" // never another project's work on a shared machine
 	}
-	all, _ := s.st.ProjectHomes(i.Project)
+	all, _ := s.st.ProjectHomes(project)
 	var homes []store.Home
 	for _, h := range all {
-		if s.mayWork(h.Machine, i.Project) {
+		if s.mayWork(h.Machine, project) {
 			homes = append(homes, h)
 		}
 	}
 	var known []spot // the project's folders, its leads' first
 	for _, l := range s.cfg.Leads {
-		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == i.Project && l.On() {
+		if m, ok := s.cfg.Machine(l.Machine); ok && l.Project == project && l.On() {
 			known = append(known, spot{m: m, dir: l.Dir, kind: "home"})
 		}
 	}
@@ -382,14 +400,18 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	}
 	allowed := func(m Machine) bool { return want == "" || m.Name == want }
 
-	for _, k := range known {
-		if _, bad := avoid[k.m.Name]; k.m.Mode != "push" && allowed(k.m) && !bad {
-			return k, false, nil
+	for _, only := range []string{prefer, ""} {
+		for _, k := range known {
+			if _, bad := avoid[k.m.Name]; k.m.Mode != "push" && allowed(k.m) && !bad && (only == "" || k.m.Name == only) {
+				return k, false, nil
+			}
 		}
 	}
 
 	local, hasLocal := s.localMachine()
-	hasLocal = hasLocal && allowed(local)
+	if _, bad := avoid[local.Name]; bad || !allowed(local) {
+		hasLocal = false
+	}
 	remote := ""
 	for _, h := range homes {
 		if s.ownRemote(h) && cloneableHere(h.Remote) {
@@ -398,7 +420,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		}
 	}
 	if remote != "" && hasLocal {
-		dir, err := s.ensureClone(ctx, local, i.Project, remote)
+		dir, err := s.ensureClone(ctx, local, project, remote)
 		if err != nil {
 			return sp, false, err
 		}
@@ -413,7 +435,7 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	}
 
 	awake := s.awakeMachines()
-	asleep, failed := false, ""
+	away, failed := "", ""
 	for _, k := range known {
 		if k.m.Mode != "push" || !allowed(k.m) {
 			continue
@@ -425,20 +447,20 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 		if awake[k.m.Name] {
 			return k, false, nil
 		}
-		asleep = true
+		away = firstNonEmptyStr(away, k.m.Name+":"+k.dir)
 	}
 	switch {
-	case asleep:
-		return sp, true, nil
+	case away != "":
+		return spot{away: away}, true, nil
 	case failed != "" && want != "":
 		return sp, false, fmt.Errorf("%s, where this has to run; fix that, then Try again, or choose Run anywhere", failed)
 	case failed != "":
 		// Waiting only helps if the machine with its code can take it.
 		return sp, false, fmt.Errorf("%s, and there's no repository to clone; fix that, then Try again", failed)
 	case want != "" && (!hasLocal || len(homes) > 0 || len(known) > 0):
-		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(i.Project, store.Unsorted))
-		if i.Project != "" && i.Project != store.Unsorted {
-			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, i.Project)
+		why := fmt.Sprintf("this has to run on %s, but docket doesn't know a folder for %s there. Choose Run anywhere to let docket pick a machine", want, firstNonEmptyStr(project, store.Unsorted))
+		if project != "" && project != store.Unsorted {
+			why += fmt.Sprintf(", or have an agent in its repository on %s file something with --project %s, then Try again", want, project)
 		}
 		return sp, false, errors.New(why)
 	case len(homes) > 0:
@@ -447,11 +469,17 @@ func (s *Server) place(ctx context.Context, i store.Idea) (sp spot, wait bool, e
 	if !hasLocal {
 		return sp, false, errors.New("no folder for this project, and no local machine to make one on")
 	}
-	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(i.Project), store.Unsorted))
+	sp, err = s.scratch(local, project)
+	return sp, false, err
+}
+
+// scratch is a folder on the server for work with no code of its own.
+func (s *Server) scratch(local Machine, name string) (spot, error) {
+	dir := filepath.Join(s.cfg.DataDir, "workspaces", firstNonEmptyStr(store.Slug(name), store.Unsorted))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return sp, false, err
+		return spot{}, err
 	}
-	return spot{m: local, dir: dir, kind: "workspace"}, false, nil
+	return spot{m: local, dir: dir, kind: "workspace"}, nil
 }
 
 // ownRemote reports a repository docket may clone for a folder: one one of
@@ -481,6 +509,12 @@ func (s *Server) ensureClone(ctx context.Context, m Machine, project, remote str
 	name := strings.TrimSuffix(filepath.Base(strings.TrimRight(remote, "/")), ".git")
 	if name == "" || name == "." || name == "/" || strings.HasPrefix(name, "-") {
 		return "", fmt.Errorf("can't tell a folder name from %s", remote)
+	}
+	select { // one at a time: ideas and helpers can need the same one at once
+	case s.cloning <- struct{}{}:
+		defer func() { <-s.cloning }()
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 	root := expand(s.cfg.Ideas.CloneDir)
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -792,12 +826,46 @@ func (s *Server) stopRun(ctx context.Context, machine, name, ideaID string) {
 // ---- the human's decisions ------------------------------------------------------
 
 // ideaDecided keeps an idea in step with what the human did to its proposal.
-func (s *Server) ideaDecided(before store.Item, a Action) {
+func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 	i, ok := s.st.IdeaByItem(before.ID)
 	if !ok {
-		return
+		return nil
 	}
 	after, _, _ := s.st.GetItem(before.ID)
+	switch a.Kind {
+	case "stash", "done", "dismiss", "noise":
+		// What a stash or a close of an email proposal put away, and what it
+		// left the idea as, for its own Undo.
+		if emailProposal(before, i) {
+			was, sess := s.putAwayWas(i), ""
+			if i.Status == store.IdeaBuilt && approvedBuild(before) && before.AnsweredAt > i.EndedAt {
+				// Build it chosen again on built work, not started yet: it's
+				// taken back with the rest.
+				was = "again:" + strconv.FormatInt(i.EndedAt, 10)
+				s.st.EditIdea(i.ID, func(x *store.Idea) error {
+					if x.Status != store.IdeaBuilt || x.EndedAt != i.EndedAt {
+						return errUnchanged
+					}
+					x.EndedAt = max(time.Now().Unix(), before.AnsweredAt)
+					return nil
+				})
+			}
+			if was == store.IdeaFailed && i.SessionID != "" && !s.st.IsOwnEmailBuild(i) {
+				sess = i.SessionID + " " + i.SessionName // an agent of yours had it
+			}
+			defer func() {
+				if did, action, _, _ := s.st.TopDecision(before.ID); did != 0 && action == a.Kind {
+					now, _, _ := s.st.GetIdea(i.ID)
+					s.st.Set(putAwayKey+strconv.FormatInt(did, 10), was+"\n"+s.ideaState(now)+"\n"+sess)
+				}
+			}()
+		}
+	case "undo":
+		if done, err := s.undoPutAway(before, after, i, undoing, a.reopening); done || err != nil {
+			return err
+		}
+		// Nothing of its own to bring back: as for any other undo.
+	}
 	next := ""
 	switch a.Kind {
 	case "choose":
@@ -818,43 +886,152 @@ func (s *Server) ideaDecided(before store.Item, a Action) {
 	case "stash":
 		next = store.IdeaSaved
 	case "undo", "reopen":
+		// Back to what the item says now: open, or the answer it had before
+		// it was saved for later or closed. (Undoing anything else, a move
+		// say, changes nothing here.)
 		if after.Status == "open" {
 			next = store.IdeaProposed
 		}
 	}
-	if next == "" || next == i.Status || i.Status == store.IdeaBuilt {
-		return
+	if next == "" || next == i.Status {
+		return nil
+	}
+	// What shipped stays that way. But an agent can say so and go on working,
+	// so taking back the go-ahead for work from an email still stops it.
+	if i.Status == store.IdeaBuilt && !(emailProposal(before, i) && next == store.IdeaProposed) {
+		return nil
 	}
 	if emailProposal(before, i) {
-		s.emailIdeaDecided(i, next)
-		return
+		return s.emailIdeaDecided(i, next)
 	}
-	s.st.EditIdea(i.ID, func(x *store.Idea) error {
+	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
 		x.Status = next
 		if next == store.IdeaBuilding {
 			x.Error = ""
 		}
 		return nil
 	})
+	return err
+}
+
+// putAwayKey holds, for each decision that stashed or closed an email
+// proposal (by its id), what it put away (see putAwayWas), the idea's state
+// it left (ideaState), and the session of an agent of yours whose work had
+// failed ("id run"), on three lines.
+const putAwayKey = "idea:put-away:"
+
+// ideaState is what an Undo checks hasn't changed since a put-away: if it
+// has (an agent took the idea up, the Ideas page acted on it, it was built),
+// what was put away isn't brought back.
+func (s *Server) ideaState(i store.Idea) string { return ideaStateWith(i, s.st.IdeaTouches(i.ID)) }
+
+// ideaStateWith is ideaState given its touches (read outside a transaction).
+func ideaStateWith(i store.Idea, touches string) string {
+	return i.Status + "|" + i.SessionID + "|" + i.SessionName + "|" + touches
+}
+
+// putAwayWas is what an Undo of that stash or close brings back: "build"
+// when docket's own build of your approval was under way or about to start
+// (not an agent's that took the idea up),
+// what it was when it had failed or been saved or dismissed, and "" for
+// anything else (nothing to bring back, or an agent of yours had taken it
+// up, which carries on anyway).
+func (s *Server) putAwayWas(i store.Idea) string {
+	switch {
+	case i.Status == store.IdeaFailed, i.Status == store.IdeaSaved, i.Status == store.IdeaDismissed:
+		return i.Status
+	case i.Status == store.IdeaProposed && i.SessionID == "", i.Status == store.IdeaQueued, i.Status == store.IdeaWaiting:
+		return "build" // about to start
+	case (i.Status == store.IdeaStarting || i.Status == store.IdeaBuilding) && s.st.IsOwnEmailBuild(i):
+		return "build" // docket's own, under way
+	}
+	return ""
+}
+
+// undoPutAway follows an Undo of a decision that stashed or closed an email
+// proposal: what that put away comes back, if the idea is still as it left
+// it. A build comes back as a new build (the one called off stays stopped).
+// It reports whether it dealt with the idea: false leaves it to follow the
+// item, as for any undo.
+func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int64, reopening bool) (bool, error) {
+	if undoing == 0 || !emailProposal(before, i) {
+		return false, nil
+	}
+	if did, _, _, _ := s.st.TopDecision(before.ID); did == undoing {
+		return false, nil // it wasn't undone after all
+	}
+	key := putAwayKey + strconv.FormatInt(undoing, 10)
+	rec := s.st.Get(key)
+	if rec == "" {
+		return false, nil
+	}
+	s.st.Set(key, "")
+	was, left, _ := strings.Cut(rec, "\n")
+	left, sess, _ := strings.Cut(left, "\n")
+	if s.ideaState(i) != left {
+		return true, nil // an agent has it, or it was acted on since: it stays as it is
+	}
+	again := strings.HasPrefix(was, "again:")
+	// (A build comes back only to your go-ahead standing again: not if the
+	// agent closed the proposal too, and your close's undo leaves theirs.)
+	if reopening || was == "" || (was == "build" || again) && (!approvedBuild(after) || after.Status != "answered") {
+		return false, nil // nothing to bring back (Reopen takes back your approval): back to what the item says
+	}
+	touches := s.st.IdeaTouches(i.ID)
+	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		if ideaStateWith(*x, touches) != left || x.Status == was {
+			return errUnchanged
+		}
+		if again { // the build of it again you'd asked for
+			x.EndedAt, _ = strconv.ParseInt(strings.TrimPrefix(was, "again:"), 10, 64)
+			return nil
+		}
+		if was != "build" {
+			x.Status = was
+			if sess != "" && x.SessionID == "" { // an agent's: Try again tells it to carry on, as before
+				x.SessionID, x.SessionName, _ = strings.Cut(sess, " ")
+			}
+			return nil
+		}
+		x.Status, x.SessionID, x.Error = store.IdeaProposed, "", ""
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return true, nil
+	}
+	s.kickIdeas()
+	return true, err
 }
 
 // emailIdeaDecided follows a decision on a proposal docket filed from an
 // email. No session wrote it, so nothing is delivered: Build it is started
-// by startEmailBuilds once the Undo window has passed, and Save for later,
-// Dismiss or an Undo after the build started stop that build session.
-func (s *Server) emailIdeaDecided(i store.Idea, next string) {
+// by startEmailBuilds once the Undo window has passed, and anything else
+// takes that go-ahead back. What shipped stays that way.
+func (s *Server) emailIdeaDecided(i store.Idea, next string) error {
 	if next == store.IdeaBuilding {
-		return // startEmailBuilds starts it after the Undo window
+		return nil // startEmailBuilds starts it after the Undo window
 	}
-	switch i.Status {
-	case store.IdeaQueued, store.IdeaWaiting, store.IdeaStarting, store.IdeaResearching, store.IdeaBuilding:
-		sess, _, _ := s.st.GetSession(i.SessionID)
-		s.stopIdeaSession(context.Background(), i, sess)
-	}
-	s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		x.Status, x.SessionID = next, ""
+	return s.callOff(i, func(x *store.Idea) error {
+		if x.Status != store.IdeaBuilt {
+			x.Status, x.SessionID = next, ""
+		}
 		return nil
 	})
+}
+
+// callOff takes back the human's go-ahead for i's proposal, which docket
+// filed from an email, and changes the idea. From here on nothing reaches a
+// build docket started on it, so nothing resumes it (movedOn). It's stopped
+// now, and again until its machine says it's gone (stopRuns): it may be out
+// of reach, or only just starting.
+func (s *Server) callOff(i store.Idea, edit func(*store.Idea) error) error {
+	off, err := s.st.CallOff(i.ID, i.ItemID, "that work was called off", edit)
+	if err != nil || len(off) == 0 {
+		return err
+	}
+	s.stopRun(context.Background(), off[0].Machine, off[0].Name, i.ID)
+	s.kickHelpers()
+	return nil
 }
 
 // ---- the Ideas page's buttons ---------------------------------------------------
@@ -871,7 +1048,12 @@ func (s *Server) ideaAct(w http.ResponseWriter, r *http.Request) {
 	s.actDone(w, r, "/ideas", err)
 }
 
-func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) error {
+func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) (err error) {
+	defer func() {
+		if err == nil { // acted on here: an Undo of an earlier put-away leaves it as it is
+			s.st.TouchIdea(i.ID)
+		}
+	}()
 	switch action {
 	case "research", "build":
 		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
@@ -885,16 +1067,15 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		s.kickIdeas()
 		return err
 	case "save":
-		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		return s.putAway(i, func(x *store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it")
 			}
 			x.Status, x.Error = store.IdeaSaved, ""
 			return nil
 		})
-		return err
 	case "dismiss":
-		if _, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		if err := s.putAway(i, func(x *store.Idea) error {
 			if store.IdeaRunning(x.Status) {
 				return errors.New("an agent is working on it; dismiss its proposal when it comes")
 			}
@@ -956,6 +1137,21 @@ func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) err
 		return err
 	}
 	return errors.New("unknown action")
+}
+
+// putAway saves or dismisses an idea from the Ideas page. On a proposal
+// docket filed from an email, that takes back its go-ahead too: a build of
+// it may only look as if it failed.
+func (s *Server) putAway(i store.Idea, edit func(*store.Idea) error) error {
+	it, ok, err := s.st.GetItem(i.ItemID)
+	if err != nil {
+		return err
+	}
+	if ok && emailProposal(it, i) {
+		return s.callOff(i, edit)
+	}
+	_, err = s.st.EditIdea(i.ID, edit)
+	return err
 }
 
 // tiedTo is the one machine an idea has to run on. It's empty if there

@@ -46,12 +46,18 @@ func TestRound3StopDroppedButHandOffWaitsInMailbox(t *testing.T) {
 	id := "dk-r3mb0001"
 	round2HandOff(t, e, id, "s-d", "desk")
 	inHand := deliveriesOf(t, e, id, "answer", "pending")[0]
-	if err := e.s.Decide(id, Action{Kind: "done"}); err != nil { // withdraws it: not reached, no stop
-		t.Fatal(err)
+	// Done while the deliverer has it in hand: it withdraws it (not reached,
+	// no stop), and the send goes ahead into the mailbox.
+	mailboxTrying = func() {
+		if err := e.s.Decide(id, Action{Kind: "done"}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	t.Cleanup(func() { mailboxTrying = nil })
 	m, _ := e.s.cfg.Machine("desk")
 	sess, _, _ := e.s.st.GetSession("s-d")
-	e.s.resume(e.ctx, m, sess, inHand) // the send the deliverer had in hand: into the mailbox
+	e.s.resume(e.ctx, m, sess, inHand)
+	mailboxTrying = nil
 	b, _ := os.ReadFile(calls)
 	if !strings.Contains(string(b), "mailbox") || !strings.Contains(string(b), "Handed back to you") {
 		t.Fatalf("the in-hand hand-off didn't go to the mailbox:\n%s", b)

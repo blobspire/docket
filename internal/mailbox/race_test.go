@@ -77,8 +77,8 @@ func TestLockFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(b.Dir, "locks", "s1")); err != nil {
 		t.Fatal("GC removed a lock that was held")
 	}
-	got := make(chan bool)
-	go func() { u := b.lock("s1"); got <- true; u() }()
+	got, released := make(chan bool), make(chan bool)
+	go func() { u := b.lock("s1"); got <- true; u(); close(released) }()
 	select {
 	case <-got:
 		t.Fatal("a second locker got the lock while the first held it")
@@ -86,6 +86,7 @@ func TestLockFiles(t *testing.T) {
 	}
 	unlock()
 	<-got
+	<-released // (GC skips a lock still held: wait for the second locker to let go)
 	// Unheld, old, and nothing in the box: collected.
 	os.Chtimes(filepath.Join(b.Dir, "locks", "s1"), old, old)
 	b.GC(7 * 24 * time.Hour)

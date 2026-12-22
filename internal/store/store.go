@@ -135,7 +135,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
   live_only INTEGER NOT NULL DEFAULT 0,
   quiet INTEGER NOT NULL DEFAULT 0,
   question TEXT NOT NULL DEFAULT '',
-  answered_at INTEGER NOT NULL DEFAULT 0
+  answered_at INTEGER NOT NULL DEFAULT 0,
+  talk_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS deliveries_status ON deliveries(status);
 CREATE TABLE IF NOT EXISTS decisions (
@@ -391,7 +392,9 @@ func (s *Store) Path() string { return s.path }
 
 // Open opens (creating if needed) the database at path.
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+	// (The path is in a URI: what a URI would read otherwise is escaped.)
+	uri := "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	db, err := sql.Open("sqlite", uri+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -400,13 +403,21 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
-	if _, err := db.Exec(emailSchema + draftSchema); err != nil {
+	if _, err := db.Exec(emailSchema + draftSchema + talkSchema + buildsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: email schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	if err := upgradeTalk(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: talk: %w", err)
+	}
+	if err := upgradeBuilds(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: builds: %w", err)
 	}
 	// Every stored message takes MAX(seq)+1, and every draft reads MAX(seq):
 	// without an index each is a scan of all mail. (Made here, not in the
@@ -482,7 +493,13 @@ var added = []struct{ table, column, ddl string }{
 	{"items", "record", "TEXT NOT NULL DEFAULT ''"},
 	{"items", "next", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "question", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_item", "TEXT NOT NULL DEFAULT ''"},
+	{"dictations", "ask_to", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "answered_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "tried_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "refused", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "talk_id", "TEXT NOT NULL DEFAULT ''"},
+	{"sessions", "run", "TEXT NOT NULL DEFAULT ''"},
 	{"ideas", "want", "TEXT NOT NULL DEFAULT ''"},
 	{"ideas", "blocked", "TEXT NOT NULL DEFAULT ''"},
 	{"deliveries", "from_machine", "TEXT NOT NULL DEFAULT ''"},
@@ -798,7 +815,8 @@ type Session struct {
 	HasPlugin         bool
 	Kind              string // interactive | bg | … (from the session registry)
 	WaitingSince      int64
-	Idea              string // the idea docket started it for (DOCKET_IDEA)
+	Idea              string // the idea docket started it for (DOCKET_IDEA), or the helper (DOCKET_HELP)
+	Run               string // the name docket started it under (DOCKET_RUN): it outlasts the session's id
 	Agent             string // its agent CLI: "" (Claude Code), "codex" or "opencode"
 	// A usage limit stopped its last turn at LimitHitAt (0: none since its
 	// last turn that finished), resetting at LimitResetsAt (0: unknown).
@@ -811,12 +829,12 @@ type Session struct {
 	LimitNudgedAt             int64
 }
 
-const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, agent, limit_hit_at, limit_resets_at, limit_kind, limit_nudges, limit_nudged_at`
+const sessionCols = `id, COALESCE(machine,''), COALESCE(cwd,''), COALESCE(lead,''), COALESCE(name,''), COALESCE(tmux,''), COALESCE(bridge_id,''), COALESCE(pid,0), COALESCE(state,''), COALESCE(waiting_for,''), COALESCE(transcript_path,''), COALESCE(started_at,0), COALESCE(last_event_at,0), COALESCE(ended_at,0), COALESCE(pending_permission,''), COALESCE(last_message,''), has_plugin, kind, waiting_since, idea, run, agent, limit_hit_at, limit_resets_at, limit_kind, limit_nudges, limit_nudged_at`
 
 func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var x Session
 	var plugin int
-	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Agent, &x.LimitHitAt, &x.LimitResetsAt, &x.LimitKind, &x.LimitNudges, &x.LimitNudgedAt)
+	err := sc.Scan(&x.ID, &x.Machine, &x.Cwd, &x.Lead, &x.Name, &x.Tmux, &x.BridgeID, &x.PID, &x.State, &x.WaitingFor, &x.TranscriptPath, &x.StartedAt, &x.LastEventAt, &x.EndedAt, &x.PendingPermission, &x.LastMessage, &plugin, &x.Kind, &x.WaitingSince, &x.Idea, &x.Run, &x.Agent, &x.LimitHitAt, &x.LimitResetsAt, &x.LimitKind, &x.LimitNudges, &x.LimitNudgedAt)
 	if x.Agent == "claude" {
 		x.Agent = ""
 	}
@@ -877,9 +895,9 @@ func (s *Store) GetSession(id string) (Session, bool, error) {
 
 // SessionPatch updates only the fields that are set.
 type SessionPatch struct {
-	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Agent, LimitKind *string
-	PID, StartedAt, LastEventAt, EndedAt, WaitingSince, LimitHitAt, LimitResetsAt, LimitNudges, LimitNudgedAt                                 *int64
-	HasPlugin                                                                                                                                 *bool
+	Machine, Cwd, Lead, Name, Tmux, BridgeID, State, WaitingFor, TranscriptPath, PendingPermission, LastMessage, Kind, Idea, Run, Agent, LimitKind *string
+	PID, StartedAt, LastEventAt, EndedAt, WaitingSince, LimitHitAt, LimitResetsAt, LimitNudges, LimitNudgedAt                                      *int64
+	HasPlugin                                                                                                                                      *bool
 }
 
 func Str(s string) *string { return &s }
@@ -897,7 +915,7 @@ func (s *Store) PatchSession(id string, p SessionPatch) error {
 	var sets []string
 	var args []any
 	add := func(col string, v any) { sets = append(sets, col+"=?"); args = append(args, v) }
-	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "agent": p.Agent, "limit_kind": p.LimitKind} {
+	for col, v := range map[string]*string{"machine": p.Machine, "cwd": p.Cwd, "lead": p.Lead, "name": p.Name, "tmux": p.Tmux, "bridge_id": p.BridgeID, "state": p.State, "waiting_for": p.WaitingFor, "transcript_path": p.TranscriptPath, "pending_permission": p.PendingPermission, "last_message": p.LastMessage, "kind": p.Kind, "idea": p.Idea, "run": p.Run, "agent": p.Agent, "limit_kind": p.LimitKind} {
 		if v != nil {
 			add(col, *v)
 		}
@@ -1560,6 +1578,8 @@ type Delivery struct {
 	// when the agent's answer was added to the item (0: not yet).
 	Question   string
 	AnsweredAt int64
+	TalkID     string // the question it carries (Talk.ID)
+	Refused    int    // how many times in a row its machine said it can't
 	// FromMachine and FromSession are the agent that sent a message (kind
 	// "message", from docket send); Question is then the address it used.
 	FromMachine, FromSession string
@@ -1568,19 +1588,23 @@ type Delivery struct {
 	LimitHitAt int64
 }
 
-const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, from_machine, from_session, limit_hit_at`
+const deliveryCols = `id, item_id, machine, session_id, text, nonce, method, status, error, created_at, COALESCE(sent_at,0), COALESCE(confirmed_at,0), attempts, live_only, quiet, kind, hold_until, question, answered_at, talk_id, refused, from_machine, from_session, limit_hit_at`
 
 func scanDelivery(sc interface{ Scan(...any) error }) (Delivery, error) {
 	var d Delivery
 	var live, quiet int
-	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.FromMachine, &d.FromSession, &d.LimitHitAt)
+	err := sc.Scan(&d.ID, &d.ItemID, &d.Machine, &d.SessionID, &d.Text, &d.Nonce, &d.Method, &d.Status, &d.Error, &d.CreatedAt, &d.SentAt, &d.ConfirmedAt, &d.Attempts, &live, &quiet, &d.Kind, &d.HoldUntil, &d.Question, &d.AnsweredAt, &d.TalkID, &d.Refused, &d.FromMachine, &d.FromSession, &d.LimitHitAt)
 	d.LiveOnly, d.Quiet = live != 0, quiet != 0
 	return d, err
 }
 
 func (s *Store) AddDelivery(d Delivery) error {
-	_, err := s.DB.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, from_machine, from_session, limit_hit_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`,
-		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.FromMachine, d.FromSession, d.LimitHitAt)
+	return s.inTx(func(tx *sql.Tx) error { return insertDelivery(tx, d) })
+}
+
+func insertDelivery(tx *sql.Tx, d Delivery) error {
+	_, err := tx.Exec(`INSERT INTO deliveries(id, item_id, machine, session_id, text, nonce, status, created_at, live_only, quiet, kind, hold_until, question, talk_id, from_machine, from_session, limit_hit_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.ItemID, d.Machine, d.SessionID, d.Text, d.Nonce, now(), boolInt(d.LiveOnly), boolInt(d.Quiet), d.Kind, d.HoldUntil, d.Question, d.TalkID, d.FromMachine, d.FromSession, d.LimitHitAt)
 	return err
 }
 
@@ -1626,9 +1650,18 @@ func (s *Store) WithdrawAnswers(itemID string, by int64, why string) error {
 	return err
 }
 
-// DeliveryDropped gives up on a live-only delivery whose session is gone.
+// DeliveryDropped gives up on a delivery. A question for the agent that
+// filed the item has nobody else to go to, so it fails, unless it got there.
+// (A helper's goes to its next run.)
 func (s *Store) DeliveryDropped(id, why string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := failQuestions(tx, why, `via='own' AND had='' AND id=(SELECT talk_id FROM deliveries WHERE id=?)`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=? WHERE id=?`, why, id)
+		return err
+	})
+	s.bumpTalk()
 	return err
 }
 
@@ -1688,7 +1721,7 @@ func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
 // ClaimDeliveryAck is ClaimDelivery for a laptop that acknowledges what it
 // receives (ackDue): until it does, the delivery may be handed out again.
 func (s *Store) ClaimDeliveryAck(id string, attempts int, method string, ackDue bool) bool {
-	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, attempts=attempts+1, error='', ack_due=? WHERE id=? AND status='pending' AND attempts=?`, method, now(), ackDue, id, attempts)
+	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, tried_at=?, attempts=attempts+1, error='', ack_due=? WHERE id=? AND status='pending' AND attempts=?`, method, now(), now(), ackDue, id, attempts)
 	if err != nil {
 		return false
 	}
@@ -1696,20 +1729,13 @@ func (s *Store) ClaimDeliveryAck(id string, attempts int, method string, ackDue 
 	return n == 1
 }
 
-// UnansweredAsks are the human's questions about an item that no answer
-// has been added for yet, oldest first.
-func (s *Store) UnansweredAsks(itemID string) ([]Delivery, error) {
-	return s.deliveries(`WHERE item_id=? AND kind='ask' AND answered_at=0 AND status<>'dropped' ORDER BY created_at, rowid`, itemID)
-}
-
-// AnswerAsks records that the agent's answer to these questions was added.
-func (s *Store) AnswerAsks(ids []string) error {
-	for _, id := range ids {
-		if _, err := s.DB.Exec(`UPDATE deliveries SET answered_at=? WHERE id=? AND answered_at=0`, now(), id); err != nil {
-			return err
-		}
+// GetDelivery returns a delivery, or ok=false.
+func (s *Store) GetDelivery(id string) (Delivery, bool) {
+	ds, err := s.deliveries(`WHERE id=?`, id)
+	if err != nil || len(ds) == 0 {
+		return Delivery{}, false
 	}
-	return nil
+	return ds[0], true
 }
 
 func (s *Store) ItemDeliveries(itemID string) ([]Delivery, error) {
@@ -1728,6 +1754,9 @@ func (s *Store) DeliverySent(id, method string) (withdrawn bool, err error) {
 	var was string
 	var by int64
 	tx.QueryRow(`SELECT status, withdrawn_by FROM deliveries WHERE id=?`, id).Scan(&was, &by)
+	if was == "dropped" && by == 0 {
+		return false, nil // given up on (its session moved on, say): it stays so
+	}
 	// One its receipt confirmed meanwhile stays confirmed.
 	if _, err := tx.Exec(`UPDATE deliveries SET status=CASE WHEN status='confirmed' THEN 'confirmed' ELSE 'sent' END, method=?, sent_at=?, attempts=attempts+1, error='', withdrawn_by=0 WHERE id=?`, method, now(), id); err != nil {
 		return false, err
@@ -1742,21 +1771,45 @@ func (s *Store) DeliveryStatus(id string) string {
 	return st
 }
 
+// DeliveryTrying records that a try at sending this is starting: from now
+// on, it may have arrived, whatever comes back. It reports whether to go
+// ahead: not if it was withdrawn or confirmed meanwhile.
+func (s *Store) DeliveryTrying(id string) bool {
+	res, err := s.DB.Exec(`UPDATE deliveries SET tried_at=? WHERE id=? AND status IN ('pending','sent')`, now(), id)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // DeliveryFailed records a failed attempt; the delivery stays pending.
-func (s *Store) DeliveryFailed(id, msg string) error {
-	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=? WHERE id=?`, msg, id)
+// refused: its machine answered, and said it can't (Refused counts those in
+// a row).
+func (s *Store) DeliveryFailed(id, msg string, refused bool) error {
+	_, err := s.DB.Exec(`UPDATE deliveries SET attempts=attempts+1, error=?, refused=CASE WHEN ? THEN refused+1 ELSE 0 END WHERE id=? AND status<>'dropped'`, msg, refused, id)
 	return err
 }
 
 // ConfirmDelivery marks the delivery with this nonce confirmed and its item delivered.
-func (s *Store) ConfirmDelivery(nonce string) (bool, error) {
-	var id, itemID string
-	err := s.DB.QueryRow(`SELECT id, item_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID)
+func (s *Store) ConfirmDelivery(nonce string) (bool, error) { return s.ConfirmDeliveryBy(nonce, "") }
+
+// ConfirmDeliveryBy is ConfirmDelivery by a session ("" if it didn't say
+// which). A question it carries is that session's from then on.
+func (s *Store) ConfirmDeliveryBy(nonce, sid string) (bool, error) {
+	var id, itemID, talkID, to string
+	err := s.DB.QueryRow(`SELECT id, item_id, talk_id, session_id FROM deliveries WHERE nonce=?`, nonce).Scan(&id, &itemID, &talkID, &to)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if talkID != "" {
+		if err := s.inTx(func(tx *sql.Tx) error { return gotQuestion(tx, id, talkID, to, sid) }); err != nil {
+			return false, err
+		}
+		s.bumpTalk()
 	}
 	t := now()
 	res, err := s.DB.Exec(`UPDATE deliveries SET status='confirmed', confirmed_at=? WHERE id=? AND status!='confirmed'`, t, id)
@@ -1789,6 +1842,20 @@ func (s *Store) Set(k, v string) error {
 	_, err := s.DB.Exec(`INSERT INTO kv(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
 }
+
+// Claim sets k to v if it isn't set yet, and reports whether this call did:
+// of two at once, one does. An error is neither.
+func (s *Store) Claim(k, v string) (bool, error) {
+	res, err := s.DB.Exec(`INSERT INTO kv(k, v) VALUES (?,?) ON CONFLICT(k) DO NOTHING`, k, v)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// Unset removes k.
+func (s *Store) Unset(k string) { s.DB.Exec(`DELETE FROM kv WHERE k=?`, k) }
 
 // Version is a counter bumped on every change the UI should show.
 func (s *Store) Bump() {
@@ -1945,14 +2012,21 @@ func (s *Store) SetChiefNote(id, note string) error {
 // theirs) keeps the agent's close beside theirs, with kept for its note.
 // Anything else is left.
 func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev string) bool) error {
+	_, err := s.AgentCloses(id, note, kept, humanClosed)
+	return err
+}
+
+// AgentCloses is AgentClose, also saying whether this closed the item (it
+// was open), rather than leaving it as another close left it.
+func (s *Store) AgentCloses(id, note, kept string, humanClosed func(action, prev string) bool) (closed bool, err error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	var status string
 	if err := tx.QueryRow(`SELECT status FROM items WHERE id=?`, id).Scan(&status); err != nil {
-		return err
+		return false, err
 	}
 	t := now()
 	switch status {
@@ -1961,11 +2035,11 @@ func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev 
 		tx.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? AND action<>'reclassify'
 			AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
 		if !humanClosed(action, prev) {
-			return nil
+			return false, nil
 		}
 		// A second done without a note keeps the first one's.
 		if _, err := tx.Exec(`UPDATE items SET agent_note=CASE WHEN ?<>'' THEN ? ELSE agent_note END, agent_closed_at=?, updated_at=? WHERE id=?`, kept, kept, t, t, id); err != nil {
-			return err
+			return false, err
 		}
 	case "maybe", "open", "snoozed", "answered", "delivered":
 		res := note
@@ -1973,17 +2047,18 @@ func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev 
 			res = "resolved by the agent"
 		}
 		if _, err := tx.Exec(`UPDATE items SET status='done', resolution=?, resolved_at=?, updated_at=?, snoozed_until=NULL WHERE id=?`, res, t, t, id); err != nil {
-			return err
+			return false, err
 		}
+		closed = true
 		// An answer still on its way would only resume a finished session
 		// with a question that's settled.
 		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error='the agent closed the item before it went out', withdrawn_by=0 WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, id); err != nil {
-			return err
+			return false, err
 		}
 	default:
-		return nil
+		return false, nil
 	}
-	return tx.Commit()
+	return closed, tx.Commit()
 }
 
 // SetAgentClose records that the agent closed an item the human had

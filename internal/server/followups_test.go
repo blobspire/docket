@@ -725,20 +725,16 @@ func TestProgressDoneWithANoteAnswersTheQuestion(t *testing.T) {
 	id := regexp.MustCompile(`dk-[a-z0-9]+`).FindString(out.String())
 	e.s.pull(e.ctx, e.m)
 	ingest.Process(e.s.st, 100)
-	if err := e.s.Decide(id, Action{Kind: "ask", Text: "which parser?"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range deliveriesOf(t, e, id, "ask", "") { // it reached the agent
-		e.s.st.ConfirmDelivery(d.Nonce)
-	}
+	mustAsk(t, e, id, "which parser?", store.ViaOwn)
+	e.got(t, id, "sess-p") // it reached the agent
 	out.Reset()
 	if err := cli.Done([]string{id, "--why", "the YAML one"}, &out, agent); err != nil {
 		t.Fatal(err)
 	}
 	e.s.pull(e.ctx, e.m)
 	ingest.Process(e.s.st, 100)
-	if asks, _ := e.s.st.UnansweredAsks(id); len(asks) != 0 {
-		t.Errorf("the note didn't answer the question: %d unanswered (printed %q)", len(asks), out.String())
+	if q := qByText(t, e, id, "which parser?"); q.Status != store.AskAnswered {
+		t.Errorf("the note didn't answer the question: it's %s (printed %q)", q.Status, out.String())
 	}
 	if it, _, _ := e.s.st.GetItem(id); it.Status != store.StatusLogged {
 		t.Errorf("the progress entry is %s", it.Status)

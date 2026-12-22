@@ -53,6 +53,35 @@ func (s *Store) Rehand(machine string, since int64) (deliveries, starts int, err
 	noReceipt := `NOT EXISTS (SELECT 1 FROM events e WHERE e.processed=0 AND e.machine=deliveries.machine
 		AND e.event='docket.receipt' AND json_extract(e.body,'$.payload.nonce')=deliveries.nonce)
 		AND NOT (` + isAnswer + ` AND EXISTS (SELECT 1 FROM items i WHERE i.id=deliveries.item_id AND i.status IN ('done','dismissed','expired')))`
+	// A question given up on this way fails, as any whose delivery is
+	// dropped does (DeliveryDropped): you see it, and can try it again.
+	// (Which ones, read first: failing them drops their deliveries.)
+	rows, err := tx.Query(`SELECT talk_id FROM deliveries
+		WHERE machine=? AND status='sent' AND ack_due=1 AND sent_at<? AND attempts>=? AND talk_id<>'' AND `+noReceipt, machine, since, maxHands)
+	if err != nil {
+		return 0, 0, err
+	}
+	var asked []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			asked = append(asked, id)
+		}
+	}
+	rows.Close()
+	failed := int64(0)
+	for _, id := range asked {
+		n, err := failQuestions(tx, NeverAcked, `via='own' AND had='' AND id=?`, id)
+		if err != nil {
+			return 0, 0, err
+		}
+		failed += n
+	}
+	defer func() {
+		if failed > 0 && err == nil {
+			s.bumpTalk()
+		}
+	}()
 	if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=?, ack_due=0
 		WHERE machine=? AND status='sent' AND ack_due=1 AND sent_at<? AND attempts>=? AND `+noReceipt, NeverAcked, machine, since, maxHands); err != nil {
 		return 0, 0, err

@@ -28,11 +28,20 @@ type Server struct {
 	transcribeKick chan struct{}
 	ideasKick      chan struct{}
 	emailKick      chan struct{}
+	helpKick       chan struct{}
+	reachAt        int64 // when noteReach last looked (only helpTick does)
+	followKick     chan struct{}
+	emailAskKick   chan struct{}
+	stopFn         func(m Machine, name, ifIdle string) (busy bool, err error) // tests replace how helpers' sessions are stopped
+	askMu          sync.Mutex                                                  // one question stored at a time, so a repeat is noticed
 	emailOutKick   chan struct{}
 	drafting       sync.WaitGroup // drafting sessions running
 	pullKick       map[string]chan struct{}
 
 	finishMu sync.Mutex // one dictation finishes at a time
+	// cloning holds one token while a clone is made or updated: the loops
+	// that place ideas and helpers can both need one.
+	cloning chan struct{}
 	// startFn starts a session on a local or pull machine (tests replace it).
 	startFn func(ctx context.Context, m Machine, prompt string, args []string) error
 	// peekFn and trustFn look at and answer an idea session's screen on a
@@ -55,8 +64,8 @@ func Open(cfg *Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, st: st, log: log.New(os.Stderr, "docket: ", log.LstdFlags),
-		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), delivering: map[string]bool{}, transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
-		pullKick: map[string]chan struct{}{}, hold: undoHold}
+		processKick: make(chan struct{}, 1), deliverKick: make(chan struct{}, 1), delivering: map[string]bool{}, transcribeKick: make(chan struct{}, 1), ideasKick: make(chan struct{}, 1), emailKick: make(chan struct{}, 1), helpKick: make(chan struct{}, 1), followKick: make(chan struct{}, 1), emailAskKick: make(chan struct{}, 1), emailOutKick: make(chan struct{}, 1),
+		pullKick: map[string]chan struct{}{}, hold: undoHold, cloning: make(chan struct{}, 1)}
 	for _, m := range cfg.Machines {
 		s.pullKick[m.Name] = make(chan struct{}, 1)
 	}
@@ -107,6 +116,7 @@ func (s *Server) KickPull(name string) {
 
 // Run starts every loop and the web server, until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	s.forgetReach()
 	var wg sync.WaitGroup
 	loop := func(name string, every time.Duration, kickc chan struct{}, fn func(context.Context)) {
 		wg.Add(1)
@@ -150,6 +160,7 @@ func (s *Server) Run(ctx context.Context) error {
 		} else if n > 0 {
 			s.kickDeliver()
 			s.kickIdeas() // a proposal, a session reporting in, a start's result
+			s.kickHelpers()
 		}
 	})
 	loop("deliver", 5*time.Second, s.deliverKick, s.deliverAll)
@@ -157,6 +168,10 @@ func (s *Server) Run(ctx context.Context) error {
 	loop("leads", 30*time.Second, nil, s.leadTick)
 	loop("transcribe", 20*time.Second, s.transcribeKick, s.transcribeTick)
 	loop("ideas", 30*time.Second, s.ideasKick, s.ideasTick)
+	loop("helpers", 15*time.Second, s.helpKick, s.helpTick)
+	loop("follow-ups", 15*time.Second, s.followKick, s.followTick)
+	s.requeueEmailAsks() // questions the email agent was on when docket stopped
+	loop("email-ask", 30*time.Second, s.emailAskKick, s.emailAskTick)
 	s.st.RequeueStale(time.Now().Unix()) // drafts that were running when docket stopped
 	s.st.EndStalePasses()                // and a check it was in the middle of
 	loop("email", 30*time.Second, s.emailKick, s.emailTick)

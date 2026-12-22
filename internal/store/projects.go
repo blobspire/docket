@@ -149,6 +149,13 @@ func (s *Store) RenameProject(from, to string) error {
 				}
 				// The agent that filed the merged item still knows its id.
 				tx.Exec(`INSERT OR IGNORE INTO item_aliases(alias, item_id, created_at) VALUES (?,?,?)`, r.id, other, t)
+				// Its conversation moves too, with the agents still on it.
+				for _, q := range []string{`UPDATE talk SET item_id=? WHERE item_id=?`, `UPDATE helpers SET item_id=? WHERE item_id=?`,
+					`UPDATE deliveries SET item_id=? WHERE item_id=? AND kind='ask'`} {
+					if _, err := tx.Exec(q, other, r.id); err != nil {
+						return err
+					}
+				}
 				r.status = "done"
 			}
 		}

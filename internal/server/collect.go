@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/blobspire/docket/internal/agentctx"
 	"github.com/blobspire/docket/internal/ingest"
@@ -97,13 +99,36 @@ func (s *Server) remote(ctx context.Context, m Machine, stdin io.Reader, args ..
 			return nil, fmt.Errorf("%s sent more than %d MB", m.Name, out.max>>20)
 		}
 		msg := strings.TrimSpace(errb.String())
+		lines := strings.Split(msg, "\n")
+		last := strings.TrimSpace(lines[len(lines)-1])
 		if msg == "" {
 			msg = err.Error()
 		}
-		return out.Bytes(), errors.New(clipErr(msg))
+		exit := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exit = ee.ExitCode()
+		}
+		return out.Bytes(), &remoteError{clipEnd(msg), exit > 0 && exit != 255, exit == 255 && noConnRE.MatchString(last)}
 	}
 	return out.Bytes(), nil
 }
+
+// remoteError is a command that failed on another machine. Either it ran
+// there and said it failed (refused), or ssh never connected (noConn), or
+// neither is certain: a connection lost partway could be after the command
+// worked. (ssh's own failures exit with 255.)
+type remoteError struct {
+	msg             string
+	refused, noConn bool
+}
+
+func (e *remoteError) Error() string { return e.msg }
+
+// noConnRE matches ssh not connecting, as the last thing it says: what comes
+// before could be from a shell that did start there. (So could a refused key,
+// from a git command in its startup files: that doesn't count.)
+var noConnRE = regexp.MustCompile(`^(ssh: (connect to host|Could not resolve hostname) |kex_exchange_identification: |Connection timed out during banner exchange)`)
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -111,6 +136,20 @@ func clipErr(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 300 {
 		s = s[:300] + "…"
+	}
+	return s
+}
+
+// clipEnd is clipErr, but keeps the end. A command says what went wrong last,
+// after anything its shell printed.
+func clipEnd(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 300 {
+		s = s[len(s)-300:]
+		for s != "" && !utf8.RuneStart(s[0]) {
+			s = s[1:]
+		}
+		s = "…" + s
 	}
 	return s
 }
@@ -482,6 +521,10 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			s.messageUndeliverable(d, why)
 			continue
 		}
+		if why := s.movedOn(sess); why != "" {
+			s.dropDelivery(d, why)
+			continue
+		}
 		if d.Kind == limitKind {
 			// Records not yet ingested (this page's, an earlier page's) or
 			// still to come (a backlog sent in pages) may say the session
@@ -515,6 +558,18 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	}
 	if starts, err := s.st.Starts(machine, "pending"); err == nil && handOut {
 		for _, st := range starts {
+			if st.Op == "stop" && s.st.StartPending(machine, st.Name) {
+				continue // it may still be starting that one: the stop goes with a later sync
+			}
+			// A new agent's run docket no longer means to stop (it was asked
+			// something since): a stop handed out again after a lost reply
+			// would end it.
+			if st.Op == "stop" && store.IsHelper(st.IdeaID) {
+				if r, ok := s.st.GetRun(st.Name); ok && r.State != store.RunStop {
+					s.st.ExpireStart(st.ID)
+					continue
+				}
+			}
 			// The idea was dismissed, saved or started afresh meanwhile (a
 			// start handed out again after a lost reply can be that old).
 			if (st.Op == "trust" && !s.trustStillWanted(st)) || (st.Op == "start" && !s.startStillWanted(st)) {

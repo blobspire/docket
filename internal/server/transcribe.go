@@ -237,6 +237,8 @@ func sortedKeys(m map[string]string) []string {
 // pruneAudio deletes recordings older than [transcribe] keep_audio; their
 // transcripts stay.
 func (s *Server) pruneAudio() {
+	// (And the record of saves kept, after a while no page resends one.)
+	s.st.DB.Exec(`DELETE FROM kv WHERE k LIKE ? AND CAST(v AS INTEGER) < ?`, savedKey+"%", time.Now().Add(-30*24*time.Hour).Unix())
 	keep, err := parseEvery(s.cfg.Transcribe.KeepAudio)
 	if err != nil || keep <= 0 {
 		return

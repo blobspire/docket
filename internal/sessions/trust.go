@@ -47,7 +47,7 @@ const (
 // PeekRun reports what the tmux session docket started for an idea shows.
 func PeekRun(name string) (Peek, error) {
 	if !runOK.MatchString(name) {
-		return Peek{}, fmt.Errorf("docket only looks at the sessions it started for ideas, not %q", name)
+		return Peek{}, fmt.Errorf("docket only looks at the sessions it started (for ideas and questions), not %q", name)
 	}
 	if exec.Command(Tmux(), "has-session", "-t", "="+name).Run() != nil {
 		return Peek{State: "gone"}, nil
@@ -68,7 +68,7 @@ func PeekRun(name string) (Peek, error) {
 // any other choice.
 func TrustRun(name, dir, home string) error {
 	if !runOK.MatchString(name) {
-		return fmt.Errorf("docket only answers for the sessions it started for ideas, not %q", name)
+		return fmt.Errorf("docket only answers for the sessions it started (for ideas and questions), not %q", name)
 	}
 	if strings.HasPrefix(dir, "~/") {
 		dir = filepath.Join(home, dir[2:])

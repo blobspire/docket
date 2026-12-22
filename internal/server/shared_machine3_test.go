@@ -215,8 +215,12 @@ func TestShared3RemoteOutputUnbounded(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	out, err := e.s.remote(e.ctx, m, nil, "sessions", "--json")
 	runtime.ReadMemStats(&after)
-	if err == nil || len(out) != 0 || int64(after.HeapInuse)-int64(before.HeapInuse) > 64<<20 {
-		t.Fatalf("remote returned %d bytes (err %v); heap in use grew %d MB", len(out), err, (int64(after.HeapInuse)-int64(before.HeapInuse))>>20)
+	// What it allocated, not the heap in use: that depends on when the
+	// collector last ran. Collecting up to the 16 MB bound takes 64 MB, or
+	// 112 MB when the buffer grows one step more; reading all 200 MB would
+	// take at least that.
+	if grew := after.TotalAlloc - before.TotalAlloc; err == nil || len(out) != 0 || grew > 160<<20 {
+		t.Fatalf("remote returned %d bytes (err %v); it allocated %d MB", len(out), err, grew>>20)
 	}
 }
 

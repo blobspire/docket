@@ -77,6 +77,18 @@ func (s *Server) limitStatus(x store.Session, now time.Time) limitView {
 		v.Status = "Stopped. docket doesn't nudge sessions to carry on ([limits] continue = false)."
 		return v
 	}
+	// Work you called off, or a session docket started to answer you that it
+	// has since moved on from, isn't to carry on.
+	if why := s.movedOn(x); why != "" {
+		v.Status = "Stopped. docket doesn't nudge it: " + why + "."
+		return v
+	}
+	// Nor is a new agent's that has answered everything it was asked: a
+	// question it's asked later goes to it, and that carries it on.
+	if h, ok, _ := s.st.GetHelper(x.Idea); ok && store.IsHelper(x.Idea) && len(s.openQuestions(h)) == 0 {
+		v.Status = "Stopped. docket doesn't nudge it: it has answered everything it was asked."
+		return v
+	}
 	if x.Agent != "" {
 		v.Status = "Stopped. docket nudges only Claude Code sessions to carry on."
 		return v
