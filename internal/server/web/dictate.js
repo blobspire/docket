@@ -32,6 +32,11 @@
   const newSheet = () => ({ starting: null, r: null, paused: false, stopping: false, review: null, waiting: false, came: "", up: null, left: null });
   let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
   const drafts = new Map(); // typed questions not sent yet, by item
+  // Typed questions on their way, by item. One isn't kept as a draft: if you
+  // close the pop-up and open it again meanwhile, its box is empty, so it
+  // can't go again with what you type or say. If it doesn't get there, it's
+  // put back.
+  const asking = new Map();
   const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
   const newSendID = () => {
     const b = new Uint8Array(16);
@@ -94,6 +99,13 @@
     return list.sort((a, b) => a.seq - b.seq);
   };
   const putDict = (d) => tx("dicts", "readwrite", (s) => (s ? s.put(d) : mem.dicts.set(d.id, d)));
+  // keepDict updates d only if it's still kept (its upload hasn't ended).
+  const keepDict = (d) => tx("dicts", "readwrite", (s) => {
+    if (!s) { if (mem.dicts.has(d.id)) mem.dicts.set(d.id, d); return null; }
+    const g = s.get(d.id);
+    g.onsuccess = () => { if (g.result) s.put(d); };
+    return null;
+  });
   const dropDict = (id) => tx("dicts", "readwrite", (s) => (s ? s.delete(id) : mem.dicts.delete(id)));
   const allDicts = async () => (await tx("dicts", "readonly", (s) => (s ? s.getAll() : null))) || [...mem.dicts.values()];
 
@@ -141,11 +153,24 @@
   // before it was closed, once (from this page or, if it went, the next).
   const saveKey = "docket-dict-save:";
   const savedAdded = (id) => { try { return JSON.parse(localStorage.getItem(saveKey + id) || "null"); } catch (_) { return null; } };
+  // (Sending it twice does no harm: docket adds it once.) It resolves to the
+  // last answer, or rejects if docket couldn't be reached.
   const saveAdded = (d, add) => {
-    if (d.saveSent) return Promise.resolve(null);
-    d.saveSent = true;
+    if (d.saveSent) return d.saveSent;
     const id = d.id;
-    return post(`/dictation/${id}/do/save`, form2(add)).finally(() => { try { localStorage.removeItem(saveKey + id); } catch (_) {} });
+    d.saveSent = (async () => {
+      for (let n = 0, wait = 1000; ; n++, wait *= 2) {
+        try {
+          const res = await post(`/dictation/${id}/do/save`, form2(add));
+          if (res.ok) { try { localStorage.removeItem(saveKey + id); } catch (_) {} }
+          return res;
+        } catch (e) {
+          if (n >= 4) throw e;
+          await sleep(wait);
+        }
+      }
+    })();
+    return d.saveSent;
   };
 
   const upload = (d, finish) => {
@@ -177,9 +202,10 @@
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
           const kept = (await allDicts()).find((x) => x.id === d.id) || d;
           const add = kept.save || d.save || savedAdded(d.id);
-          if (add) {
+          if (add && !d.saveSent) {
             const res = await saveAdded(d, add).catch(() => null);
-            if (res && !res.ok) toast("What you added to a recording wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
+            if (!res) toast("What you added to a recording wasn't kept: docket isn't reachable right now.", { err: true });
+            else if (!res.ok) toast("What you added to a recording wasn't kept: " + ((await res.clone().json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
           }
           await dropDict(d.id);
           return;
@@ -375,7 +401,7 @@
     await putDict(d);
     if (s !== sh) closing = true; // closed while it was being kept
     // What's typed while it's kept goes with it too.
-    for (let n = 0; (d.auto || closing) && n < 5 && typed() !== d.text; n++) { d.text = typed(); await putDict(d); }
+    for (let n = 0; (d.auto || closing) && n < 100 && typed() !== d.text; n++) { d.text = typed(); await putDict(d); }
     if (s !== sh) closing = true;
     s.stopping = false;
     if (d.auto || closing) {
@@ -415,11 +441,13 @@
           // as it was; or the Ideas page sent it). What you've added since
           // stays here to send.
           s.review = null;
-          const c = (s.came || "").trim(), now = text.value.trim(), more = now.startsWith(c) ? now.slice(c.length).trim() : now;
+          const c = (s.came || "").trim(), now = text.value.trim(), added = now.startsWith(c), more = added ? now.slice(c.length).trim() : now;
           if (more && s === sh) {
             s.waiting = false;
             text.value = more;
-            setMsg("It went as it was (nothing was heard, or it was sent from the Ideas page). What you added since is still here: Send it too, or close this.", true);
+            setMsg(added
+              ? "It went as it was (nothing was heard, or it was sent from the Ideas page). What you added since is still here: Send it too, or close this."
+              : `It went as it was ("${c.length > 60 ? c.slice(0, 60) + "…" : c}": nothing was heard, or it was sent from the Ideas page). Your changes are still here: Send them as well, or close this.`, true);
           } else close(true);
           toast(d.ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
           if (d.ask) window.docketAsked?.(d.ask, false);
@@ -480,6 +508,7 @@
     proj.value = p && [...proj.options].some((o) => o.value === p) ? p : proj.value;
     showTime(0); level(0);
     setMsg(canRecord ? hint() : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
+    if (q && asking.has(q.id)) { sh.onItsWay = q.id; setMsg("Your question is on its way. Anything you type or say here is asked after it."); }
     if (record && canRecord) startRec(newDict(true));
     else if (q && matchMedia("(pointer: fine)").matches) text.focus();
     else if (canRecord && recBtn) recBtn.focus();
@@ -491,7 +520,11 @@
   function close(quiet = false) {
     if (!isOpen()) return;
     const s = sh;
-    if (q && !quiet && !s.r && !s.stopping && !s.review) drafts.set(q.id, text.value);
+    if (q && !quiet && !s.r && !s.stopping && !s.review) {
+      const going = asking.get(q.id), now = text.value.trim();
+      if (going && now.startsWith(going)) drafts.set(q.id, now.slice(going.length).trim()); // that much is on its way
+      else drafts.set(q.id, text.value);
+    }
     if (s.stopping) s.left = text.value.trim(); // goes with what you said
     if (s.r) stopRec(s, false, true); // (if it's being stopped already, that sees to the rest)
     else if (s.review && !quiet && !text.readOnly) { // (unless it's being sent)
@@ -503,11 +536,13 @@
         if (s.up && !s.uploaded) {
           d.save = { text: now, came };
           try { localStorage.setItem(saveKey + d.id, JSON.stringify(d.save)); } catch (_) {} // (kept at once)
-          putDict(d).catch(() => {});
+          keepDict(d).catch(() => {});
         }
-        Promise.resolve(s.up).then(() => saveAdded(d, { text: now, came })).then(async (res) => {
-          if (res && !res.ok) toast("What you added wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
-        }, () => toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }));
+        // (If the upload sends it, this is that same send, and it says so once.)
+        let first = false;
+        Promise.resolve(s.up).then(() => { first = !d.saveSent; return saveAdded(d, { text: now, came }); }).then(async (res) => {
+          if (first && !res.ok) toast("What you added wasn't kept: " + ((await res.clone().json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
+        }, () => { if (first) toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }); });
       }
       toast("Saved as a draft on the Ideas page.");
     }
@@ -562,17 +597,24 @@
     try {
       if (q) {
         const id = q.id, name = sendID(id);
-        const res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
-        if (!res.ok) return fail((await res.json().catch(() => ({}))).error || "Couldn't send it");
+        const idle = () => isOpen() && q && q.id === id && !text.value.trim() && !sh.r && !sh.starting && !sh.stopping && !sh.review;
+        const back = () => { // it didn't go: it's yours again
+          if (asking.get(id) === t) asking.delete(id);
+          if (!(drafts.get(id) || "").trim()) drafts.set(id, t);
+          if (!still() && idle()) { text.value = t; setMsg(""); }
+        };
+        asking.set(id, t);
+        let res;
+        try {
+          res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
+        } catch (e) { back(); throw e; }
+        if (!res.ok) { back(); return fail((await res.json().catch(() => ({}))).error || "Couldn't send it"); }
+        if (asking.get(id) === t) asking.delete(id);
         if (sendIDs.get(id) === name) sendIDs.delete(id);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
-        // Also when you closed it and opened it again, and it still says this.
-        const same = isOpen() && q && q.id === id, now = same ? text.value.trim() : "";
-        const there = still() || (same && now === t && !sh.r && !sh.starting && !sh.stopping && !sh.review);
+        // Also when you closed it and opened it again, and haven't started anything there.
+        const there = still() || (sh && sh.onItsWay === id && idle());
         if (there) close(true);
-        // Reopened and recording (or added to): what's asked leaves the box,
-        // so it doesn't go again with what you say.
-        else if (same && now.startsWith(t)) text.value = now.slice(t.length).trimStart();
         toast("Asked. The answer comes back to the item.");
         window.docketAsked?.(id, there);
         return refresh();

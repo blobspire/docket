@@ -496,7 +496,13 @@ func mergeAdded(came, now, words string) string {
 		said = strings.TrimSpace(words[len(came):])
 	}
 	if strings.HasPrefix(now, came) && (came == "" || now == came || unicode.IsSpace(rune(now[len(came)]))) {
+		if add := strings.TrimSpace(now[len(came):]); add != "" && strings.HasSuffix(words, add) {
+			return words // kept already (the same save, sent again)
+		}
 		return joinText(words, now[len(came):])
+	}
+	if strings.HasPrefix(words, now) {
+		return words // kept already
 	}
 	return joinText(now, said)
 }

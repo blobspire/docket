@@ -23,6 +23,10 @@ func TestMergeAdded(t *testing.T) {
 		if got := mergeAdded(c.came, c.now, c.words); got != c.want {
 			t.Errorf("mergeAdded(%q, %q, %q) = %q, want %q", c.came, c.now, c.words, got, c.want)
 		}
+		// The same save sent again (a retry, or from a later page) adds nothing.
+		if again := mergeAdded(c.came, c.now, c.want); again != c.want {
+			t.Errorf("sent again: mergeAdded(%q, %q, %q) = %q, want %q", c.came, c.now, c.want, again, c.want)
+		}
 	}
 }
 
