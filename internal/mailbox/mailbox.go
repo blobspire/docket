@@ -33,6 +33,9 @@ type Delivery struct {
 	// Quiet deliveries never wake an idle session: the waiter ignores them,
 	// and the next hook that runs in the session hands them over.
 	Quiet bool `json:"quiet,omitempty"`
+	// When it was put (Claim reads it; Unclaim puts it back as it was, so it
+	// has waited as long as it had).
+	PutAt time.Time `json:"-"`
 }
 
 var safe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -213,6 +216,10 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 		if err := os.Rename(filepath.Join(b.inbox(sid), n), dst); err != nil {
 			continue // someone else claimed it first
 		}
+		var putAt time.Time
+		if info, err := os.Stat(dst); err == nil {
+			putAt = info.ModTime()
+		}
 		// Its age (for GC) counts from now, not from when it was put.
 		t := time.Now()
 		os.Chtimes(dst, t, t)
@@ -222,6 +229,7 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 		}
 		var d Delivery
 		if json.Unmarshal(data, &d) == nil {
+			d.PutAt = putAt
 			out = append(out, d)
 		}
 	}
@@ -243,7 +251,10 @@ func (b Box) Unclaim(sid string, ds []Delivery) {
 			name = d.ID + ".q.json"
 		}
 		os.MkdirAll(b.inbox(sid), 0o700)
-		os.Rename(filepath.Join(b.claimed(sid), name), filepath.Join(b.inbox(sid), name))
+		back := filepath.Join(b.inbox(sid), name)
+		if os.Rename(filepath.Join(b.claimed(sid), name), back) == nil && !d.PutAt.IsZero() {
+			os.Chtimes(back, d.PutAt, d.PutAt)
+		}
 	}
 }
 

@@ -192,3 +192,17 @@ func TestClaimWhileGCRuns(t *testing.T) {
 		t.Fatalf("%d of 2000 claims came back empty", missed)
 	}
 }
+
+// Put back after a failed hand-over, a delivery has waited as long as it
+// had (review round 6: the next sync's wake waits for WakeAfter).
+func TestUnclaimKeepsTheWait(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	b.Put(Delivery{ID: "d1", SessionID: "s1", Nonce: "n", Text: "x"})
+	hour := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(b.inbox("s1"), "d1.json"), hour, hour)
+	ds, _ := b.Claim("s1")
+	b.Unclaim("s1", ds)
+	if w := b.LoudWaiting("s1"); w < 59*time.Minute {
+		t.Fatalf("waiting %v after the unclaim", w)
+	}
+}
