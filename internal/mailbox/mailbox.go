@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -41,6 +42,25 @@ type Box struct{ Dir string }
 func (b Box) inbox(sid string) string   { return filepath.Join(b.Dir, "inbox", sid) }
 func (b Box) claimed(sid string) string { return filepath.Join(b.Dir, "claimed", sid) }
 
+// lock holds a session's box while a delivery is put or claimed, so a claim
+// can't land between Put's look for an earlier copy and its write (a
+// delivery handed again would land twice).
+func (b Box) lock(sid string) (unlock func()) {
+	dir := filepath.Join(b.Dir, "locks")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(filepath.Join(dir, sid), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+		f.Close()
+		return func() {}
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+}
+
 // Put stores a delivery for its session.
 func (b Box) Put(d Delivery) error {
 	if !safe.MatchString(d.SessionID) || !safe.MatchString(d.ID) {
@@ -49,6 +69,7 @@ func (b Box) Put(d Delivery) error {
 	if strings.TrimSpace(d.Text) == "" {
 		return errors.New("mailbox: empty delivery")
 	}
+	defer b.lock(d.SessionID)()
 	// Already delivered, quiet or not: a resend must not deliver twice.
 	for _, n := range []string{d.ID + ".json", d.ID + ".q.json"} {
 		if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), n)); err == nil {
@@ -153,6 +174,7 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 	if !safe.MatchString(sid) {
 		return nil, nil
 	}
+	defer b.lock(sid)()
 	ents, err := os.ReadDir(b.inbox(sid))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -228,5 +250,18 @@ func (b Box) GC(age time.Duration) {
 			}
 		}
 		os.Remove(dir) // only succeeds when empty
+	}
+	// A session's lock, once it has nothing left in the box.
+	locks, _ := os.ReadDir(filepath.Join(b.Dir, "locks"))
+	for _, l := range locks {
+		if _, err := os.Stat(b.inbox(l.Name())); err == nil {
+			continue
+		}
+		if _, err := os.Stat(b.claimed(l.Name())); err == nil {
+			continue
+		}
+		if info, err := l.Info(); err == nil && time.Since(info.ModTime()) > age {
+			os.Remove(filepath.Join(b.Dir, "locks", l.Name()))
+		}
 	}
 }

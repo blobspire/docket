@@ -11,6 +11,7 @@ import (
 	"github.com/blobspire/docket/internal/pushack"
 	"github.com/blobspire/docket/internal/server"
 	"github.com/blobspire/docket/internal/sessions"
+	"github.com/blobspire/docket/internal/spool"
 	"github.com/blobspire/docket/internal/store"
 )
 
@@ -121,5 +122,16 @@ mode = "push"
 func TestTestsNeverRunTheRealTmux(t *testing.T) {
 	if p := sessions.Tmux(); !strings.HasPrefix(p, "/nonexistent/") {
 		t.Fatalf("Tmux() = %s", p)
+	}
+}
+
+// The 50th page of a sync says it's the last (review round 2 of PR #43):
+// the server hands out what's waiting on a sync's last page.
+func TestLastPageRewritesTheTrailer(t *testing.T) {
+	exp := []byte(`{"id":"a"}` + "\n" + `{"_cursor":"seg:1","_more":true}` + "\n")
+	out := lastPage(exp, spool.Trailer{Cursor: "seg:1"})
+	want := `{"id":"a"}` + "\n" + `{"_cursor":"seg:1","_more":false}` + "\n"
+	if out.String() != want {
+		t.Fatalf("got %q", out.String())
 	}
 }

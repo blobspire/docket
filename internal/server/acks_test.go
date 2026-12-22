@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blobspire/docket/internal/record"
 	"github.com/blobspire/docket/internal/store"
@@ -219,5 +221,39 @@ func TestLaptopGetsEverythingOnTheLastPageInOrder(t *testing.T) {
 	laptopAnswer(t, e, "d3")
 	if got, _ := handed(laptopSync(t, e, nil, true, nil)); len(got) != 1 {
 		t.Fatalf("an older laptop's page handed %v", got)
+	}
+}
+
+// A start docket gave up on (never acknowledged, 5 hands) fails its idea
+// with that reason at the watchdog's next look, not hours later as a
+// session that never reported in (review round 2).
+func TestIdeaFailsWhenItsStartIsGivenUpOn(t *testing.T) {
+	e := newEnv(t, pushCfg)
+	st := e.s.st
+	startFor(t, e, "start-cap2", "idea-cap2-1")
+	st.EditIdea("idea-start-cap2", func(x *store.Idea) error { x.StartedAt = time.Now().Unix(); return nil })
+	for i := 0; i < 6; i++ {
+		laptopSync(t, e, nil, false, &Acks{})
+		tick(e)
+	}
+	i, _, _ := st.GetIdea("idea-start-cap2")
+	e.s.watchStart(context.Background(), i, time.Now().Add(20*time.Minute))
+	if i, _, _ = st.GetIdea("idea-start-cap2"); i.Status != store.IdeaFailed || !strings.Contains(i.Error, "never confirmed") {
+		t.Fatalf("idea %s: %q", i.Status, i.Error)
+	}
+}
+
+// One handed out more than rehandWithin ago isn't handed out again: the
+// laptop's mailbox may have forgotten it has it, and it would land twice
+// (review round 2: an answer to an item reopened after a week).
+func TestLaptopOldHandsArentHandedAgain(t *testing.T) {
+	e := newEnv(t, pushCfg)
+	laptopAnswer(t, e, "d9")
+	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 1 {
+		t.Fatalf("first sync handed %v", got)
+	}
+	e.s.st.DB.Exec(`UPDATE deliveries SET sent_at=sent_at-7*24*3600 WHERE id='d9'`)
+	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 0 {
+		t.Fatalf("a week later, handed %v again", got)
 	}
 }

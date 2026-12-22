@@ -13,6 +13,12 @@ const maxHands = 5
 // acknowledged, after maxHands tries.
 const NeverAcked = "the laptop never confirmed it got it"
 
+// rehandWithin is how long after it was handed out a delivery or start may
+// be handed out again: less than the week a laptop remembers what it got
+// (its mailbox's claimed copies, the starts it ran), so it still knows one
+// it already has.
+const rehandWithin = 6 * 24 * 3600
+
 // Acked records the laptop's acknowledgements: these deliveries and starts
 // reached it.
 func (s *Store) Acked(machine string, deliveries, starts []string) error {
@@ -46,6 +52,14 @@ func (s *Store) Rehand(machine string, since int64) (deliveries, starts int, err
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	// Handed out too long ago: the laptop may have forgotten it has it.
+	old := now() - rehandWithin
+	if _, err := tx.Exec(`UPDATE deliveries SET ack_due=0 WHERE machine=? AND ack_due=1 AND sent_at<?`, machine, old); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.Exec(`UPDATE starts SET ack_due=0 WHERE machine=? AND ack_due=1 AND sent_at<?`, machine, old); err != nil {
+		return 0, 0, err
+	}
 	// An answer to an item closed since waits while it's closed: sending it
 	// again would only restart work that's over (as the deliverer's retry),
 	// and an undo of the close lets it go out again.

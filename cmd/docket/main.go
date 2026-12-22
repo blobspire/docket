@@ -655,11 +655,17 @@ func syncCmd(args []string, stdout io.Writer) error {
 		}
 	}
 	sent, delivered := 0, 0
-	for page := 0; page < 50; page++ {
+	for page := 0; page < maxSyncPages; page++ {
 		var exp bytes.Buffer
 		tr, err := sp.Export(&exp, sp.Acked(), 4<<20)
 		if err != nil {
 			return err
+		}
+		if tr.More && page == maxSyncPages-1 {
+			// The last page this sync sends: the server hands out what's
+			// waiting on a sync's last page. The rest goes next time.
+			tr.More = false
+			exp = lastPage(exp.Bytes(), tr)
 		}
 		if page == 0 {
 			// Idea sessions waiting for their folder to be trusted, looked
@@ -1069,4 +1075,23 @@ func initServer(machine, person, publicURL, topic, tz string, service bool, stdo
 		fmt.Fprintf(stdout, "Phone pushes for act-now items go through %s, topic %q. Subscribe to it in the ntfy app, then: docket server test-push\nA push carries the item's title and first line through that service; set topic = \"\" in the config to turn pushes off.\n", cfg.Ntfy.Server, cfg.Ntfy.Topic)
 	}
 	return nil
+}
+
+// maxSyncPages is how many pages one docket sync sends at most.
+const maxSyncPages = 50
+
+// lastPage rewrites an export's trailer (its last line) to tr.
+func lastPage(exp []byte, tr spool.Trailer) bytes.Buffer {
+	body := bytes.TrimRight(exp, "\n")
+	if i := bytes.LastIndexByte(body, '\n'); i >= 0 {
+		body = body[:i+1]
+	} else {
+		body = nil
+	}
+	var out bytes.Buffer
+	out.Write(body)
+	tb, _ := json.Marshal(tr)
+	out.Write(tb)
+	out.WriteByte('\n')
+	return out
 }

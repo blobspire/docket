@@ -735,6 +735,8 @@ func (s *Server) watchStart(ctx context.Context, i store.Idea, now time.Time) {
 				fail("the session started on " + i.Machine + " but never reported in (Claude may have failed to launch); check `tmux attach -t " + i.SessionName + "` there, then Try again")
 			case st.Status == "failed":
 				fail("couldn't start on " + i.Machine + ": " + st.Error)
+			case st.Status == "expired" && st.Error == store.NeverAcked:
+				fail(i.Machine + " never confirmed it got the session's start (its syncs' replies kept getting lost); Try again")
 			}
 		}
 		if !found {
