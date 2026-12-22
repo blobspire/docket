@@ -49,8 +49,11 @@ func (b Box) Put(d Delivery) error {
 	if strings.TrimSpace(d.Text) == "" {
 		return errors.New("mailbox: empty delivery")
 	}
-	if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), d.ID+".json")); err == nil {
-		return nil // already delivered: a resend must not deliver twice
+	// Already delivered, quiet or not: a resend must not deliver twice.
+	for _, n := range []string{d.ID + ".json", d.ID + ".q.json"} {
+		if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), n)); err == nil {
+			return nil
+		}
 	}
 	dir := b.inbox(d.SessionID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -64,14 +67,23 @@ func (b Box) Put(d Delivery) error {
 	if d.Quiet {
 		name = d.ID + ".q.json"
 	}
-	if _, err := os.Stat(filepath.Join(b.claimed(d.SessionID), name)); err == nil {
-		return nil
-	}
 	tmp := filepath.Join(dir, "."+d.ID+".tmp")
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, name))
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	// Waiting under its other name (handed again, quiet then loud or the
+	// other way): this copy replaces it.
+	other := d.ID + ".q.json"
+	if d.Quiet {
+		other = d.ID + ".json"
+	}
+	if err := os.Remove(filepath.Join(dir, other)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // Pending reports whether a session has anything waiting.

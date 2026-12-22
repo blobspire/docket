@@ -460,6 +460,13 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	if err != nil {
 		return reply, err
 	}
+	// A laptop that acknowledges gets everything on its sync's last page,
+	// after what's handed again: in the order it was queued (a "marked done"
+	// handed again must not land after the "reopened" that took it back).
+	handOut := !(acks && tr.More)
+	if !handOut {
+		pending = nil
+	}
 	for _, d := range pending {
 		if d.Machine != machine {
 			continue
@@ -506,7 +513,7 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			reply.Deliveries = append(reply.Deliveries, mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet || neverWoken(sess)})
 		}
 	}
-	if starts, err := s.st.Starts(machine, "pending"); err == nil {
+	if starts, err := s.st.Starts(machine, "pending"); err == nil && handOut {
 		for _, st := range starts {
 			// The idea was dismissed, saved or started afresh meanwhile (a
 			// start handed out again after a lost reply can be that old).

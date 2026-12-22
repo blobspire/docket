@@ -3,12 +3,14 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/blobspire/docket/internal/mailbox"
 	"github.com/blobspire/docket/internal/pushack"
 	"github.com/blobspire/docket/internal/server"
+	"github.com/blobspire/docket/internal/sessions"
 	"github.com/blobspire/docket/internal/store"
 )
 
@@ -111,5 +113,13 @@ mode = "push"
 	s.Store().DB.QueryRow(`SELECT status, attempts, ack_due FROM deliveries WHERE id='01DELIVERY0000000000000001'`).Scan(&status, &attempts, &due)
 	if status != "sent" || attempts != 2 || due != 0 {
 		t.Fatalf("on the server: %s, %d attempts, ack due %d", status, attempts, due)
+	}
+}
+
+// The tests never reach the machine's real tmux, which Tmux() would find
+// at an absolute path even with tmux off PATH (review round 1).
+func TestTestsNeverRunTheRealTmux(t *testing.T) {
+	if p := sessions.Tmux(); !strings.HasPrefix(p, "/nonexistent/") {
+		t.Fatalf("Tmux() = %s", p)
 	}
 }

@@ -196,3 +196,28 @@ func TestLaptopClosedItemsAnswerIsNotHandedAgain(t *testing.T) {
 		t.Fatalf("handed %v again for a closed item", got)
 	}
 }
+
+// A sync in pages hands an acknowledging laptop nothing until its last
+// page, then what's handed again before anything newer (review round 1:
+// a "marked done" handed again must not land after the "reopened" queued
+// since). An older laptop still gets it page by page.
+func TestLaptopGetsEverythingOnTheLastPageInOrder(t *testing.T) {
+	e := newEnv(t, pushCfg)
+	laptopAnswer(t, e, "d1")
+	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 1 {
+		t.Fatalf("first sync handed %v", got)
+	}
+	tick(e) // that reply was lost
+	laptopAnswer(t, e, "d2")
+	if got, _ := handed(laptopSync(t, e, nil, true, &Acks{})); len(got) != 0 {
+		t.Fatalf("a page before the last handed %v", got)
+	}
+	got, _ := handed(laptopSync(t, e, nil, false, &Acks{}))
+	if strings.Join(got, ",") != "d1,d2" {
+		t.Fatalf("last page handed %v, want d1 then d2", got)
+	}
+	laptopAnswer(t, e, "d3")
+	if got, _ := handed(laptopSync(t, e, nil, true, nil)); len(got) != 1 {
+		t.Fatalf("an older laptop's page handed %v", got)
+	}
+}
