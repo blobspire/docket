@@ -43,8 +43,16 @@ func upgradeBuilds(db *sql.DB) error {
 			WHERE d.session_name<>'' AND ` + emailProposal + ` AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=d.session_id AND s.idea<>d.id)`); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE sessions SET run=(SELECT d.session_name FROM ideas d WHERE d.id=sessions.idea)
-			WHERE run='' AND EXISTS (SELECT 1 FROM ideas d JOIN email_builds b ON b.run=d.session_name WHERE d.id=sessions.idea AND d.session_id=sessions.id)`)
+		if _, err = tx.Exec(`UPDATE sessions SET run=(SELECT d.session_name FROM ideas d WHERE d.id=sessions.idea)
+			WHERE run='' AND EXISTS (SELECT 1 FROM ideas d JOIN email_builds b ON b.run=d.session_name WHERE d.id=sessions.idea AND d.session_id=sessions.id)`); err != nil {
+			return err
+		}
+		// Build it chosen again on shipped work, before docket built such
+		// work again, did nothing then: it doesn't start a build now, perhaps
+		// days later. (Choosing it again does.)
+		_, err = tx.Exec(`UPDATE ideas SET ended_at=(SELECT i.answered_at FROM items i WHERE i.id=ideas.item_id)
+			WHERE id IN (SELECT d.id FROM ideas d WHERE d.status=? AND `+emailProposal+`
+				AND EXISTS (SELECT 1 FROM items i WHERE i.id=d.item_id AND i.status='answered' AND i.answered_at>d.ended_at))`, IdeaBuilt)
 		return err
 	})
 }

@@ -124,3 +124,33 @@ func TestWhatsCalledOffIsWhatsRecorded(t *testing.T) {
 		t.Errorf("called off again: %s, with %d to stop", got, len(s.RunsToStop()))
 	}
 }
+
+// Build it chosen again on shipped work before this version built such work
+// again did nothing then, so the upgrade doesn't start it now. Chosen again
+// after the upgrade, it's built.
+func TestUpgradeLeavesAnOldBuildAgainAlone(t *testing.T) {
+	s := open(t)
+	item, _, err := s.UpsertItem(Item{ID: "dk-shipped1", Kind: "ask", Source: "email", Title: "Shipped", Project: "site"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddIdea(Idea{ID: "idea-shipped1", Reason: EmailIdeaMark + "x", Project: "site", Title: "Shipped", Route: "build", Status: IdeaBuilt, ItemID: item}); err != nil {
+		t.Fatal(err)
+	}
+	s.DB.Exec(`UPDATE ideas SET ended_at=100 WHERE id='idea-shipped1'`)
+	s.DB.Exec(`UPDATE items SET status='answered', answer='Chose: Build it.', answered_at=200 WHERE id=?`, item)
+	if l, _ := s.EmailIdeasToBuild(); len(l) != 1 {
+		t.Fatalf("setup: %d to build", len(l))
+	}
+	s.DB.Exec(`DELETE FROM kv WHERE k='upgrade:builds'`)
+	if err := upgradeBuilds(s.DB); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.EmailIdeasToBuild(); len(l) != 0 {
+		t.Fatalf("the upgrade would build it: %+v", l)
+	}
+	s.DB.Exec(`UPDATE items SET answered_at=300 WHERE id=?`, item)
+	if l, _ := s.EmailIdeasToBuild(); len(l) != 1 {
+		t.Fatalf("chosen again after the upgrade: %d to build", len(l))
+	}
+}

@@ -847,8 +847,17 @@ func (s *Server) ideaDecided(before store.Item, a Action) error {
 	case "stash":
 		next = store.IdeaSaved
 	case "undo", "reopen":
-		if after.Status == "open" {
+		// Back to what the item says now: open, or the answer it had before
+		// it was saved for later or closed. (Undoing anything else, a move
+		// say, changes nothing here.)
+		switch {
+		case after.Status == "open":
 			next = store.IdeaProposed
+		case !(closedStatus(before.Status) || before.StashedAt != 0) || after.StashedAt != 0:
+		case after.Status == "answered" && approvedBuild(after):
+			next = store.IdeaBuilding
+		case after.Status == "answered" && strings.HasPrefix(after.Answer, "Chose: "+ProposeSave):
+			next = store.IdeaSaved
 		}
 	}
 	if next == "" || next == i.Status {
@@ -878,7 +887,20 @@ func (s *Server) ideaDecided(before store.Item, a Action) error {
 // takes that go-ahead back. What shipped stays that way.
 func (s *Server) emailIdeaDecided(i store.Idea, next string) error {
 	if next == store.IdeaBuilding {
-		return nil // startEmailBuilds starts it after the Undo window
+		// startEmailBuilds starts it after the Undo window. An Undo that
+		// brings the go-ahead back (of a stash or a close) puts the idea back
+		// where it looks: a new build, since the one called off stays so.
+		if i.Status == store.IdeaSaved || i.Status == store.IdeaDismissed || i.Status == store.IdeaFailed {
+			_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+				if x.Status == i.Status {
+					x.Status, x.SessionID, x.Error = store.IdeaProposed, "", ""
+				}
+				return nil
+			})
+			s.kickIdeas()
+			return err
+		}
+		return nil
 	}
 	return s.callOff(i, func(x *store.Idea) error {
 		if x.Status != store.IdeaBuilt {

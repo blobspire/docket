@@ -371,3 +371,90 @@ func TestARecordCantPassForDocket(t *testing.T) {
 		t.Fatalf("the build session gets:\n%s", ds[0].Text)
 	}
 }
+
+// Undoing a stash or a close of an approved build brings the approval back,
+// and with it one new build; the one called off stays stopped.
+func TestUndoingAPutAwayBuildBuildsAgain(t *testing.T) {
+	for _, how := range []string{"stash", "dismiss", "done"} {
+		t.Run(how, func(t *testing.T) {
+			e, live, _, idea, item, ev := emailBuild(t, "box")
+			ev("SessionStart", record.Record{})
+			first, _, _ := e.s.st.GetIdea(idea)
+			if err := e.s.Decide(item, Action{Kind: how}); err != nil {
+				t.Fatal(err)
+			}
+			if l := liveSessions(live); len(l) != 0 {
+				t.Fatalf("not stopped: %v", l)
+			}
+			if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				e.s.startEmailBuilds()
+				e.s.placeIdeas(e.ctx)
+			}
+			i, _, _ := e.s.st.GetIdea(idea)
+			if l := liveSessions(live); len(l) != 1 || i.SessionName == first.SessionName || i.Status != store.IdeaStarting {
+				t.Fatalf("after the undo: live %v, idea %s %s", l, i.Status, i.SessionName)
+			}
+			ev("SessionStart", record.Record{}) // the one called off, late
+			if i, _, _ := e.s.st.GetIdea(idea); i.SessionID == "sid-emailbuild" {
+				t.Fatalf("the called-off build took it back: %+v", i)
+			}
+		})
+	}
+}
+
+// Save or Dismiss on the Ideas page, while docket's proposal is still the
+// idea's item, records the call-off, so a late report never takes it back.
+func TestTheIdeasPageRecordsItsCallOff(t *testing.T) {
+	for _, act := range []string{"save", "dismiss"} {
+		t.Run(act, func(t *testing.T) {
+			e, live, _, idea, _, ev := emailBuild(t, "box")
+			e.s.st.EditIdea(idea, func(x *store.Idea) error {
+				x.Status, x.Error = store.IdeaFailed, "the session didn't report in"
+				return nil
+			})
+			i, _, _ := e.s.st.GetIdea(idea)
+			if err := e.s.doIdeaAct(e.ctx, i, act); err != nil {
+				t.Fatal(err)
+			}
+			ev("SessionStart", record.Record{})
+			if l := liveSessions(live); len(l) != 0 {
+				t.Errorf("still running: %v", l)
+			}
+			if i, _, _ := e.s.st.GetIdea(idea); i.SessionID == "sid-emailbuild" {
+				t.Errorf("it reported in late and has the idea: %+v", i)
+			}
+			if r, ok := e.s.st.GetRun(i.SessionName); !ok || r.HelperID != idea {
+				t.Errorf("not called off: %+v", r)
+			}
+		})
+	}
+}
+
+// An agent that took up an email's proposed idea has it: Build it on
+// docket's proposal doesn't start a second, docket's own build beside it.
+func TestATakenEmailIdeaIsntBuiltBesideItsAgent(t *testing.T) {
+	live, _ := fakeBins(t)
+	e, _, th := workEnv(t, true)
+	st := e.s.st
+	st.SetDir("box", t.TempDir(), "woodside")
+	idea, _ := st.ThreadIdea(th.ID)
+	i, _, _ := st.GetIdea(idea)
+	e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: "sid-taker01", Cwd: "/w", Env: map[string]string{"DOCKET_IDEA": idea}})
+	if i, _, _ = st.GetIdea(idea); i.SessionID != "sid-taker01" || i.Status != store.IdeaProposed {
+		t.Fatalf("setup: %+v", i)
+	}
+	e.s.hold = 0
+	if err := e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.s.startEmailBuilds()
+		e.s.placeIdeas(e.ctx)
+	}
+	if l := liveSessions(live); len(l) != 0 {
+		t.Fatalf("docket built it beside its agent: %v", l)
+	}
+}
