@@ -608,7 +608,7 @@
     if ((el = t.closest("#toast-k"))) { const k = keepId; hideToast(); return k && act(k, "stash"); }
     if ((el = t.closest("[data-help]"))) return toggleHelp();
     if (t.closest("[data-help-close]") || (t.classList.contains("help") && downOn === t)) { $(".help").hidden = true; return; }
-    if ((el = t.closest("[data-refresh]"))) return refresh(true);
+    if ((el = t.closest("[data-refresh]"))) return refresh("asked");
     if ((el = t.closest("[data-code-copy]"))) return copyCode(el);
     if ((el = t.closest("[data-copy]"))) return copy(el.dataset.copy);
     if ((el = t.closest("[data-collect]"))) {
@@ -934,7 +934,7 @@
         if (!force && $$(".menu").some((m) => !m.hidden)) { skipped = true; break; } // runs when the menu closes
         if (dirtyCard()) { // (a forced one too: say why)
           showPill(true);
-          if (force) toast("A card you changed isn't sent yet: send it, or put it back as it was, and the page catches up. (Reloading drops your change.)", { err: true });
+          if (force === "asked") toast("A card you changed isn't sent yet: send it, or put it back as it was, and the page catches up. (Reloading drops your change.)", { err: true });
           break;
         }
         if (!force && busyList()) { showPill(true); break; }

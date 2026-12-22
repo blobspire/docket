@@ -67,7 +67,10 @@
   // the box, they're the item's draft until sent.
   const returned = stored("docket-returned");
   let asks = Date.now(); // orders the questions asked here (n)
-  const putBack = (id, t, n) => returned.set(id, [...(returned.get(id) || []), { t, n }].sort((a, b) => a.n - b.n));
+  const putBack = (id, t, n) => {
+    const had = returned.get(id);
+    returned.set(id, [...(Array.isArray(had) ? had : []), { t, n }].sort((a, b) => a.n - b.n));
+  };
   const giveBack = (id) => {
     const r = returned.get(id);
     if (!Array.isArray(r) || !isOpen() || !q || q.id !== id || sh.review || sh.stopping || sh.starting || text.readOnly) return false;
@@ -660,7 +663,7 @@
         // went after it), so whatever you do next carries it.
         const back = () => {
           gone(id, t);
-          if (still()) return; // (the box still has it)
+          if (still()) { keepDraft(); return; } // (the box still has it: its draft again)
           if (isOpen() && q && q.id === id && sh.onItsWay === id && !asking.has(id)) sh.onItsWay = null;
           putBack(id, t, n);
           if (!giveBack(id)) toast("Your question didn't get there: it's kept for you to send again.", { err: true });
@@ -668,7 +671,7 @@
         asking.set(id, [...going(id), t]);
         // What's in the box goes: it isn't the item's draft any more (if it
         // doesn't get there, it comes back).
-        if (still()) { drafts.delete(id); boxWas = text.value; }
+        if (still()) { drafts.delete(id); boxWas = ""; } // (so a box that still has them, closed, keeps them)
         let res;
         try {
           res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
