@@ -920,21 +920,25 @@
     if (a.tagName === "AUDIO" || [...document.querySelectorAll("audio")].some((x) => !x.paused)) return true;
     return (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.closest("#scrim, #nscrim")) || !!$(".project-edit:not([hidden])");
   };
-  let refreshing = false, again = false;
+  // againForce: how a refresh asked for while one runs wants it ("asked":
+  // your own press of Refresh), so the next pass, or a pass held back now,
+  // honours it.
+  let refreshing = false, again = false, againForce = false;
   async function refresh(force = false) {
     if (solo) return;
-    if (refreshing) { again = true; return; }
+    if (refreshing) { again = true; if (force && againForce !== "asked") againForce = force; return; }
     refreshing = true;
     try {
       do {
         again = false;
+        if (againForce) { force = againForce; againForce = false; }
         const res = await fetch(listURL, { signal: timeout(10000) });
         if (!res.ok) throw new Error(String(res.status));
         const doc = new DOMParser().parseFromString(await res.text(), "text/html");
         if (!force && $$(".menu").some((m) => !m.hidden)) { skipped = true; break; } // runs when the menu closes
-        if (dirtyCard()) { // (a forced one too: say why)
+        if (dirtyCard()) { // (a forced one too: your own press is told why)
           showPill(true);
-          if (force === "asked") toast("A card you changed isn't sent yet: send it, or put it back as it was, and the page catches up. (Reloading drops your change.)", { err: true });
+          if (force === "asked" || againForce === "asked") { againForce = false; toast("A card you changed isn't sent yet: send it, or put it back as it was, and the page catches up. (Reloading drops your change.)", { err: true }); }
           break;
         }
         if (!force && busyList()) { showPill(true); break; }

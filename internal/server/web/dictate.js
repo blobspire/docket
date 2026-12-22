@@ -671,7 +671,7 @@
         asking.set(id, [...going(id), t]);
         // What's in the box goes: it isn't the item's draft any more (if it
         // doesn't get there, it comes back).
-        if (still()) { drafts.delete(id); boxWas = ""; } // (so a box that still has them, closed, keeps them)
+        if (still()) { drafts.delete(id); boxWas = text.value; } // (back() keeps them if they don't go)
         let res;
         try {
           res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
