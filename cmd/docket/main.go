@@ -703,7 +703,12 @@ func syncCmd(args []string, stdout io.Writer) error {
 			pushack.Sent(ackD, ackS)
 		}
 		var got []string
+		have := pushack.Load()
 		for _, d := range reply.Deliveries {
+			if have.Has(d.ID) { // handed out again: it's here already
+				got = append(got, d.ID)
+				continue
+			}
 			if err := box.Put(d); err == nil {
 				delivered++
 				got = append(got, d.ID)

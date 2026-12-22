@@ -108,12 +108,29 @@ mode = "push"
 		t.Fatalf("acknowledgements the server recorded are still kept: %v", d)
 	}
 	s = srv()
-	defer s.Close()
 	var status string
 	var attempts, due int
 	s.Store().DB.QueryRow(`SELECT status, attempts, ack_due FROM deliveries WHERE id='01DELIVERY0000000000000001'`).Scan(&status, &attempts, &due)
 	if status != "sent" || attempts != 2 || due != 0 {
 		t.Fatalf("on the server: %s, %d attempts, ack due %d", status, attempts, due)
+	}
+
+	// Handed out once more long after (its item closed and reopened, say),
+	// when the mailbox has forgotten its claimed copy: it lands no second
+	// time (review round 3), and is acknowledged again.
+	box.Claim("s-lap")
+	os.RemoveAll(filepath.Join(home, ".docket", "mailbox", "claimed"))
+	s.Store().DB.Exec(`UPDATE deliveries SET status='pending' WHERE id='01DELIVERY0000000000000001'`)
+	s.Close()
+	time.Sleep(1100 * time.Millisecond)
+	if code := sync(); code != 0 {
+		t.Fatalf("sync exited %d", code)
+	}
+	if box.Pending("s-lap") {
+		t.Fatal("a delivery the laptop had already got landed again")
+	}
+	if d, _ := pushack.Load().Pending(); len(d) != 1 {
+		t.Fatalf("not acknowledged again: %v", d)
 	}
 }
 

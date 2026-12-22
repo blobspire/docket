@@ -50,15 +50,26 @@ func (b Box) lock(sid string) (unlock func()) {
 	if os.MkdirAll(dir, 0o700) != nil {
 		return func() {}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, sid), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return func() {}
-	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+	p := filepath.Join(dir, sid)
+	for i := 0; i < 100; i++ {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return func() {}
+		}
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
+			f.Close()
+			return func() {}
+		}
+		// GC removed the file while this waited for it: lock the new one.
+		if held, err := f.Stat(); err == nil {
+			if now, err := os.Stat(p); err == nil && os.SameFile(held, now) {
+				return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+			}
+		}
+		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
-		return func() {}
 	}
-	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
+	return func() {}
 }
 
 // Put stores a delivery for its session.
@@ -174,6 +185,9 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 	if !safe.MatchString(sid) {
 		return nil, nil
 	}
+	if _, err := os.Stat(b.inbox(sid)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil // nothing ever put here (no lock file made for it)
+	}
 	defer b.lock(sid)()
 	ents, err := os.ReadDir(b.inbox(sid))
 	if errors.Is(err, os.ErrNotExist) {
@@ -261,7 +275,26 @@ func (b Box) GC(age time.Duration) {
 			continue
 		}
 		if info, err := l.Info(); err == nil && time.Since(info.ModTime()) > age {
-			os.Remove(filepath.Join(b.Dir, "locks", l.Name()))
+			b.dropLock(l.Name())
 		}
 	}
+}
+
+// dropLock removes a session's lock file, unless someone holds it (a locker
+// that was waiting for it finds it gone, and locks a new one).
+func (b Box) dropLock(sid string) {
+	p := filepath.Join(b.Dir, "locks", sid)
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if _, err := os.Stat(b.inbox(sid)); err == nil {
+		return // put since
+	}
+	os.Remove(p)
 }

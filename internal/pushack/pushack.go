@@ -21,11 +21,17 @@ import (
 // (an older server never does), and how long a start is remembered as run.
 const Keep = 7 * 24 * time.Hour
 
+// KeepGot is how long a delivery is remembered as received here: longer
+// than the mailbox keeps its claimed copy (a week), so one handed out again
+// however late (say its item was closed and reopened since) lands once.
+const KeepGot = 180 * 24 * time.Hour
+
 // State is ~/.docket/state/acks.json: ids, each with when it was received.
 type State struct {
 	Deliveries map[string]int64 `json:"deliveries,omitempty"` // received, not yet acknowledged
 	Starts     map[string]int64 `json:"starts,omitempty"`     // received, not yet acknowledged
 	Ran        map[string]int64 `json:"ran,omitempty"`        // starts run here
+	Got        map[string]int64 `json:"got,omitempty"`        // deliveries put in the mailbox here
 }
 
 func path() string { return filepath.Join(config.Home(), "state", "acks.json") }
@@ -76,20 +82,14 @@ func Update(f func(*State)) error {
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	s := Load()
-	for _, m := range []*map[string]int64{&s.Deliveries, &s.Starts, &s.Ran} {
+	for _, m := range []*map[string]int64{&s.Deliveries, &s.Starts, &s.Ran, &s.Got} {
 		if *m == nil {
 			*m = map[string]int64{}
 		}
 	}
 	f(&s)
-	cut := time.Now().Add(-Keep).Unix()
-	for _, m := range []map[string]int64{s.Deliveries, s.Starts, s.Ran} {
-		for k, at := range m {
-			if at < cut {
-				delete(m, k)
-			}
-		}
-	}
+	prune(time.Now().Add(-Keep).Unix(), s.Deliveries, s.Starts, s.Ran)
+	prune(time.Now().Add(-KeepGot).Unix(), s.Got)
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -101,7 +101,8 @@ func Update(f func(*State)) error {
 	return os.Rename(tmp, p)
 }
 
-// Received records deliveries that reached the mailbox.
+// Received records deliveries that reached the mailbox (to acknowledge, and
+// to know again).
 func Received(deliveries []string) error {
 	if len(deliveries) == 0 {
 		return nil
@@ -110,8 +111,17 @@ func Received(deliveries []string) error {
 	return Update(func(s *State) {
 		for _, id := range deliveries {
 			s.Deliveries[id] = now
+			if _, ok := s.Got[id]; !ok {
+				s.Got[id] = now
+			}
 		}
 	})
+}
+
+// Has reports that this delivery reached the mailbox here before.
+func (s State) Has(id string) bool {
+	_, ok := s.Got[id]
+	return ok
 }
 
 // ClaimStart records that start id was received, and reports whether this
@@ -143,4 +153,15 @@ func Sent(deliveries, starts []string) error {
 			delete(s.Starts, id)
 		}
 	})
+}
+
+// prune drops entries older than cut.
+func prune(cut int64, ms ...map[string]int64) {
+	for _, m := range ms {
+		for k, at := range m {
+			if at < cut {
+				delete(m, k)
+			}
+		}
+	}
 }

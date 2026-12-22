@@ -59,3 +59,22 @@ func TestOldAcknowledgementsAreDropped(t *testing.T) {
 		t.Fatal("a start from over a week ago is still remembered")
 	}
 }
+
+// A delivery received here is known again for KeepGot, past its
+// acknowledgement and the week the rest is kept (review round 3).
+func TestDeliveryKnownLong(t *testing.T) {
+	t.Setenv("DOCKET_HOME", t.TempDir())
+	Received([]string{"d1"})
+	Sent([]string{"d1"}, nil)
+	if !Load().Has("d1") {
+		t.Fatal("forgotten once acknowledged")
+	}
+	Update(func(s *State) { s.Got["d1"] = time.Now().Add(-30 * 24 * time.Hour).Unix() })
+	if !Load().Has("d1") {
+		t.Fatal("forgotten after a month")
+	}
+	Update(func(s *State) { s.Got["d1"] = time.Now().Add(-KeepGot - time.Hour).Unix() })
+	if Load().Has("d1") {
+		t.Fatal("kept past KeepGot")
+	}
+}

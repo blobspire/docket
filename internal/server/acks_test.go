@@ -242,18 +242,3 @@ func TestIdeaFailsWhenItsStartIsGivenUpOn(t *testing.T) {
 		t.Fatalf("idea %s: %q", i.Status, i.Error)
 	}
 }
-
-// One handed out more than rehandWithin ago isn't handed out again: the
-// laptop's mailbox may have forgotten it has it, and it would land twice
-// (review round 2: an answer to an item reopened after a week).
-func TestLaptopOldHandsArentHandedAgain(t *testing.T) {
-	e := newEnv(t, pushCfg)
-	laptopAnswer(t, e, "d9")
-	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 1 {
-		t.Fatalf("first sync handed %v", got)
-	}
-	e.s.st.DB.Exec(`UPDATE deliveries SET sent_at=sent_at-7*24*3600 WHERE id='d9'`)
-	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 0 {
-		t.Fatalf("a week later, handed %v again", got)
-	}
-}

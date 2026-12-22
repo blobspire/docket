@@ -2,8 +2,10 @@ package mailbox
 
 import (
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Review a2: a delivery handed again (lost ack) while its first copy still
@@ -57,3 +59,36 @@ func testPutClaimRace(t *testing.T, firstQuiet, againQuiet bool) {
 func TestPutRacesClaimQuietThenLoud(t *testing.T) { testPutClaimRace(t, true, false) }
 func TestPutRacesClaimLoudThenQuiet(t *testing.T) { testPutClaimRace(t, false, true) }
 func TestPutRacesClaimSameName(t *testing.T)      { testPutClaimRace(t, false, false) }
+
+// Claim on a session nothing was ever put for leaves no lock file (hooks
+// claim on every prompt), and GC never removes a lock someone holds: a
+// locker waiting on a removed file locks the new one (review round 3).
+func TestLockFiles(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	b.Claim("s-empty")
+	if ents, _ := os.ReadDir(filepath.Join(b.Dir, "locks")); len(ents) != 0 {
+		t.Fatalf("an empty claim left %v", ents)
+	}
+	unlock := b.lock("s1")
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	os.Chtimes(filepath.Join(b.Dir, "locks", "s1"), old, old)
+	b.GC(7 * 24 * time.Hour)
+	if _, err := os.Stat(filepath.Join(b.Dir, "locks", "s1")); err != nil {
+		t.Fatal("GC removed a lock that was held")
+	}
+	got := make(chan bool)
+	go func() { u := b.lock("s1"); got <- true; u() }()
+	select {
+	case <-got:
+		t.Fatal("a second locker got the lock while the first held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	<-got
+	// Unheld, old, and nothing in the box: collected.
+	os.Chtimes(filepath.Join(b.Dir, "locks", "s1"), old, old)
+	b.GC(7 * 24 * time.Hour)
+	if _, err := os.Stat(filepath.Join(b.Dir, "locks", "s1")); err == nil {
+		t.Fatal("an old unheld lock wasn't collected")
+	}
+}
