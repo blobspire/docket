@@ -58,10 +58,14 @@ func (e changedError) Error() string { return e.msg }
 // relays decisions the human actually made here; it never decides itself.
 func (s *Server) Decide(id string, a Action) error {
 	before, _, _ := s.st.GetItem(id)
+	var undoing int64 // the decision an undo takes back
+	if a.Kind == "undo" {
+		undoing, _, _, _ = s.st.TopDecision(id)
+	}
 	err := s.decide(id, a)
 	if err == nil && before.ID != "" {
-		err = s.ideaDecided(before, a) // a proposal's idea follows what was decided
-		s.emailDecided(before, a)      // and an email reply's thread does too
+		err = s.ideaDecided(before, a, undoing) // a proposal's idea follows what was decided
+		s.emailDecided(before, a)               // and an email reply's thread does too
 		if err != nil {
 			s.log.Printf("item %s: %s: its idea: %v", before.ID, a.Kind, err)
 			err = fmt.Errorf("that's recorded, but docket couldn't update its idea, so a build could still be running (%w). Undo or reopen this, then do it again", err)

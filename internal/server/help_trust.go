@@ -17,6 +17,10 @@ import (
 // them answers yes on that same run, which goes on with them: a new run
 // there would only be asked again.
 
+// trustingKey marks a helper's run whose trust question docket is answering
+// on a machine it reaches.
+const trustingKey = "help:trusting:"
+
 func helpTrustError(machine, dir string) string {
 	return fmt.Sprintf("Claude on %s is asking whether to trust %s before it can start. Try again to say yes; Claude asks once per folder.", machine, dir)
 }
@@ -25,6 +29,9 @@ func helpTrustError(machine, dir string) string {
 // in yet, on a machine docket reaches, and reports whether it waits on the
 // trust question.
 func (s *Server) helperAtTrust(ctx context.Context, m Machine, h store.Helper) bool {
+	if s.st.Get(trustingKey+h.Run) != "" {
+		return false // your answer is on its way: what the screen shows is from before it
+	}
 	p, err := s.peekRun(ctx, m, h.Run)
 	if err != nil || p.State != blockedTrust {
 		return false
@@ -84,7 +91,10 @@ func (s *Server) trustHelper(h store.Helper) error {
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if err = s.trustRun(ctx, m, h.Run, h.Dir); err != nil {
+		s.st.Set(trustingKey+h.Run, "1")
+		err = s.trustRun(ctx, m, h.Run, h.Dir)
+		s.st.Set(trustingKey+h.Run, "")
+		if err != nil {
 			err = fmt.Errorf("couldn't answer it on %s: %v", m.Name, err)
 		}
 	}

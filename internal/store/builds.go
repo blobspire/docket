@@ -177,3 +177,11 @@ func (s *Store) CalledOff(x Session) bool {
 	s.DB.QueryRow(`SELECT COUNT(*) FROM helper_runs WHERE helper_id=? AND name=?`, x.Idea, x.Run).Scan(&n)
 	return n > 0
 }
+
+// IsEmailBuild reports whether run is a build docket started on your
+// approval of an email's proposal.
+func (s *Store) IsEmailBuild(run string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM email_builds WHERE run=? AND run<>''`, run).Scan(&n)
+	return n > 0
+}
