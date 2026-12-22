@@ -191,7 +191,7 @@ func itoa(i int) string {
 func TestRound4UndoReopenMatrix(t *testing.T) {
 	type sess struct {
 		name, machine string
-		patch        store.SessionPatch
+		patch         store.SessionPatch
 	}
 	cfg := `person = "Cole"
 [[machine]]
