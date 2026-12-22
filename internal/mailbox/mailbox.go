@@ -51,7 +51,9 @@ func (b Box) lock(sid string) (unlock func()) {
 		return func() {}
 	}
 	p := filepath.Join(dir, sid)
-	for i := 0; i < 100; i++ {
+	// Until it holds the file at the path (each retry is a GC that removed
+	// the one it waited on).
+	for {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return func() {}
@@ -69,7 +71,6 @@ func (b Box) lock(sid string) (unlock func()) {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 	}
-	return func() {}
 }
 
 // Put stores a delivery for its session.
@@ -212,6 +213,9 @@ func (b Box) Claim(sid string) ([]Delivery, error) {
 		if err := os.Rename(filepath.Join(b.inbox(sid), n), dst); err != nil {
 			continue // someone else claimed it first
 		}
+		// Its age (for GC) counts from now, not from when it was put.
+		t := time.Now()
+		os.Chtimes(dst, t, t)
 		data, err := os.ReadFile(dst)
 		if err != nil {
 			continue
@@ -229,6 +233,7 @@ func (b Box) Unclaim(sid string, ds []Delivery) {
 	if !safe.MatchString(sid) {
 		return
 	}
+	defer b.lock(sid)()
 	for _, d := range ds {
 		if !safe.MatchString(d.ID) {
 			continue
@@ -262,22 +267,7 @@ func (b Box) GC(age time.Duration) {
 	root := filepath.Join(b.Dir, "claimed")
 	sessions, _ := os.ReadDir(root)
 	for _, s := range sessions {
-		dir := filepath.Join(root, s.Name())
-		files, _ := os.ReadDir(dir)
-		for _, f := range files {
-			info, err := f.Info()
-			if err != nil {
-				continue
-			}
-			p := filepath.Join(dir, f.Name())
-			switch {
-			case info.Size() > 0 && time.Since(info.ModTime()) > age:
-				os.Truncate(p, 0) // its text goes; that it was delivered stays
-			case info.Size() == 0 && time.Since(info.ModTime()) > Remember:
-				os.Remove(p)
-			}
-		}
-		os.Remove(dir) // only succeeds when empty
+		b.gcClaimed(s.Name(), age)
 	}
 	// A session's lock, once it has nothing left in the box.
 	locks, _ := os.ReadDir(filepath.Join(b.Dir, "locks"))
@@ -318,4 +308,29 @@ func (b Box) dropLock(sid string) {
 		return
 	}
 	os.Remove(p)
+}
+
+// gcClaimed is GC for one session's claimed deliveries, under its lock (a
+// claim or an unclaim in progress sees its file whole).
+func (b Box) gcClaimed(sid string, age time.Duration) {
+	if !safe.MatchString(sid) {
+		return
+	}
+	defer b.lock(sid)()
+	dir := b.claimed(sid)
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		info, err := f.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, f.Name())
+		switch {
+		case info.Size() > 0 && time.Since(info.ModTime()) > age:
+			os.Truncate(p, 0) // its text goes; that it was delivered stays
+		case info.Size() == 0 && time.Since(info.ModTime()) > Remember:
+			os.Remove(p)
+		}
+	}
+	os.Remove(dir) // only succeeds when empty
 }

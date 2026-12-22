@@ -1,6 +1,7 @@
 package mailbox
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -117,5 +118,77 @@ func TestGCRemembersWhatWasDelivered(t *testing.T) {
 	b.GC(7 * 24 * time.Hour)
 	if _, err := os.Stat(p); err == nil {
 		t.Fatal("remembered past Remember")
+	}
+}
+
+// A delivery that waited a week in the inbox is claimed whole even while a
+// sync's GC runs, and unclaimed whole after one (review round 5 of PR #43:
+// GC took its age from when it was put, and emptied it mid-claim).
+func TestClaimOfAnOldDeliveryRacesGC(t *testing.T) {
+	for r := 0; r < 300; r++ {
+		b := Box{Dir: t.TempDir()}
+		d := Delivery{ID: "d1", SessionID: "s1", Nonce: "n", Text: "the answer"}
+		b.Put(d)
+		week := time.Now().Add(-8 * 24 * time.Hour)
+		os.Chtimes(filepath.Join(b.inbox("s1"), "d1.json"), week, week)
+		var got []Delivery
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); got, _ = b.Claim("s1") }()
+		go func() { defer wg.Done(); b.GC(7 * 24 * time.Hour) }()
+		wg.Wait()
+		if len(got) == 0 {
+			got, _ = b.Claim("s1") // GC came first
+		}
+		if len(got) != 1 || got[0].Text != "the answer" {
+			t.Fatalf("round %d: claimed %v", r, got)
+		}
+	}
+}
+
+func TestUnclaimAfterGC(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	d := Delivery{ID: "d1", SessionID: "s1", Nonce: "n", Text: "the answer"}
+	b.Put(d)
+	week := time.Now().Add(-8 * 24 * time.Hour)
+	os.Chtimes(filepath.Join(b.inbox("s1"), "d1.json"), week, week)
+	ds, _ := b.Claim("s1")
+	b.GC(7 * 24 * time.Hour) // handing it over failed meanwhile
+	b.Unclaim("s1", ds)
+	if got, _ := b.Claim("s1"); len(got) != 1 || got[0].Text != "the answer" {
+		t.Fatalf("claimed again: %v", got)
+	}
+}
+
+// GC running all the while never makes a claim come back empty (it removed
+// the session's empty claimed dir between Claim's MkdirAll and its rename).
+func TestClaimWhileGCRuns(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				b.GC(7 * 24 * time.Hour)
+			}
+		}
+	}()
+	missed := 0
+	for r := 0; r < 2000; r++ {
+		id := fmt.Sprintf("d%d", r)
+		b.Put(Delivery{ID: id, SessionID: "s1", Nonce: "n", Text: "x"})
+		if got, _ := b.Claim("s1"); len(got) != 1 {
+			missed++
+		}
+		os.Remove(filepath.Join(b.claimed("s1"), id+".json")) // leave the dir empty
+	}
+	close(stop)
+	<-done
+	if missed > 0 {
+		t.Fatalf("%d of 2000 claims came back empty", missed)
 	}
 }
