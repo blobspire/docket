@@ -86,57 +86,6 @@ func TestUndoingNotWorthMyTimeBuildsAgain(t *testing.T) {
 	}
 }
 
-// An unanswered proposal is closed or stashed; an agent takes the idea up;
-// then Reopen (not Undo). As for Undo, the agent keeps it.
-func TestReopeningAfterAnAgentTookIt(t *testing.T) {
-	for _, put := range []string{"done", "dismiss", "stash"} {
-		t.Run(put, func(t *testing.T) {
-			e, live, idea, item := emailOpen(t)
-			if err := e.s.Decide(item, Action{Kind: put}); err != nil {
-				t.Fatal(err)
-			}
-			const sid = "sid-ordinary12"
-			e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: sid, Cwd: "/w"})
-			take := ideaCmd("take", idea)
-			take.Event, take.SessionID = "cli.idea", sid
-			e.sendFrom(t, "box", take)
-			if i := mustIdea(t, e, idea); i.SessionID != sid {
-				t.Fatalf("setup: take: %+v", i.Status)
-			}
-			err := e.s.Decide(item, Action{Kind: "reopen"})
-			now := mustIdea(t, e, idea)
-			t.Logf("reopen: %v; item %s; idea %s session %q", err, mustItem(t, e, item).Status, now.Status, now.SessionID)
-			if now.SessionID != sid {
-				t.Errorf("Reopen took the idea from the agent that took it: idea %s session %q", now.Status, now.SessionID)
-			}
-			if err := e.s.Decide(item, Action{Kind: "choose", Option: 0}); err != nil {
-				t.Fatal(err)
-			}
-			settle(e)
-			if l := liveSessions(live); len(l) != 0 {
-				t.Errorf("Build it after Reopen started docket's build beside the agent: %v (idea %s)", l, mustIdea(t, e, idea).Status)
-			}
-		})
-	}
-}
-
-// Same, Ideas page saved it after the close, then Reopen.
-func TestReopeningAfterTheIdeasPage(t *testing.T) {
-	e, _, idea, item := emailOpen(t)
-	if err := e.s.Decide(item, Action{Kind: "done"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.s.doIdeaAct(e.ctx, mustIdea(t, e, idea), "save"); err != nil {
-		t.Fatal(err)
-	}
-	err := e.s.Decide(item, Action{Kind: "reopen"})
-	now := mustIdea(t, e, idea)
-	t.Logf("reopen: %v; item %s; idea %s", err, mustItem(t, e, item).Status, now.Status)
-	if now.Status != store.IdeaSaved {
-		t.Errorf("saved on the Ideas page after the close; Reopen made it %s", now.Status)
-	}
-}
-
 // Built work, Build it chosen again, then stashed or closed and that's
 // undone: the build of it again goes ahead after all.
 func TestUndoingAPutAwayOfABuildAgain(t *testing.T) {

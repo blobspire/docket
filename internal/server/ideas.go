@@ -965,9 +965,6 @@ func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int
 	was, left, _ := strings.Cut(rec, "\n")
 	left, sess, _ := strings.Cut(left, "\n")
 	if s.ideaState(i) != left {
-		if reopening {
-			s.stays.Set(before.ID) // and Reopen leaves it so too
-		}
 		return true, nil // an agent has it, or it was acted on since: it stays as it is
 	}
 	again := strings.HasPrefix(was, "again:")
