@@ -2,6 +2,8 @@ package server
 
 // KeyTarget (what docket list hides after docket done --key) against the
 // server's real ingest over many random shapes (review round 2 of PR #42).
+// The suite runs a few seeds of each (the server package is slow under
+// -race); KT_N=<n> runs n, as the reviews did (1500 each, all clean).
 
 import (
 	"fmt"
@@ -17,7 +19,7 @@ import (
 )
 
 // With items moved to other projects.
-func TestKeyTargetFuzz(t *testing.T) { keyTargetFuzz(t, 100, 1, true) }
+func TestKeyTargetFuzz(t *testing.T) { keyTargetFuzz(t, 20, 1, true) }
 
 var keyTargetFuzzCfg = ""
 
@@ -25,11 +27,11 @@ var keyTargetFuzzCfg = ""
 func TestKeyTargetFuzzShared(t *testing.T) {
 	keyTargetFuzzCfg = "person = \"Cole\"\n[[machine]]\nname = \"box\"\nmode = \"local\"\nshared = true\nprojects = [\"pa\", \"pb\", \"pc\"]\n"
 	defer func() { keyTargetFuzzCfg = "" }()
-	keyTargetFuzz(t, 50, 5000, false)
+	keyTargetFuzz(t, 10, 5000, false)
 }
 
 // Without moves: the delivered items, the 30-day window, the folder fallback.
-func TestKeyTargetFuzzNoMoves(t *testing.T) { keyTargetFuzz(t, 100, 1000, false) }
+func TestKeyTargetFuzzNoMoves(t *testing.T) { keyTargetFuzz(t, 20, 1000, false) }
 
 func keyTargetFuzz(t *testing.T, n int, seed0 int64, moves bool) {
 	if v, err := strconv.Atoi(os.Getenv("KT_N")); err == nil {

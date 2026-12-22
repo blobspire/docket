@@ -125,7 +125,7 @@ func TestRound5UndoRacesAgentClose(t *testing.T) {
 	e := newEnv(t, "")
 	liveSession(e, "s")
 	lost := 0
-	n := 300
+	n := 60
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("dk-r5rc%04d", i)
 		round2HandOff(t, e, id, "s", "box") // pending

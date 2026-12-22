@@ -18,7 +18,7 @@ import (
 )
 
 func TestRound4MergedFuzz(t *testing.T) {
-	n := 100
+	n := 20
 	if v, err := strconv.Atoi(os.Getenv("KT_N")); err == nil {
 		n = v
 	}

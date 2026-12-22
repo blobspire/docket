@@ -19,7 +19,7 @@ import (
 )
 
 func TestRound5MergedFuzzWide(t *testing.T) {
-	n := 200
+	n := 15
 	if v, err := strconv.Atoi(os.Getenv("KT_N")); err == nil {
 		n = v
 	}
