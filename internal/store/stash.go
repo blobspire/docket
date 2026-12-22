@@ -167,16 +167,39 @@ func (s *Store) ClosingDecisionOf(id string) (d Logged) {
 	return
 }
 
-// KeyTaken reports another active item with this one's key (the unique
-// index items_active_dedupe): reopening it
-// would collide with it.
-func (s *Store) KeyTaken(it Item) bool {
+// ReopenCollides reports that reopening a closed item would be refused:
+// the status it would come back to is one only one item with its key can
+// have (the unique index items_active_dedupe), and another has it now.
+// Reopen asks before changing anything (the Stash, the close).
+func (s *Store) ReopenCollides(it Item) bool {
 	if it.DedupeKey == "" {
 		return false
 	}
 	var n int
 	s.DB.QueryRow(`SELECT COUNT(*) FROM items WHERE dedupe_key=? AND id<>? AND status IN ('maybe','open','snoozed','answered')`, it.DedupeKey, it.ID).Scan(&n)
-	return n > 0
+	if n == 0 {
+		return false
+	}
+	// What it comes back to: an undo of the human's close restores what
+	// was before it; any other close (the agent's, docket's, or one the
+	// agent made after the human's) is reopened to open.
+	back := "open"
+	if d := s.ClosingDecisionOf(it.ID); !AgentClosedToo(it, d) {
+		switch {
+		case d.Action == "done", d.Action == "dismiss", d.Action == "noise", d.Action == "expire", d.Action == "unstash",
+			d.Action == "stash" && (d.Prev == "open" || d.Prev == "snoozed" || d.Prev == "maybe"),
+			it.Kind == "rule" && (d.Action == "approve" || d.Action == "decline"):
+			back = d.Prev
+		}
+	}
+	if back == "answered" { // its answer has reached the agent since: delivered
+		var last string
+		s.DB.QueryRow(`SELECT status FROM deliveries WHERE item_id=? AND live_only=0 AND `+isAnswer+` ORDER BY created_at DESC, rowid DESC LIMIT 1`, it.ID).Scan(&last)
+		if last == "confirmed" {
+			back = "delivered"
+		}
+	}
+	return back == "maybe" || back == "open" || back == "snoozed" || back == "answered"
 }
 
 // AgentClosedToo reports that the agent closed it after the human's close

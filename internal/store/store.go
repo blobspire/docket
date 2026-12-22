@@ -1933,8 +1933,9 @@ func (s *Store) SetChiefNote(id, note string) error {
 // (so an Undo of the human's close can't come in between): one still open
 // (or waiting on the agent) is closed with its note, withdrawing an answer
 // still on its way; one the human closed (humanClosed says which closes are
-// theirs) keeps the agent's close beside theirs. Anything else is left.
-func (s *Store) AgentClose(id, note string, humanClosed func(action, prev string) bool) error {
+// theirs) keeps the agent's close beside theirs, with kept for its note.
+// Anything else is left.
+func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev string) bool) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
@@ -1952,10 +1953,6 @@ func (s *Store) AgentClose(id, note string, humanClosed func(action, prev string
 			AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
 		if !humanClosed(action, prev) {
 			return nil
-		}
-		kept := strings.TrimSpace(note)
-		if r := []rune(kept); len(r) > 2000 {
-			kept = string(r[:2000])
 		}
 		// A second done without a note keeps the first one's.
 		if _, err := tx.Exec(`UPDATE items SET agent_note=CASE WHEN ?<>'' THEN ? ELSE agent_note END, agent_closed_at=?, updated_at=? WHERE id=?`, kept, kept, t, t, id); err != nil {

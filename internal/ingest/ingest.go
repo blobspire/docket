@@ -421,7 +421,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		// themselves, say) keeps the agent's close (and note) beside theirs,
 		// which stands; an Undo of theirs leaves it closed by the agent. A
 		// note that answers a question isn't a close of theirs.
-		return s.AgentClose(it.ID, d.Note, func(action, prev string) bool { return !answers && humanClosed(action, prev) })
+		return s.AgentClose(it.ID, d.Note, clip(strings.TrimSpace(d.Note), 2000), func(action, prev string) bool { return !answers && humanClosed(action, prev) })
 
 	case "SessionStart":
 		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}

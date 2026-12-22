@@ -480,6 +480,11 @@ func comment(t string) string {
 // set off (a queued "marked done", a noise mark and its note, an expiry, a
 // rule's approval); one an agent or docket made is reopened.
 func (s *Server) reopen(st *store.Store, it store.Item) error {
+	// One the key's re-filing would refuse is refused before anything
+	// changes (the Stash, the close).
+	if closedStatus(it.Status) && s.st.ReopenCollides(it) {
+		return errors.New("can't reopen: an open item with the same key has been filed since")
+	}
 	stashed, undid := it.StashedAt > 0, false
 	// Peel the Stash off the top of the log, one undo at a time, so each
 	// restores what it changed: a Remove, a stash that only kept the item, or
@@ -513,10 +518,6 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
-		// Refused below, it mustn't have undone the close first.
-		if s.st.KeyTaken(it) {
-			return errors.New("can't reopen: an open item with the same key has been filed since")
-		}
 		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil {
 			return err
 		}
