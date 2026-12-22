@@ -451,7 +451,9 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 		// Its last page: every acknowledgement and record it had is in, so
 		// what an earlier sync handed it and it doesn't have goes out again.
 		if !tr.More {
-			s.st.Rehand(machine, began)
+			if _, _, err := s.st.Rehand(machine, began); err != nil {
+				s.log.Printf("%s: hand again: %v", machine, err)
+			}
 		}
 	}
 	pending, err := s.st.DueDeliveries() // one still held for an undo waits for the next sync
@@ -506,8 +508,10 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	}
 	if starts, err := s.st.Starts(machine, "pending"); err == nil {
 		for _, st := range starts {
-			if st.Op == "trust" && !s.trustStillWanted(st) {
-				s.st.ExpireStart(st.ID) // the idea was dismissed, saved or started afresh meanwhile
+			// The idea was dismissed, saved or started afresh meanwhile (a
+			// start handed out again after a lost reply can be that old).
+			if (st.Op == "trust" && !s.trustStillWanted(st)) || (st.Op == "start" && !s.startStillWanted(st)) {
+				s.st.ExpireStart(st.ID)
 				continue
 			}
 			if s.st.StartSentAck(st.ID, acks) { // handed out once, even if two syncs overlap

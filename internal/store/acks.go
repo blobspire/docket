@@ -46,16 +46,14 @@ func (s *Store) Rehand(machine string, since int64) (deliveries, starts int, err
 		return 0, 0, err
 	}
 	defer tx.Rollback()
-	const noReceipt = `NOT EXISTS (SELECT 1 FROM events e WHERE e.processed=0 AND e.machine=deliveries.machine
-		AND e.event='docket.receipt' AND json_extract(e.body,'$.payload.nonce')=deliveries.nonce)`
+	// An answer to an item closed since waits while it's closed: sending it
+	// again would only restart work that's over (as the deliverer's retry),
+	// and an undo of the close lets it go out again.
+	noReceipt := `NOT EXISTS (SELECT 1 FROM events e WHERE e.processed=0 AND e.machine=deliveries.machine
+		AND e.event='docket.receipt' AND json_extract(e.body,'$.payload.nonce')=deliveries.nonce)
+		AND NOT (` + isAnswer + ` AND EXISTS (SELECT 1 FROM items i WHERE i.id=deliveries.item_id AND i.status IN ('done','dismissed','expired')))`
 	if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=?, ack_due=0
 		WHERE machine=? AND status='sent' AND ack_due=1 AND sent_at<? AND attempts>=? AND `+noReceipt, NeverAcked, machine, since, maxHands); err != nil {
-		return 0, 0, err
-	}
-	// An answer to an item closed since stays as it is: sending it again
-	// would only restart work that's over (as the deliverer's retry).
-	if _, err := tx.Exec(`UPDATE deliveries SET ack_due=0
-		WHERE machine=? AND status='sent' AND ack_due=1 AND `+isAnswer+` AND EXISTS (SELECT 1 FROM items i WHERE i.id=deliveries.item_id AND i.status IN ('done','dismissed','expired'))`, machine); err != nil {
 		return 0, 0, err
 	}
 	res, err := tx.Exec(`UPDATE deliveries SET status='pending', ack_due=0

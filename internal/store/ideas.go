@@ -532,7 +532,8 @@ func (s *Store) StartsForIdea(ideaID string) ([]Start, error) {
 }
 
 // StartSent marks a start handed to its machine. It reports whether this
-// call was the one that did (a start is only ever handed out once).
+// call was the one that did (so two overlapping syncs hand it out once; a
+// laptop that acknowledges may be handed it again, StartSentAck).
 func (s *Store) StartSent(id string) bool { return s.StartSentAck(id, false) }
 
 // StartSentAck is StartSent for a laptop that acknowledges what it receives

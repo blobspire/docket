@@ -152,13 +152,23 @@ func TestLaptopThatNeverAcknowledges(t *testing.T) {
 	}
 }
 
+// startFor queues a start on the laptop for an idea waiting on it.
+func startFor(t *testing.T, e *env, id, name string) {
+	t.Helper()
+	if err := e.s.st.AddIdea(store.Idea{ID: "idea-" + id, Project: "p", Title: "An idea", Status: store.IdeaStarting, Machine: "laptop", SessionName: name}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.st.AddStart(store.Start{ID: id, Machine: "laptop", Op: "start", Name: name, Cwd: "/x", IdeaID: "idea-" + id}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Starts too: one never acknowledged goes out again, unless its result is
 // in the sync; once acknowledged it doesn't.
 func TestLaptopStartsAreHandedAgain(t *testing.T) {
 	e := newEnv(t, pushCfg)
-	st := e.s.st
-	st.AddStart(store.Start{ID: "start-1", Machine: "laptop", Op: "start", Name: "idea-a", Cwd: "/x"})
-	st.AddStart(store.Start{ID: "start-2", Machine: "laptop", Op: "start", Name: "idea-b", Cwd: "/x"})
+	startFor(t, e, "start-1", "idea-a")
+	startFor(t, e, "start-2", "idea-b")
 	if _, got := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 2 {
 		t.Fatalf("handed %v", got)
 	}
