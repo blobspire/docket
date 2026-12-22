@@ -27,6 +27,7 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 	}
 	why := clip(strings.TrimSpace(p.Why), 4000)
 	var item string
+	touched := false
 	_, err := s.EditIdea(p.ID, func(i *store.Idea) error {
 		switch p.Op {
 		case "done":
@@ -39,6 +40,7 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 			}
 			i.Status = store.IdeaResearching
 			i.SessionID, i.Machine, i.Error = sid, r.Machine, ""
+			touched = true
 			if i.StartedAt == 0 {
 				i.StartedAt = parseTS(r.TS)
 			}
@@ -50,11 +52,14 @@ func ideaRecord(s *store.Store, r record.Record, sid string) error {
 			i.Note = why
 		}
 		i.Error = ""
-		item = i.ItemID
+		item, touched = i.ItemID, true
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if touched {
+		s.TouchIdea(p.ID)
 	}
 	// The proposal is settled: it no longer waits on anyone.
 	if item != "" {

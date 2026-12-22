@@ -837,7 +837,7 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 			defer func() {
 				if did, action, _, _ := s.st.TopDecision(before.ID); did != 0 && action == a.Kind {
 					now, _, _ := s.st.GetIdea(i.ID)
-					s.st.Set(putAwayKey+strconv.FormatInt(did, 10), was+"\n"+ideaState(now))
+					s.st.Set(putAwayKey+strconv.FormatInt(did, 10), was+"\n"+s.ideaState(now))
 				}
 			}()
 		}
@@ -845,6 +845,7 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 		if done, err := s.undoPutAway(before, after, i, undoing); done || err != nil {
 			return err
 		}
+		// Nothing of its own to bring back: as for any other undo.
 	}
 	next := ""
 	switch a.Kind {
@@ -902,7 +903,12 @@ const putAwayKey = "idea:put-away:"
 // ideaState is what an Undo checks hasn't changed since a put-away: if it
 // has (an agent took the idea up, the Ideas page acted on it, it was built),
 // what was put away isn't brought back.
-func ideaState(i store.Idea) string { return i.Status + "|" + i.SessionID + "|" + i.SessionName }
+func (s *Server) ideaState(i store.Idea) string { return ideaStateWith(i, s.st.IdeaTouches(i.ID)) }
+
+// ideaStateWith is ideaState given its touches (read outside a transaction).
+func ideaStateWith(i store.Idea, touches string) string {
+	return i.Status + "|" + i.SessionID + "|" + i.SessionName + "|" + touches
+}
 
 // putAwayWas is what an Undo of that stash or close brings back: "build"
 // when docket's own build of your approval was under way or about to start
@@ -916,7 +922,7 @@ func (s *Server) putAwayWas(i store.Idea) string {
 		return i.Status
 	case i.Status == store.IdeaProposed && i.SessionID == "", i.Status == store.IdeaQueued, i.Status == store.IdeaWaiting:
 		return "build" // about to start
-	case (i.Status == store.IdeaStarting || i.Status == store.IdeaBuilding) && s.st.IsEmailBuild(i.SessionName):
+	case (i.Status == store.IdeaStarting || i.Status == store.IdeaBuilding) && s.st.IsOwnEmailBuild(i):
 		return "build" // docket's own, under way
 	}
 	return ""
@@ -925,7 +931,8 @@ func (s *Server) putAwayWas(i store.Idea) string {
 // undoPutAway follows an Undo of a decision that stashed or closed an email
 // proposal: what that put away comes back, if the idea is still as it left
 // it. A build comes back as a new build (the one called off stays stopped).
-// It reports whether the undo was of such a decision.
+// It reports whether it dealt with the idea: false leaves it to follow the
+// item, as for any undo.
 func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int64) (bool, error) {
 	if undoing == 0 || !emailProposal(before, i) {
 		return false, nil
@@ -940,11 +947,15 @@ func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int
 	}
 	s.st.Set(key, "")
 	was, left, _ := strings.Cut(rec, "\n")
-	if was == "" || ideaState(i) != left || was == "build" && !approvedBuild(after) {
-		return true, nil
+	if was == "" || was == "build" && !approvedBuild(after) {
+		return false, nil // nothing put away: back to what the item says
 	}
+	if s.ideaState(i) != left {
+		return true, nil // changed since: it stays as it is
+	}
+	touches := s.st.IdeaTouches(i.ID)
 	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
-		if ideaState(*x) != left || x.Status == was {
+		if ideaStateWith(*x, touches) != left || x.Status == was {
 			return errUnchanged
 		}
 		if was != "build" {
@@ -1006,7 +1017,12 @@ func (s *Server) ideaAct(w http.ResponseWriter, r *http.Request) {
 	s.actDone(w, r, "/ideas", err)
 }
 
-func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) error {
+func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) (err error) {
+	defer func() {
+		if err == nil { // acted on here: an Undo of an earlier put-away leaves it as it is
+			s.st.TouchIdea(i.ID)
+		}
+	}()
 	switch action {
 	case "research", "build":
 		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {

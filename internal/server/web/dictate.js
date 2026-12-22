@@ -137,6 +137,17 @@
     if (rec && rec.d === d) return (rec.q = rec.q.then(move));
     return move();
   };
+  // saveAdded keeps what was added to a recording's words in the pop-up
+  // before it was closed, once (from this page or, if it went, the next).
+  const saveKey = "docket-dict-save:";
+  const savedAdded = (id) => { try { return JSON.parse(localStorage.getItem(saveKey + id) || "null"); } catch (_) { return null; } };
+  const saveAdded = (d, add) => {
+    if (d.saveSent) return Promise.resolve(null);
+    d.saveSent = true;
+    const id = d.id;
+    return post(`/dictation/${id}/do/save`, form2(add)).finally(() => { try { localStorage.removeItem(saveKey + id); } catch (_) {} });
+  };
+
   const upload = (d, finish) => {
     const prev = pumps.get(d) || Promise.resolve();
     const p = prev.then(async () => {
@@ -164,6 +175,12 @@
           const res = await post(`/dictation/${d.id}/finish`, form2({ auto_send: cur.auto ? "1" : "0", project: cur.project || "", text: cur.text || "", to: cur.to || "" }), 60000);
           if (res.status === 410) { await carryOn(d); continue; } // typed words it didn't have: send them as a new one
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
+          const kept = (await allDicts()).find((x) => x.id === d.id) || d;
+          const add = kept.save || d.save || savedAdded(d.id);
+          if (add) {
+            const res = await saveAdded(d, add).catch(() => null);
+            if (res && !res.ok) toast("What you added to a recording wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
+          }
           await dropDict(d.id);
           return;
         } catch (e) {
@@ -356,11 +373,11 @@
     d.text = d.auto || closing ? typed() : t;
     d.done = true;
     await putDict(d);
+    if (s !== sh) closing = true; // closed while it was being kept
+    // What's typed while it's kept goes with it too.
+    for (let n = 0; (d.auto || closing) && n < 5 && typed() !== d.text; n++) { d.text = typed(); await putDict(d); }
+    if (s !== sh) closing = true;
     s.stopping = false;
-    if (s !== sh && !closing) { // closed while it was being kept
-      closing = true;
-      if (typed() !== d.text) { d.text = typed(); await putDict(d); }
-    }
     if (d.auto || closing) {
       if (!closing) close(true);
       toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
@@ -374,7 +391,7 @@
     recBtn.disabled = true;
     try {
       const up = upload(d, true);
-      s.up = up.catch(() => {}); // what you add before it's there is kept after it
+      s.up = up.catch(() => {}).then(() => { s.uploaded = true; }); // what you add before it's there is kept after it
       await up;
       for (let i = 0; s.review === d; i++) {
         // (One look that fails isn't the end of it.)
@@ -395,9 +412,15 @@
         }
         if (j.status === "sent" || j.status === "routing" || j.status === "routed") {
           // It went without you (nothing was heard, so what you'd typed went
-          // as it was; or the Ideas page sent it).
+          // as it was; or the Ideas page sent it). What you've added since
+          // stays here to send.
           s.review = null;
-          close(true);
+          const c = (s.came || "").trim(), now = text.value.trim(), more = now.startsWith(c) ? now.slice(c.length).trim() : now;
+          if (more && s === sh) {
+            s.waiting = false;
+            text.value = more;
+            setMsg("It went as it was (nothing was heard, or it was sent from the Ideas page). What you added since is still here: Send it too, or close this.", true);
+          } else close(true);
           toast(d.ask ? "Asked. The answer comes back to the item." : "Sent: an agent is on it.");
           if (d.ask) window.docketAsked?.(d.ask, false);
           refresh();
@@ -475,8 +498,15 @@
       const d = s.review, now = text.value.trim();
       const came = s.came;
       if (now && now !== came.trim()) {
-        Promise.resolve(s.up).then(() => post(`/dictation/${d.id}/do/save`, form2({ text: now, came }))).then(async (res) => {
-          if (!res.ok) toast("What you added wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
+        // Before it's all uploaded, it's kept with the recording too: if this
+        // page goes, the next one sends it after the recording.
+        if (s.up && !s.uploaded) {
+          d.save = { text: now, came };
+          try { localStorage.setItem(saveKey + d.id, JSON.stringify(d.save)); } catch (_) {} // (kept at once)
+          putDict(d).catch(() => {});
+        }
+        Promise.resolve(s.up).then(() => saveAdded(d, { text: now, came })).then(async (res) => {
+          if (res && !res.ok) toast("What you added wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
         }, () => toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }));
       }
       toast("Saved as a draft on the Ideas page.");
@@ -537,8 +567,12 @@
         if (sendIDs.get(id) === name) sendIDs.delete(id);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and it still says this.
-        const there = still() || (isOpen() && q && q.id === id && text.value.trim() === t && !sh.r && !sh.starting && !sh.stopping && !sh.review);
+        const same = isOpen() && q && q.id === id, now = same ? text.value.trim() : "";
+        const there = still() || (same && now === t && !sh.r && !sh.starting && !sh.stopping && !sh.review);
         if (there) close(true);
+        // Reopened and recording (or added to): what's asked leaves the box,
+        // so it doesn't go again with what you say.
+        else if (same && now.startsWith(t)) text.value = now.slice(t.length).trimStart();
         toast("Asked. The answer comes back to the item.");
         window.docketAsked?.(id, there);
         return refresh();

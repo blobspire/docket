@@ -178,10 +178,24 @@ func (s *Store) CalledOff(x Session) bool {
 	return n > 0
 }
 
-// IsEmailBuild reports whether run is a build docket started on your
-// approval of an email's proposal.
-func (s *Store) IsEmailBuild(run string) bool {
+// IsOwnEmailBuild reports whether the idea's run is a build docket started
+// on your approval of its email's proposal, and the idea is still that
+// build's: not an agent's session that took it up since.
+func (s *Store) IsOwnEmailBuild(i Idea) bool {
 	var n int
-	s.DB.QueryRow(`SELECT COUNT(*) FROM email_builds WHERE run=? AND run<>''`, run).Scan(&n)
+	s.DB.QueryRow(`SELECT COUNT(*) FROM email_builds b WHERE b.run=? AND b.run<>'' AND b.idea_id=?
+		AND (?='' OR EXISTS (SELECT 1 FROM sessions s WHERE s.id=? AND s.run=b.run))`,
+		i.SessionName, i.ID, i.SessionID, i.SessionID).Scan(&n)
 	return n > 0
 }
+
+// TouchIdea notes that you (on the Ideas page) or an agent acted on an idea:
+// an Undo of an earlier put-away then leaves it as it is.
+func (s *Store) TouchIdea(id string) {
+	s.DB.Exec(`INSERT INTO kv(k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT)`, ideaTouchedKey+id)
+}
+
+// IdeaTouches is how many times TouchIdea was called for it.
+func (s *Store) IdeaTouches(id string) string { return s.Get(ideaTouchedKey + id) }
+
+const ideaTouchedKey = "idea:touched:"
