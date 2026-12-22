@@ -834,6 +834,18 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 		// left the idea as, for its own Undo.
 		if emailProposal(before, i) {
 			was, sess := s.putAwayWas(i), ""
+			if i.Status == store.IdeaBuilt && approvedBuild(before) && before.AnsweredAt > i.EndedAt {
+				// Build it chosen again on built work, not started yet: it's
+				// taken back with the rest.
+				was = "again:" + strconv.FormatInt(i.EndedAt, 10)
+				s.st.EditIdea(i.ID, func(x *store.Idea) error {
+					if x.Status != store.IdeaBuilt || x.EndedAt != i.EndedAt {
+						return errUnchanged
+					}
+					x.EndedAt = max(time.Now().Unix(), before.AnsweredAt)
+					return nil
+				})
+			}
 			if was == store.IdeaFailed && i.SessionID != "" && !s.st.IsOwnEmailBuild(i) {
 				sess = i.SessionID + " " + i.SessionName // an agent of yours had it
 			}
@@ -845,7 +857,7 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 			}()
 		}
 	case "undo":
-		if done, err := s.undoPutAway(before, after, i, undoing); done || err != nil {
+		if done, err := s.undoPutAway(before, after, i, undoing, a.reopening); done || err != nil {
 			return err
 		}
 		// Nothing of its own to bring back: as for any other undo.
@@ -937,7 +949,7 @@ func (s *Server) putAwayWas(i store.Idea) string {
 // it. A build comes back as a new build (the one called off stays stopped).
 // It reports whether it dealt with the idea: false leaves it to follow the
 // item, as for any undo.
-func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int64) (bool, error) {
+func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int64, reopening bool) (bool, error) {
 	if undoing == 0 || !emailProposal(before, i) {
 		return false, nil
 	}
@@ -953,15 +965,23 @@ func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int
 	was, left, _ := strings.Cut(rec, "\n")
 	left, sess, _ := strings.Cut(left, "\n")
 	if s.ideaState(i) != left {
+		if reopening {
+			s.stays.Set(before.ID) // and Reopen leaves it so too
+		}
 		return true, nil // an agent has it, or it was acted on since: it stays as it is
 	}
-	if was == "" || was == "build" && !approvedBuild(after) {
-		return false, nil // nothing put away: back to what the item says
+	again := strings.HasPrefix(was, "again:")
+	if reopening || was == "" || (was == "build" || again) && !approvedBuild(after) {
+		return false, nil // nothing to bring back (Reopen takes back your approval): back to what the item says
 	}
 	touches := s.st.IdeaTouches(i.ID)
 	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
 		if ideaStateWith(*x, touches) != left || x.Status == was {
 			return errUnchanged
+		}
+		if again { // the build of it again you'd asked for
+			x.EndedAt, _ = strconv.ParseInt(strings.TrimPrefix(was, "again:"), 10, 64)
+			return nil
 		}
 		if was != "build" {
 			x.Status = was

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blobspire/docket/internal/ingest"
@@ -62,10 +63,13 @@ func (e changedError) Error() string { return e.msg }
 func (s *Server) Decide(id string, a Action) error {
 	before, _, _ := s.st.GetItem(id)
 	var undoing int64 // the decision an undo takes back
-	if a.Kind == "undo" && !a.reopening {
+	if a.Kind == "undo" {
 		undoing, _, _, _ = s.st.TopDecision(id)
 	}
 	err := s.decide(id, a)
+	if a.Kind == "reopen" && s.stays.LoadAndDelete(id) {
+		return err // an undo it took left the idea to the agent that has it, or as you left it
+	}
 	if err == nil && before.ID != "" {
 		err = s.ideaDecided(before, a, undoing) // a proposal's idea follows what was decided
 		s.emailDecided(before, a)               // and an email reply's thread does too
@@ -848,3 +852,11 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	s.st.DeliverySent(d.ID, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }
+
+// itemFlags is a set of item ids, safe to use from any goroutine.
+type itemFlags struct{ m sync.Map }
+
+func (f *itemFlags) Set(id string) { f.m.Store(id, true) }
+
+// LoadAndDelete reports whether id was set, and unsets it.
+func (f *itemFlags) LoadAndDelete(id string) bool { _, ok := f.m.LoadAndDelete(id); return ok }

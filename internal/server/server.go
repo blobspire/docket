@@ -51,6 +51,9 @@ type Server struct {
 	// hold is how long a delivery carrying the human's decision waits before
 	// it goes out (undoHold; tests set 0).
 	hold time.Duration
+	// stays marks items whose Reopen undid a put-away that left the idea as
+	// it was (see undoPutAway): the Reopen then leaves it too.
+	stays itemFlags
 }
 
 // Open loads the store for cfg. Commands that only touch the database (for

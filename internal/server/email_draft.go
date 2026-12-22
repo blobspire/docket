@@ -582,7 +582,7 @@ func (s *Server) startEmailBuilds() {
 			continue
 		}
 		it, ok, _ := s.st.GetItem(i.ItemID)
-		if !ok || !emailProposal(it, i) || i.Status == store.IdeaProposed && i.SessionID != "" || it.Status != "answered" || !approvedBuild(it) {
+		if !ok || !emailProposal(it, i) || i.Status == store.IdeaProposed && i.SessionID != "" || it.Status != "answered" || it.StashedAt != 0 || !approvedBuild(it) {
 			continue
 		}
 		if time.Since(time.Unix(it.AnsweredAt, 0)) < s.hold {
