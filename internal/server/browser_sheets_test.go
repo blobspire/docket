@@ -318,7 +318,7 @@ func TestPageWaitsEndWhenTheyShould(t *testing.T) {
 		b.js(`{ const f = window.fetch; window.fetch = (u, o) => /^\/dictation\/dict-[a-z0-9]+$/.test(String(u)) && !(o && o.method === "POST") ? Promise.resolve(new Response('{"status":"failed","error":"whisper is down"}')) : f(u, o); }`)
 		b.record(true)
 		b.click("#ds-rec")
-		b.until("it says so", popMsg+` === "whisper is down"`)
+		b.until("it says so", popMsg+`.startsWith("whisper is down")`)
 		b.js(popText + `.focus()`)
 		b.typeText("Typed instead")
 		b.click("#ds-send")

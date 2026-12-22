@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -51,6 +52,23 @@ func TestSavingADraftsAdditions(t *testing.T) {
 		}
 		if rec.Code != 200 || d.Text != c.want || d.Status != c.status {
 			t.Errorf("%s: %d %s, now %s %q", c.status, rec.Code, rec.Body, d.Status, d.Text)
+		}
+	}
+}
+
+// A dictation whose transcription failed with nothing to show can be sent
+// with what's typed in its place; without anything, it can't.
+func TestSendingWhatsTypedForAFailedDictation(t *testing.T) {
+	e := ideasEnv(t, "")
+	for i, typed := range []string{"Typed instead", ""} {
+		id := fmt.Sprintf("dict-failed%d", i)
+		if err := e.s.st.AddDictation(store.Dictation{ID: id, Source: "voice", Status: store.DictFailed, Error: "speech-to-text: HTTP 500"}); err != nil {
+			t.Fatal(err)
+		}
+		rec := form(e, "/dictation/"+id+"/do/send", "text", url.QueryEscape(typed))
+		d, _, _ := e.s.st.GetDictation(id)
+		if typed != "" && (rec.Code != 200 || d.Status != store.DictSent || d.Text != typed) || typed == "" && (rec.Code == 200 || d.Status != store.DictFailed) {
+			t.Errorf("%q: %d %s, now %s %q", typed, rec.Code, rec.Body, d.Status, d.Text)
 		}
 	}
 }

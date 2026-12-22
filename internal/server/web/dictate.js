@@ -29,7 +29,7 @@
   //   stopping: it's being stopped for good
   //   review: a dictation whose words come back to be checked; waiting: for them
   let sh = null;
-  const newSheet = () => ({ starting: null, r: null, paused: false, stopping: false, review: null, waiting: false, came: "" });
+  const newSheet = () => ({ starting: null, r: null, paused: false, stopping: false, review: null, waiting: false, came: "", up: null, left: null });
   let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
   const drafts = new Map(); // typed questions not sent yet, by item
   const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
@@ -344,14 +344,23 @@
     if (here && q) drafts.delete(q.id); // what's typed goes with it
     const d = await stopTracks(r);
     s.r = null; s.paused = false;
+    if (s !== sh) closing = true; // closed (or opened for something else) meanwhile
     d.auto = sendNow;
     d.project = d.ask ? "" : p;
     if (d.ask && to) d.to = to;
-    d.text = t;
+    // If it goes now, it goes with what's typed by the time it has stopped
+    // (still here, or as it was closed). If you check it first, what you
+    // typed since you tapped goes after its words, as anything typed while
+    // they're made out does.
+    const typed = () => s === sh ? text.value.trim() : s.left ?? t;
+    d.text = d.auto || closing ? typed() : t;
     d.done = true;
     await putDict(d);
     s.stopping = false;
-    if (s !== sh) closing = true; // closed (or opened for something else) meanwhile
+    if (s !== sh && !closing) { // closed while it was being kept
+      closing = true;
+      if (typed() !== d.text) { d.text = typed(); await putDict(d); }
+    }
     if (d.auto || closing) {
       if (!closing) close(true);
       toast(!d.auto ? "Saved: it's on the Ideas page to check and send." : d.ask ? "Got it: transcribing, then it goes to the agent." : "Got it: transcribing, then an agent picks it up.");
@@ -364,7 +373,9 @@
     setMsg("Transcribing…");
     recBtn.disabled = true;
     try {
-      await upload(d, true);
+      const up = upload(d, true);
+      s.up = up.catch(() => {}); // what you add before it's there is kept after it
+      await up;
       for (let i = 0; s.review === d; i++) {
         // (One look that fails isn't the end of it.)
         const j = await fetch(`/dictation/${d.id}`, { signal: timeout(8000) }).then((r) => r.json()).catch(() => ({}));
@@ -373,11 +384,11 @@
           // It starts with what you'd typed before. What you've typed since
           // goes after it. If you've changed what was there, yours stays,
           // and what you said goes after that.
-          const now = text.value.trim(), words = j.text || "", said = words.startsWith(t) ? words.slice(t.length).trim() : words;
-          const since = now.startsWith(t) && (!t || now === t || /\s/.test(now[t.length])) ? now.slice(t.length).trim() : null;
+          const c = s.came, now = text.value.trim(), words = j.text || "", said = words.startsWith(c) ? words.slice(c.length).trim() : words;
+          const since = now.startsWith(c) && (!c || now === c || /\s/.test(now[c.length])) ? now.slice(c.length).trim() : null;
           if (words) text.value = (since === null ? [now, said] : [words, since]).filter(Boolean).join("\n\n");
           s.waiting = false;
-          s.came = text.value;
+          s.came = words; // what docket has: what's added to it is kept on close
           setMsg("Check it, fix anything misheard, then Send.");
           text.focus();
           break;
@@ -392,7 +403,7 @@
           refresh();
           break;
         }
-        if (j.status === "failed") { s.waiting = false; setMsg(j.error || "Transcribing failed; it's on the Ideas page to retry.", true); break; }
+        if (j.status === "failed") { s.waiting = false; setMsg((j.error || "Transcribing failed") + ". Type it and Send, or retry it on the Ideas page.", true); break; }
         if (j.status === "deleted") { // nothing was recorded, or it was deleted on the Ideas page
           s.review = null; s.waiting = false;
           setMsg((j.error ? j.error[0].toUpperCase() + j.error.slice(1) : "It was deleted") + ". Tap to talk again, or type it.", true);
@@ -458,11 +469,13 @@
     if (!isOpen()) return;
     const s = sh;
     if (q && !quiet && !s.r && !s.stopping && !s.review) drafts.set(q.id, text.value);
+    if (s.stopping) s.left = text.value.trim(); // goes with what you said
     if (s.r) stopRec(s, false, true); // (if it's being stopped already, that sees to the rest)
     else if (s.review && !quiet && !text.readOnly) { // (unless it's being sent)
       const d = s.review, now = text.value.trim();
-      if (now && now !== s.came.trim()) {
-        post(`/dictation/${d.id}/do/save`, form2({ text: now, came: s.came })).then(async (res) => {
+      const came = s.came;
+      if (now && now !== came.trim()) {
+        Promise.resolve(s.up).then(() => post(`/dictation/${d.id}/do/save`, form2({ text: now, came }))).then(async (res) => {
           if (!res.ok) toast("What you added wasn't kept: " + ((await res.json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
         }, () => toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }));
       }
@@ -524,7 +537,7 @@
         if (sendIDs.get(id) === name) sendIDs.delete(id);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and it still says this.
-        const there = still() || (isOpen() && q && q.id === id && text.value.trim() === t);
+        const there = still() || (isOpen() && q && q.id === id && text.value.trim() === t && !sh.r && !sh.starting && !sh.stopping && !sh.review);
         if (there) close(true);
         toast("Asked. The answer comes back to the item.");
         window.docketAsked?.(id, there);

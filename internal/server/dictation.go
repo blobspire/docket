@@ -391,10 +391,12 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 	_, err := s.st.EditDictation(id, func(d *store.Dictation) error {
 		switch action {
 		case "send":
-			if d.Status != store.DictDraft && !(d.Status == store.DictFailed && d.Transcript+d.Text != "") {
+			// (A failed one can go with what's typed in its place.)
+			typed := strings.TrimSpace(r.PostFormValue("text"))
+			if d.Status != store.DictDraft && !(d.Status == store.DictFailed && d.Transcript+d.Text+typed != "") {
 				return errors.New("only a draft can be sent")
 			}
-			if t := strings.TrimSpace(r.PostFormValue("text")); t != "" {
+			if t := typed; t != "" {
 				d.Text = clipStr(t, maxDictText)
 			}
 			if strings.TrimSpace(d.Text) == "" {
