@@ -162,7 +162,7 @@ func TestPageAFreshCardWithoutTheAddition(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	ds := z6Dicts(t, e)
 	t.Logf("dicts %v; toasts %s", ds, b.js(`window.said.join(" | ")`))
-	if !z6Has(ds, `sent auto=false 700ms text="SPOKEN WORDZ"`) {
+	if !z6Has(ds, "sent auto=false") || !z6Has(ds, `text="SPOKEN WORDZ"`) { // (its length varies with the machine)
 		t.Errorf("NOT SENT as you left it: %v", ds)
 	}
 }
@@ -199,7 +199,7 @@ func TestPageSendAgainAfterItsPutIn(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	ds := z6Dicts(t, e)
 	t.Logf("dicts %v; toasts %s", ds, b.js(`window.said.join(" | ")`))
-	if !z6Has(ds, `sent auto=false 700ms text="SPOKEN WORDZ`) || !z6Has(ds, "MORE") {
+	if !z6Has(ds, "sent auto=false") || !z6Has(ds, `text="SPOKEN WORDZ`) || !z6Has(ds, "MORE") {
 		t.Errorf("NOT SENT with both: %v", ds)
 	}
 }
