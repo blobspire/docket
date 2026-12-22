@@ -112,3 +112,57 @@ func TestPageAQuestionThatDoesntGetThereComesBack(t *testing.T) {
 		t.Errorf("failed while closed, the box says %q", v)
 	}
 }
+
+// Review round 13: a question that doesn't get there, after you reopened
+// the pop-up and typed or recorded there, comes back ahead of that.
+func TestPageAQuestionThatDoesntGetThereWithSomethingAfterIt(t *testing.T) {
+	for _, how := range []string{"typed", "recorded"} {
+		t.Run(how, func(t *testing.T) {
+			e, b := z7Dictating(t, z7Words)
+			b.js(`{ const f = window.fetch; window.fetch = (u, o) => String(u).includes("/act") ? new Promise((ok) => setTimeout(() => ok(new Response(JSON.stringify({ error: "nope" }), { status: 500 })), 2500)) : f(u, o); } 1`)
+			b.popUp()
+			b.typeText("Is it ok?")
+			b.click("#ds-send")
+			b.key("Escape")
+			b.popUp()
+			if how == "typed" {
+				b.typeText("Also this")
+				b.until("it's back", popText+`.value === "Is it ok?\n\nAlso this"`)
+				b.key("Escape")
+				b.popUp()
+				if v := b.js(popText + `.value`); v != "Is it ok?\n\nAlso this" {
+					t.Errorf("opened again, the box says %q", v)
+				}
+				return
+			}
+			b.js(`{ const auto = document.querySelector("#ds-auto"); if (!auto.checked) auto.click(); }`)
+			b.click("#ds-rec")
+			b.until("it records", recording)
+			b.until("it's back", popText+`.value === "Is it ok?"`)
+			b.click("#ds-rec")
+			b.until("closed", popTitle+`.includes("closed")`)
+			got := askedSoon(t, e, 1)
+			if len(got) != 1 || !strings.HasPrefix(got[0], "Is it ok?") || !strings.Contains(got[0], "DELETE THE OLD RUNS") {
+				t.Errorf("asked %q", got)
+			}
+		})
+	}
+}
+
+// Review round 13: when the question lands, a pop-up you reopened and typed
+// in stays open with what you typed.
+func TestPageAQuestionLandingLeavesWhatYouTyped(t *testing.T) {
+	_, b := z7Dictating(t, z7Words)
+	b.slowly("/act", 2500)
+	b.popUp()
+	b.typeText("Is it ok?")
+	b.click("#ds-send")
+	b.key("Escape")
+	b.popUp()
+	b.typeText("Also this")
+	b.until("the send landed", `window.said.some((s) => s.startsWith("Asked"))`)
+	time.Sleep(300 * time.Millisecond)
+	if open, v := b.js(popTitle+`.includes("closed") ? "closed" : "open"`), b.js(popText+`.value`); open != "open" || v != "Also this" {
+		t.Errorf("the pop-up is %s, its box %q", open, v)
+	}
+}

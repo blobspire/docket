@@ -102,3 +102,38 @@ func TestPageASaveThatFailsOnceIsTriedAgain(t *testing.T) {
 		t.Errorf("the draft is %q (%s)", ds[0].Text, said)
 	}
 }
+
+// Review round 13: an addition saved while transcribing whose answer never
+// came back (the page went away then): the next load sends it again, after
+// the words came, and it's kept once.
+func TestPageASaveSentAgainByTheNextLoad(t *testing.T) {
+	e, b := z7Dictating(t, z7Words)
+	b.js(`window.finHeld = true`)
+	b.record(true)
+	b.js(popText + `.focus()`)
+	b.typeText("first")
+	b.click("#ds-rec")
+	b.until("it waits to finish", `window.waits`)
+	b.typeText(" BUT KEEP THIS")
+	b.key("Escape")
+	b.until("it says it's kept", `window.said.some((s) => s.includes("Saved as a draft"))`)
+	// The save reaches docket; its answer never comes back.
+	b.js(`{ const f = window.fetch; window.fetch = (u, o) => String(u).includes("/do/save") ? f(u, o).then(() => { window.saved = true; return new Promise(() => {}); }) : f(u, o); } 1`)
+	b.js(`window.finHeld = false`)
+	b.until("saved", `window.saved`)
+	time.Sleep(2 * time.Second)
+	t.Logf("after the save: %v; left %s", z7Dicts(t, e), b.js(`(`+keptDicts+`)`))
+	b.call("Page.reload", map[string]any{})
+	time.Sleep(1500 * time.Millisecond)
+	b.until("loaded", `document.readyState === "complete" && window.docketDictate`)
+	t.Logf("stored: %s", b.js(`(`+makeLeftOld+`)`))
+	b.call("Page.reload", map[string]any{})
+	time.Sleep(1500 * time.Millisecond)
+	b.until("loaded", `document.readyState === "complete" && window.docketDictate`)
+	time.Sleep(5 * time.Second)
+	ds := z7Dicts(t, e)
+	t.Logf("after the next load: %v", ds)
+	if n := strings.Count(strings.Join(ds, " "), "BUT KEEP THIS"); n != 1 || len(ds) != 1 {
+		t.Errorf("DUP: %v", ds)
+	}
+}

@@ -388,6 +388,16 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
+	// A save is sent with an id, and kept once however often it's sent (a
+	// retry, or a later page sending what an earlier one may have).
+	saveKey := ""
+	if sid := r.PostFormValue("save_id"); action == "save" && sid != "" {
+		saveKey = "dict:saved:" + id + ":" + clipStr(sid, 64)
+		if s.st.Get(saveKey) != "" {
+			s.actDone(w, r, "/ideas", nil)
+			return
+		}
+	}
 	_, err := s.st.EditDictation(id, func(d *store.Dictation) error {
 		switch action {
 		case "send":
@@ -439,6 +449,9 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if err == nil && saveKey != "" {
+		s.st.Set(saveKey, "1")
+	}
 	if err == nil {
 		s.kickTranscribe()
 		s.kickIdeas()
@@ -496,13 +509,7 @@ func mergeAdded(came, now, words string) string {
 		said = strings.TrimSpace(words[len(came):])
 	}
 	if strings.HasPrefix(now, came) && (came == "" || now == came || unicode.IsSpace(rune(now[len(came)]))) {
-		if add := strings.TrimSpace(now[len(came):]); add != "" && strings.HasSuffix(words, add) {
-			return words // kept already (the same save, sent again)
-		}
 		return joinText(words, now[len(came):])
-	}
-	if strings.HasPrefix(words, now) {
-		return words // kept already
 	}
 	return joinText(now, said)
 }

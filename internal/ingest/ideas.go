@@ -177,8 +177,9 @@ func sessionStopped(s *store.Store, r record.Record) error {
 	if p.StartID == "" {
 		return nil
 	}
-	st, changed, err := s.StartResult(p.StartID, p.OK || p.Busy, clip(p.Error, 500))
-	if err != nil || !changed || st.Op != "stop" || st.Machine != r.Machine {
+	// (Only from the machine it was meant for: start ids are guessable.)
+	st, changed, err := s.StartResultFrom(r.Machine, p.StartID, p.OK || p.Busy, clip(p.Error, 500))
+	if err != nil || !changed || st.Op != "stop" {
 		return err
 	}
 	run, _ := s.GetRun(st.Name)

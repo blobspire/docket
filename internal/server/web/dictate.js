@@ -153,8 +153,12 @@
   // before it was closed, once (from this page or, if it went, the next).
   const saveKey = "docket-dict-save:";
   const savedAdded = (id) => { try { return JSON.parse(localStorage.getItem(saveKey + id) || "null"); } catch (_) { return null; } };
-  // (Sending it twice does no harm: docket adds it once.) It resolves to the
+  // (Sending it twice does no harm: docket keeps each save_id once.) It resolves to the
   // last answer, or rejects if docket couldn't be reached.
+  // saving: the saves still on their way, by dictation id (the Ideas page's
+  // Send on that card waits for them).
+  const saving = new Map();
+  const track = (id, p) => { saving.set(id, p); const done = () => { if (saving.get(id) === p) saving.delete(id); }; p.then(done, done); return p; };
   const saveAdded = (d, add) => {
     if (d.saveSent) return d.saveSent;
     const id = d.id;
@@ -170,7 +174,7 @@
         }
       }
     })();
-    return d.saveSent;
+    return track(id, d.saveSent);
   };
 
   const upload = (d, finish) => {
@@ -441,7 +445,7 @@
           // as it was; or the Ideas page sent it). What you've added since
           // stays here to send.
           s.review = null;
-          const c = (s.came || "").trim(), now = text.value.trim(), added = now.startsWith(c), more = added ? now.slice(c.length).trim() : now;
+          const c = (s.came || "").trim(), now = text.value.trim(), added = now.startsWith(c) && (!c || now === c || /\s/.test(now[c.length])), more = added ? now.slice(c.length).trim() : now;
           if (more && s === sh) {
             s.waiting = false;
             text.value = more;
@@ -531,16 +535,18 @@
       const d = s.review, now = text.value.trim();
       const came = s.came;
       if (now && now !== came.trim()) {
+        // (Its id lets docket keep it once, however often it's sent.)
+        const add = { text: now, came, save_id: Date.now().toString(36) + Math.random().toString(36).slice(2) };
         // Before it's all uploaded, it's kept with the recording too: if this
         // page goes, the next one sends it after the recording.
         if (s.up && !s.uploaded) {
-          d.save = { text: now, came };
+          d.save = add;
           try { localStorage.setItem(saveKey + d.id, JSON.stringify(d.save)); } catch (_) {} // (kept at once)
           keepDict(d).catch(() => {});
         }
         // (If the upload sends it, this is that same send, and it says so once.)
         let first = false;
-        Promise.resolve(s.up).then(() => { first = !d.saveSent; return saveAdded(d, { text: now, came }); }).then(async (res) => {
+        track(d.id, Promise.resolve(s.up).then(() => { first = !d.saveSent; return saveAdded(d, add); })).then(async (res) => {
           if (first && !res.ok) toast("What you added wasn't kept: " + ((await res.clone().json().catch(() => ({}))).error || "HTTP " + res.status), { err: true });
         }, () => { if (first) toast("What you added wasn't kept: docket isn't reachable right now.", { err: true }); });
       }
@@ -598,10 +604,24 @@
       if (q) {
         const id = q.id, name = sendID(id);
         const idle = () => isOpen() && q && q.id === id && !text.value.trim() && !sh.r && !sh.starting && !sh.stopping && !sh.review;
-        const back = () => { // it didn't go: it's yours again
+        // back: it didn't go, so it's yours again. In a pop-up you reopened
+        // for this item it goes in the box, ahead of anything you've put
+        // there since (which went after it), so whatever you do next
+        // carries it; otherwise it's the item's draft.
+        const back = () => {
           if (asking.get(id) === t) asking.delete(id);
-          if (!(drafts.get(id) || "").trim()) drafts.set(id, t);
-          if (!still() && idle()) { text.value = t; setMsg(""); }
+          if (still()) return; // (the box still has it)
+          const reopened = isOpen() && q && q.id === id && sh.onItsWay === id;
+          if (reopened && !sh.review && !sh.stopping && !text.readOnly) {
+            const now = text.value.trim();
+            text.value = now ? t + "\n\n" + now : t;
+            sh.onItsWay = null;
+            setMsg("Your question didn't get there: it's back in the box." + (now ? " What you added is after it." : ""));
+            return;
+          }
+          const was = (drafts.get(id) || "").trim();
+          if (was !== t && !was.startsWith(t + "\n")) drafts.set(id, was ? t + "\n\n" + was : t);
+          toast("Your question didn't get there: it's kept for you to send again.", { err: true });
         };
         asking.set(id, t);
         let res;
@@ -676,6 +696,12 @@
     const btn = e.submitter, url = (btn && btn.hasAttribute("formaction") && btn.formAction) || f.action;
     const body = new URLSearchParams(new FormData(f));
     $$("button", f).forEach((b) => { b.disabled = true; });
+    // What you added in the pop-up may still be on its way, and this card
+    // drawn before it: wait for it, and unless you changed the card, send
+    // what docket has.
+    const id = (f.action.match(/\/dictation\/([^/]+)\//) || [])[1], ta = $("textarea[name=text]", f);
+    if (id && saving.has(id)) await saving.get(id).catch(() => {});
+    if (ta && ta.value === ta.defaultValue) body.delete("text");
     try {
       const res = await post(url, body);
       const j = await res.json().catch(() => ({}));

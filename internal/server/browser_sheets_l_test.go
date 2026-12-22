@@ -28,3 +28,22 @@ func TestPageNothingHeardAfterAFix(t *testing.T) {
 		t.Errorf("asked %q; the page: %s", got, b.js(z7State))
 	}
 }
+
+// Review round 13: what went is taken off what you typed only at a word's
+// end: "first" changed to "firstly more" stays as it is.
+func TestPageNothingHeardAfterAChangedWord(t *testing.T) {
+	e, b := z7Dictating(t, z7Words)
+	b.js(nothingHeard)
+	b.js(`window.finHeld = true`)
+	b.record(true)
+	b.js(popText + `.focus()`)
+	b.typeText("first")
+	b.click("#ds-rec")
+	b.until("it waits to finish", `window.waits`)
+	b.js(popText + `.value = "firstly more"; 1`)
+	b.js(`window.finHeld = false`)
+	time.Sleep(3 * time.Second)
+	if got := askedSoon(t, e, 1); len(got) != 1 || got[0] != "first" || b.js(popText+`.value`) != "firstly more" {
+		t.Errorf("asked %q; the page: %s", got, b.js(z7State))
+	}
+}

@@ -1989,14 +1989,21 @@ func (s *Store) SetChiefNote(id, note string) error {
 // theirs) keeps the agent's close beside theirs, with kept for its note.
 // Anything else is left.
 func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev string) bool) error {
+	_, err := s.AgentCloses(id, note, kept, humanClosed)
+	return err
+}
+
+// AgentCloses is AgentClose, also saying whether this closed the item (it
+// was open), rather than leaving it as another close left it.
+func (s *Store) AgentCloses(id, note, kept string, humanClosed func(action, prev string) bool) (closed bool, err error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	var status string
 	if err := tx.QueryRow(`SELECT status FROM items WHERE id=?`, id).Scan(&status); err != nil {
-		return err
+		return false, err
 	}
 	t := now()
 	switch status {
@@ -2005,11 +2012,11 @@ func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev 
 		tx.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? AND action<>'reclassify'
 			AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
 		if !humanClosed(action, prev) {
-			return nil
+			return false, nil
 		}
 		// A second done without a note keeps the first one's.
 		if _, err := tx.Exec(`UPDATE items SET agent_note=CASE WHEN ?<>'' THEN ? ELSE agent_note END, agent_closed_at=?, updated_at=? WHERE id=?`, kept, kept, t, t, id); err != nil {
-			return err
+			return false, err
 		}
 	case "maybe", "open", "snoozed", "answered", "delivered":
 		res := note
@@ -2017,17 +2024,18 @@ func (s *Store) AgentClose(id, note, kept string, humanClosed func(action, prev 
 			res = "resolved by the agent"
 		}
 		if _, err := tx.Exec(`UPDATE items SET status='done', resolution=?, resolved_at=?, updated_at=?, snoozed_until=NULL WHERE id=?`, res, t, t, id); err != nil {
-			return err
+			return false, err
 		}
+		closed = true
 		// An answer still on its way would only resume a finished session
 		// with a question that's settled.
 		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error='the agent closed the item before it went out', withdrawn_by=0 WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, id); err != nil {
-			return err
+			return false, err
 		}
 	default:
-		return nil
+		return false, nil
 	}
-	return tx.Commit()
+	return closed, tx.Commit()
 }
 
 // SetAgentClose records that the agent closed an item the human had

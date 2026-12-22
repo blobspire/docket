@@ -23,10 +23,7 @@ func TestMergeAdded(t *testing.T) {
 		if got := mergeAdded(c.came, c.now, c.words); got != c.want {
 			t.Errorf("mergeAdded(%q, %q, %q) = %q, want %q", c.came, c.now, c.words, got, c.want)
 		}
-		// The same save sent again (a retry, or from a later page) adds nothing.
-		if again := mergeAdded(c.came, c.now, c.want); again != c.want {
-			t.Errorf("sent again: mergeAdded(%q, %q, %q) = %q, want %q", c.came, c.now, c.want, again, c.want)
-		}
+
 	}
 }
 
@@ -73,6 +70,49 @@ func TestSendingWhatsTypedForAFailedDictation(t *testing.T) {
 		d, _, _ := e.s.st.GetDictation(id)
 		if typed != "" && (rec.Code != 200 || d.Status != store.DictSent || d.Text != typed) || typed == "" && (rec.Code == 200 || d.Status != store.DictFailed) {
 			t.Errorf("%q: %d %s, now %s %q", typed, rec.Code, rec.Body, d.Status, d.Text)
+		}
+	}
+}
+
+// Review round 13: a cut made while transcribing is kept, and an addition
+// that happens to be how the words end is still added.
+func TestMergeAddedCutsAndEndings(t *testing.T) {
+	for _, c := range []struct{ name, came, now, words, want string }{
+		{"cut after the words came", "About the login page and the header", "About the login page", "About the login page and the header\n\nDELETE THE OLD RUNS", "About the login page\n\nDELETE THE OLD RUNS"},
+		{"an addition like the words' end", "", "runs", "DELETE THE OLD runs", "DELETE THE OLD runs\n\nruns"},
+		{"an addition like the words' end, after typing", "Fix it", "Fix it please", "Fix it\n\nok please", "Fix it\n\nok please\n\nplease"},
+	} {
+		if got := mergeAdded(c.came, c.now, c.words); got != c.want {
+			t.Errorf("%s: mergeAdded(%q, %q, %q) = %q, want %q", c.name, c.came, c.now, c.words, got, c.want)
+		}
+	}
+}
+
+// Review round 13: the same save sent again (a retry, or a later page),
+// after the transcriber put its words after the first, is kept once.
+func TestASaveSentAgainIsKeptOnce(t *testing.T) {
+	e := ideasEnv(t, "")
+	for i, c := range []struct{ came, now string }{{"", "BUT KEEP"}, {"typed", "typed and more"}} {
+		id := []string{"dict-savea001", "dict-saveb001"}[i]
+		if err := e.s.st.AddDictation(store.Dictation{ID: id, Source: "voice", Status: store.DictTranscribing, Text: c.came}); err != nil {
+			t.Fatal(err)
+		}
+		send := func() int {
+			return form(e, "/dictation/"+id+"/do/save", "text", url.QueryEscape(c.now), "came", url.QueryEscape(c.came), "save_id", "s1").Code
+		}
+		if code := send(); code != 200 {
+			t.Fatalf("save: %d", code)
+		}
+		e.s.st.EditDictation(id, func(x *store.Dictation) error { // the words come
+			x.Transcript, x.Text, x.Status = "SAID", joinText(x.Text, "SAID"), store.DictDraft
+			return nil
+		})
+		d1, _, _ := e.s.st.GetDictation(id)
+		if code := send(); code != 200 {
+			t.Fatalf("sent again: %d", code)
+		}
+		if d2, _, _ := e.s.st.GetDictation(id); d2.Text != d1.Text {
+			t.Errorf("sent again, %q became %q", d1.Text, d2.Text)
 		}
 	}
 }

@@ -87,7 +87,7 @@ func (s *Server) trustHelper(h store.Helper) error {
 	}
 	var err error
 	if m.Mode == "push" {
-		err = s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "trust", Name: h.Run, Cwd: h.Dir, IdeaID: h.ID})
+		err = s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: m.Name, Op: "trust", Name: h.Run, Cwd: h.Dir, IdeaID: h.ID})
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()

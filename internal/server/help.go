@@ -747,7 +747,7 @@ func (s *Server) stopRuns(ctx context.Context) {
 				if ifIdle != "" {
 					args = []string{"--if-idle", ifIdle}
 				}
-				s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "stop", Name: r.Name, IdeaID: r.HelperID, Args: args})
+				s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: m.Name, Op: "stop", Name: r.Name, IdeaID: r.HelperID, Args: args})
 			}
 			s.st.StopTried(r, store.StopFailed) // until it says otherwise
 			continue
@@ -957,7 +957,7 @@ func (s *Server) startRun(ctx context.Context, it store.Item, h store.Helper, sp
 	prompt := s.helpPrompt(it, h, sp, talk, qs)
 	args := s.ideaClaudeArgs()
 	if sp.m.Mode == "push" {
-		return s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: sp.m.Name, Op: "start", Name: h.Run, Cwd: sp.dir, IdeaID: h.ID, Prompt: prompt, Args: args})
+		return s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: sp.m.Name, Op: "start", Name: h.Run, Cwd: sp.dir, IdeaID: h.ID, Prompt: prompt, Args: args})
 	}
 	if !s.st.RaiseRun(h.Run) {
 		return errors.New("it was stopped before it started")
