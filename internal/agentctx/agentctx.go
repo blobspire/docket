@@ -34,11 +34,15 @@ type Context struct {
 	Dirs     []Dir             `json:"dirs,omitempty"`  // this machine's folders only
 	Leads    map[string]string `json:"leads,omitempty"` // lead name → project
 	Open     []Item            `json:"open,omitempty"`  // this machine's open items only
-	Seen     []string          `json:"seen,omitempty"`  // ids (items, aliases, done/project records) from this machine the server has processed lately
-	Ideas    []Idea            `json:"ideas,omitempty"` // the human's saved ideas, every project (docket ideas)
-	Peers    []Peer            `json:"peers,omitempty"` // running sessions on every machine, for docket send (docket peers)
-	Machines []string          `json:"machines,omitempty"`
-	Shared   bool              `json:"shared,omitempty"` // other people use this machine
+	// Delivered is this machine's items with a key whose answer reached
+	// their agent (the last 30 days'): docket done --key closes one of
+	// these before another session's open item.
+	Delivered []Item   `json:"delivered,omitempty"`
+	Seen      []string `json:"seen,omitempty"`  // ids (items, aliases, done/project records) from this machine the server has processed lately
+	Ideas     []Idea   `json:"ideas,omitempty"` // the human's saved ideas, every project (docket ideas)
+	Peers     []Peer   `json:"peers,omitempty"` // running sessions on every machine, for docket send (docket peers)
+	Machines  []string `json:"machines,omitempty"`
+	Shared    bool     `json:"shared,omitempty"` // other people use this machine
 }
 
 // Peer is a running agent session that docket send can reach, on this
@@ -133,8 +137,23 @@ type Item struct {
 	Key       string   `json:"key,omitempty"` // as the agent gave it (without docket's scope prefix)
 	SessionID string   `json:"session_id,omitempty"`
 	CreatedAt int64    `json:"created_at"`
-	Aliases   []string `json:"aliases,omitempty"` // other ids agents were told for it (re-filings)
-	Seq       int64    `json:"seq,omitempty"`     // overlay only: its place among this machine's filings and closings
+	UpdatedAt int64    `json:"updated_at,omitempty"` // Delivered only: when its answer arrived
+	Aliases   []string `json:"aliases,omitempty"`    // other ids agents were told for it (re-filings)
+	Record    string   `json:"record,omitempty"`     // overlay only: the filing's record id
+	// Seq numbers overlay entries in the order they were written, which is
+	// how docket before v0.10.3 replays them (kept so a rollback within a
+	// day and a half still reads them right). ByRecord marks an entry this
+	// docket wrote, replayed by its record id instead.
+	Seq      int64 `json:"seq,omitempty"`
+	ByRecord bool  `json:"by_record,omitempty"`
+	// Open only, for an item moved to another project since: the project
+	// its key was filed in, and that it was moved (docket done --key).
+	KeyProject string `json:"key_project,omitempty"`
+	Moved      bool   `json:"moved,omitempty"`
+	// Delivered only: the folder it was filed from, and whether the session
+	// that filed it has ended (docket done --key with no project).
+	Dir   string `json:"dir,omitempty"`
+	Ended bool   `json:"ended,omitempty"`
 }
 
 // Path is ~/.docket/context.json.
@@ -233,8 +252,10 @@ type Overlay struct {
 	Closed   []Closed   `json:"closed,omitempty"`
 	Projects []NewThing `json:"projects,omitempty"`
 	Dirs     []NewThing `json:"dirs,omitempty"`
-	// Seq numbers filings and closings in the order this machine made them
-	// (times are whole seconds, so two in one second would tie).
+	// Progress is the progress entries this machine posted: there's
+	// nothing to close on one (docket done says so).
+	Progress []NewThing `json:"progress,omitempty"`
+	// Seq is the last entry's number (Item.Seq).
 	Seq int64 `json:"seq,omitempty"`
 }
 
@@ -246,7 +267,8 @@ type Closed struct {
 	Project  string `json:"project,omitempty"`
 	RecordID string `json:"record"` // the done record; once seen, the server's copy is the truth
 	At       int64  `json:"at"`
-	Seq      int64  `json:"seq,omitempty"` // its place among this machine's filings and closings (0: an older docket's)
+	Seq      int64  `json:"seq,omitempty"`       // as Item.Seq
+	ByRecord bool   `json:"by_record,omitempty"` // as Item.ByRecord
 }
 
 // Retention is how long overlay entries count. It is shorter than the window
@@ -305,21 +327,20 @@ func Remember(f func(*Overlay)) error {
 	o := LoadOverlay()
 	nf, nc := len(o.Filed), len(o.Closed)
 	f(&o)
-	// Number what f added, in order: Merged replays filings and closings
-	// in the order they were made.
 	for i := nf; i < len(o.Filed); i++ {
 		o.Seq++
-		o.Filed[i].Seq = o.Seq
+		o.Filed[i].Seq, o.Filed[i].ByRecord = o.Seq, true
 	}
 	for i := nc; i < len(o.Closed); i++ {
 		o.Seq++
-		o.Closed[i].Seq = o.Seq
+		o.Closed[i].Seq, o.Closed[i].ByRecord = o.Seq, true
 	}
 	cut := time.Now().Add(-Retention).Unix()
 	o.Filed = keep(o.Filed, func(it Item) bool { return it.CreatedAt >= cut })
 	o.Closed = keep(o.Closed, func(c Closed) bool { return c.At >= cut })
 	o.Projects = keep(o.Projects, func(p NewThing) bool { return p.At >= cut })
 	o.Dirs = keep(o.Dirs, func(d NewThing) bool { return d.At >= cut })
+	o.Progress = keep(o.Progress, func(p NewThing) bool { return p.At >= cut })
 	b, err := json.Marshal(o)
 	if err != nil {
 		return err
@@ -399,7 +420,10 @@ func (c Context) Merged(o Overlay) Context {
 		entries = append(entries, &entry{Item: it, ids: append([]string{it.ID}, it.Aliases...)})
 	}
 	type event struct {
-		seq, at int64
+		rec     string // its record's id
+		seq     int64  // an older docket's order
+		mine    bool   // written by this docket: by record id
+		at      int64
 		filing  *Item
 		closing *Closed
 	}
@@ -407,38 +431,77 @@ func (c Context) Merged(o Overlay) Context {
 	for i := range o.Filed {
 		it := &o.Filed[i]
 		if it.CreatedAt >= cut && !seen[it.ID] && !have[it.ID] {
-			events = append(events, event{seq: it.Seq, at: it.CreatedAt, filing: it})
+			events = append(events, event{rec: it.Record, seq: it.Seq, mine: it.ByRecord, at: it.CreatedAt, filing: it})
 		}
 	}
 	for i := range o.Closed {
 		x := &o.Closed[i]
 		if x.At >= cut && (x.RecordID == "" || !seen[x.RecordID]) {
-			events = append(events, event{seq: x.Seq, at: x.At, closing: x})
+			events = append(events, event{rec: x.RecordID, seq: x.Seq, mine: x.ByRecord, at: x.At, closing: x})
 		}
 	}
-	// An older docket's entries (no seq) came first; among themselves, by
-	// time, a filing before a closing in the same second.
+	// In the order the server applies them: by record id (a ULID, so in
+	// the order they were made, whichever docket process wrote its entry
+	// here first). Older dockets' entries came before any of this one's:
+	// first those with neither (by time, a filing before a closing in the
+	// same second), then those numbered in the order they were written
+	// (seq; their filings had no record id).
+	era := func(e event) int {
+		switch {
+		case e.mine && e.rec != "":
+			return 2
+		case e.seq > 0:
+			return 1
+		case e.rec == "":
+			return 0
+		}
+		return 2
+	}
 	sort.SliceStable(events, func(a, b int) bool {
 		ea, eb := events[a], events[b]
-		if ea.seq != eb.seq {
+		if era(ea) != era(eb) {
+			return era(ea) < era(eb)
+		}
+		if era(ea) == 1 && ea.seq != eb.seq {
 			return ea.seq < eb.seq
+		}
+		if era(ea) == 2 && ea.rec != eb.rec {
+			return ea.rec < eb.rec
 		}
 		if ea.at != eb.at {
 			return ea.at < eb.at
 		}
 		return ea.filing != nil && eb.closing != nil
 	})
-	live := func(key, project string) *entry {
+	// The entry a filing merges into, as the server finds it: by its key's
+	// project, else one moved into the project (this session's first).
+	live := func(key, project, session string) *entry {
+		if key == "" {
+			return nil
+		}
 		for _, e := range entries {
-			if !e.gone && key != "" && e.Key == key && e.Project == project {
+			if !e.gone && e.Key == key && firstNonEmpty(e.KeyProject, e.Project) == project {
 				return e
 			}
 		}
-		return nil
+		if project == "" || project == unsorted {
+			return nil
+		}
+		var best *entry
+		for _, e := range entries {
+			if e.gone || e.Key != key || !e.Moved || e.Project != project {
+				continue
+			}
+			mineE, mineB := session != "" && e.SessionID == session, best != nil && session != "" && best.SessionID == session
+			if best == nil || (mineE && !mineB) || (mineE == mineB && (e.CreatedAt > best.CreatedAt || (e.CreatedAt == best.CreatedAt && e.ID > best.ID))) {
+				best = e
+			}
+		}
+		return best
 	}
 	for _, ev := range events {
 		if it := ev.filing; it != nil {
-			if e := live(it.Key, it.Project); e != nil {
+			if e := live(it.Key, it.Project, it.SessionID); e != nil {
 				e.Aliases = append(e.Aliases, e.ID)
 				e.ID, e.Title, e.local = it.ID, it.Title, true
 				e.ids = append(e.ids, it.ID)
@@ -461,7 +524,7 @@ func (c Context) Merged(o Overlay) Context {
 			}
 			if x.ID != "" {
 				e.gone = slices.Contains(e.ids, x.ID)
-			} else if x.Key != "" && x.Key == e.Key && (x.Project == "" || x.Project == e.Project) {
+			} else if x.Key != "" && x.Key == e.Key && (x.Project == "" || x.Project == firstNonEmpty(e.KeyProject, e.Project)) {
 				// One the server made after this closing (filed again from
 				// elsewhere) isn't the one it closed.
 				e.gone = e.local || e.CreatedAt < x.At
@@ -471,12 +534,36 @@ func (c Context) Merged(o Overlay) Context {
 	var open []Item
 	for _, e := range entries {
 		if !e.gone {
-			e.Item.Seq = 0
+			e.Item.Record, e.Item.Seq, e.Item.ByRecord = "", 0, false
 			open = append(open, e.Item)
 		}
 	}
 	out.Open = open
+	// A delivered item this machine closed since (by id: KeyTarget found
+	// it) isn't a target any more.
+	out.Delivered = nil
+	for _, it := range c.Delivered {
+		closed := false
+		for _, ev := range events {
+			if ev.closing != nil && ev.closing.ID != "" && ev.closing.ID == it.ID {
+				closed = true
+			}
+		}
+		if !closed {
+			out.Delivered = append(out.Delivered, it)
+		}
+	}
 	return out
+}
+
+// IsProgress reports a progress entry this machine posted lately.
+func (o Overlay) IsProgress(id string) bool {
+	for _, p := range o.Progress {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // HasDir reports whether this exact folder has a project.
@@ -490,30 +577,94 @@ func (c Context) HasDir(dir string) bool {
 	return false
 }
 
-// KeyTarget is the open item `docket done --key k` will close, as the server
-// will pick it: in the given project first; unless the project was named
-// explicitly, then this session's newest, then the machine's newest.
-func (c Context) KeyTarget(k, project string, explicit bool, session string) (Item, bool) {
-	var best Item
-	found := false
-	pick := func(ok func(Item) bool) bool {
-		for _, it := range c.Open {
-			if it.Key == k && ok(it) && (!found || it.CreatedAt > best.CreatedAt) {
+// KeyTarget is the item `docket done --key k` will close, as the server
+// (ingest's cli.done) picks it: the open item in the given project; unless
+// the project was named explicitly, this session's newest open one; this
+// session's delivered one (the project's, then, unless it was named, any);
+// the machine's delivered one in the project from the last week; unless
+// the project was named,
+// the machine's newest open one; with no project, the one delivered item
+// with the key filed from dir by a session that has ended. A delivered
+// target isn't in Open, so docket list hides nothing for it.
+func (c Context) KeyTarget(k, project string, explicit bool, session, dir string) (Item, bool) {
+	// newest picks as the server's queries order: the latest time, then
+	// the higher id.
+	newest := func(items []Item, at func(Item) int64, ok func(Item) bool) (Item, bool) {
+		var best Item
+		found := false
+		for _, it := range items {
+			if it.Key != k || !ok(it) {
+				continue
+			}
+			if !found || at(it) > at(best) || (at(it) == at(best) && it.ID > best.ID) {
 				best, found = it, true
 			}
 		}
-		return found
+		return best, found
 	}
-	if project != "" && pick(func(it Item) bool { return it.Project == project }) {
-		return best, true
+	created := func(it Item) int64 { return it.CreatedAt }
+	updated := func(it Item) int64 { return it.UpdatedAt }
+	inProject := func(it Item) bool { return it.Project == project }
+	mine := func(it Item) bool { return session != "" && it.SessionID == session }
+	if project != "" {
+		// Its key's project (where it was filed, wherever it is now), then
+		// one moved into the project: this session's, then the machine's.
+		keyProject := func(it Item) bool { return firstNonEmpty(it.KeyProject, it.Project) == project }
+		if it, ok := newest(c.Open, created, keyProject); ok {
+			return it, true
+		}
+		moved := func(it Item) bool { return it.Moved && it.Project == project && project != unsorted }
+		if it, ok := newest(c.Open, created, func(it Item) bool { return moved(it) && mine(it) }); ok {
+			return it, true
+		}
+		if it, ok := newest(c.Open, created, moved); ok {
+			return it, true
+		}
+	}
+	if !explicit {
+		if it, ok := newest(c.Open, created, mine); ok {
+			return it, true
+		}
+	}
+	if project != "" {
+		if it, ok := newest(c.Delivered, updated, func(it Item) bool { return mine(it) && inProject(it) }); ok {
+			return it, true
+		}
+	}
+	if !explicit {
+		if it, ok := newest(c.Delivered, updated, mine); ok {
+			return it, true
+		}
+	}
+	// Another session's: within a week (a session cleared or resumed under
+	// a new id).
+	week := time.Now().Add(-7 * 24 * time.Hour).Unix()
+	if project != "" {
+		if it, ok := newest(c.Delivered, updated, func(it Item) bool { return inProject(it) && it.UpdatedAt >= week }); ok {
+			return it, true
+		}
 	}
 	if explicit {
 		return Item{}, false
 	}
-	if session != "" && pick(func(it Item) bool { return it.SessionID == session }) {
-		return best, true
+	if it, ok := newest(c.Open, created, func(Item) bool { return true }); ok {
+		return it, true
 	}
-	return best, pick(func(Item) bool { return true })
+	// No project at all: the one delivered item with the key filed from
+	// this folder by a session that has ended.
+	if project != "" || dir == "" {
+		return Item{}, false
+	}
+	var match []Item
+	for _, it := range c.Delivered {
+		if it.Key == k && it.Dir == dir && it.Ended && it.UpdatedAt >= week {
+			match = append(match, it)
+		}
+	}
+	if len(match) != 1 {
+		return Item{}, false
+	}
+	return match[0], true
 }
 
 // MatchID finds the peers an address names by id alone: a [ref] or a bare
@@ -611,4 +762,16 @@ func Match(peers []Peer, machines []string, to string) []Peer {
 		}
 	}
 	return append(byName, byID...)
+}
+
+// unsorted is the server's project for items with none (store.Unsorted).
+const unsorted = "unsorted"
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

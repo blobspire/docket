@@ -58,8 +58,12 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 		}
 		// Only what agents filed: docket's own health items aren't theirs to close.
 		if it.Machine == machine && it.Source == "cli" {
-			c.Open = append(c.Open, agentctx.Item{ID: it.ID, Title: it.Title, Kind: it.Kind, Project: it.Project, Urgency: it.Urgency,
-				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)})
+			o := agentctx.Item{ID: it.ID, Title: it.Title, Kind: it.Kind, Project: it.Project, Urgency: it.Urgency,
+				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, Aliases: s.st.Aliases(it.ID)}
+			if kp := store.KeyProject(it.DedupeKey); kp != "" && kp != it.Project { // moved since: done --key goes by both
+				o.KeyProject, o.Moved = kp, strings.Contains(it.Pinned, "project")
+			}
+			c.Open = append(c.Open, o)
 		}
 	}
 	var asOf int64
@@ -82,6 +86,18 @@ func (s *Server) ContextFor(machine string) ([]byte, error) {
 		c.Leads[l.Name] = l.Project
 	}
 	sort.Slice(c.Open, func(i, j int) bool { return c.Open[i].ID < c.Open[j].ID })
+	// Its delivered keyed items, for docket done --key to pick as the server
+	// will. Day-aligned like Seen, so the window doesn't change the file.
+	// Its project is the one its key was filed in, which the server matches
+	// on (the human may have moved it since).
+	if ds, err := s.st.DeliveredKeyed(machine, store.DeliveredSince(), 2000); err == nil {
+		for _, it := range ds {
+			c.Delivered = append(c.Delivered, agentctx.Item{ID: it.ID, Kind: it.Kind, Project: store.KeyProject(it.DedupeKey),
+				Key: strings.TrimPrefix(store.AgentKey(it.DedupeKey), "@"+machine+":"), SessionID: it.SessionID, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+				Dir: it.Cwd, Ended: s.st.SessionEnded(it.SessionID)})
+			asOf = max(asOf, it.UpdatedAt)
+		}
+	}
 	// What the server has processed from this machine lately, open or not:
 	// the machine's own record of its filings defers to the server for these.
 	// Day-aligned, so the window doesn't change the file every second.

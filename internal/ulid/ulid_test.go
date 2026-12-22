@@ -45,3 +45,29 @@ func TestItemID(t *testing.T) {
 		}
 	}
 }
+
+// Made in the same millisecond, ULIDs still sort in the order they were made.
+func TestSameMillisecondSortsInOrder(t *testing.T) {
+	at := time.Now()
+	prev := New(at)
+	for i := 0; i < 1000; i++ {
+		id := New(at)
+		if id <= prev || !valid.MatchString(id) {
+			t.Fatalf("made after %s in the same millisecond: %s", prev, id)
+		}
+		prev = id
+	}
+}
+
+// Item ids made in the same millisecond still differ in what they keep.
+func TestItemIDsInOneMillisecondDiffer(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		New(time.Now()) // a ULID in between mustn't make the next id predictable
+		id := ItemID()
+		if seen[id] {
+			t.Fatalf("item id %s made twice", id)
+		}
+		seen[id] = true
+	}
+}

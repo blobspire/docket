@@ -116,7 +116,7 @@ func sessionStarted(s *store.Store, r record.Record) error {
 	if p.StartID == "" {
 		return nil
 	}
-	st, changed, err := s.StartResult(p.StartID, p.OK, clip(p.Error, 500))
+	st, changed, err := s.StartResultFrom(r.Machine, p.StartID, p.OK, clip(p.Error, 500))
 	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "start" {
 		return err
 	}
@@ -145,7 +145,7 @@ func sessionTrusted(s *store.Store, r record.Record) error {
 	if p.StartID == "" {
 		return nil
 	}
-	st, changed, err := s.StartResult(p.StartID, p.OK, clip(p.Error, 500))
+	st, changed, err := s.StartResultFrom(r.Machine, p.StartID, p.OK, clip(p.Error, 500))
 	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "trust" {
 		return err
 	}

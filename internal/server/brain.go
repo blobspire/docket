@@ -216,7 +216,7 @@ func parseEvery(s string) (time.Duration, error) {
 }
 
 // decideRule applies the human's decision on a proposed rule.
-func (s *Server) decideRule(it store.Item, a Action) error {
+func (s *Server) decideRule(st *store.Store, it store.Item, a Action) error {
 	scope := firstNonEmptyStr(it.Blocks, "all")
 	switch a.Kind {
 	case "approve", "answer":
@@ -230,14 +230,14 @@ func (s *Server) decideRule(it store.Item, a Action) error {
 		if err := s.st.SetRule(store.Rule{ID: it.ID, Text: text, Scope: scope, Status: "approved", Evidence: it.Body}); err != nil {
 			return err
 		}
-		if err := s.st.SetStatus(it.ID, "done", "rule approved", "approve"); err != nil {
+		if err := st.SetStatus(it.ID, "done", "rule approved", "approve"); err != nil {
 			return err
 		}
 	case "decline":
 		if err := s.st.SetRule(store.Rule{ID: it.ID, Text: it.Title, Scope: scope, Status: "rejected", Evidence: it.Body}); err != nil {
 			return err
 		}
-		if err := s.st.SetStatus(it.ID, "dismissed", "rule rejected", "decline"); err != nil {
+		if err := st.SetStatus(it.ID, "dismissed", "rule rejected", "decline"); err != nil {
 			return err
 		}
 	default:

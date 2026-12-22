@@ -292,7 +292,7 @@ func (s *Server) placeOne(ctx context.Context, i store.Idea) bool {
 	prompt := s.researchPrompt(claimed, d, sp)
 	args := s.ideaClaudeArgs()
 	if sp.m.Mode == "push" {
-		err = s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: sp.m.Name, Op: "start", Name: run, Cwd: sp.dir, IdeaID: i.ID, Prompt: prompt, Args: args})
+		err = s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: sp.m.Name, Op: "start", Name: run, Cwd: sp.dir, IdeaID: i.ID, Prompt: prompt, Args: args})
 	} else {
 		err = s.startSession(ctx, sp.m, prompt, append([]string{"session", "start", "--name", run, "--cwd", sp.dir, "--idea", i.ID, "--"}, args...))
 	}
@@ -665,8 +665,10 @@ func (s *Server) watchIdeas(ctx context.Context) {
 				}
 			}
 		default: // ended: stop its session after a while
+			// Only an idle one: a session busy, or waiting on a permission
+			// prompt (resumed for a question, say), is still at work.
 			if i.SessionName != "" && i.Route != "send" && i.EndedAt > 0 && now.Sub(time.Unix(i.EndedAt, 0)) > stopAfterDone &&
-				(!has || (sess.State != "ended" && sess.State != "busy")) {
+				(!has || sess.State == "idle" || sess.State == "") {
 				s.stopIdeaSession(ctx, i, sess)
 			}
 		}
@@ -776,7 +778,7 @@ func (s *Server) stopRun(ctx context.Context, machine, name, ideaID string) {
 	}
 	var err error
 	if m.Mode == "push" {
-		err = s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "stop", Name: name, IdeaID: ideaID})
+		err = s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: m.Name, Op: "stop", Name: name, IdeaID: ideaID})
 	} else if s.startFn == nil { // tests replace starts; they never stop real sessions
 		_, err = s.remote(ctx, m, nil, "session", "stop", "--name", name)
 	}

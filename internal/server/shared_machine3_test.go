@@ -125,7 +125,7 @@ func TestShared3SharedContextKeys(t *testing.T) {
 		if it.Key != "camera" {
 			t.Errorf("the lab's context gives key %q for an item filed with --key camera", it.Key)
 		}
-		if _, ok := c.KeyTarget("camera", "robots", true, "lab-sess-1"); !ok {
+		if _, ok := c.KeyTarget("camera", "robots", true, "lab-sess-1", ""); !ok {
 			t.Errorf("the lab CLI's KeyTarget can't find its own --key camera item")
 		}
 	}

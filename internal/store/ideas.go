@@ -556,11 +556,17 @@ func (s *Store) ExpireStart(id string) bool {
 // StartResult records what the machine reported. Only a start that is still
 // waiting for its answer changes.
 func (s *Store) StartResult(id string, ok bool, msg string) (Start, bool, error) {
+	return s.StartResultFrom("", id, ok, msg)
+}
+
+// StartResultFrom is StartResult for a report from machine: only a start
+// that was for that machine changes ("": any).
+func (s *Store) StartResultFrom(machine, id string, ok bool, msg string) (Start, bool, error) {
 	status := "started"
 	if !ok {
 		status = "failed"
 	}
-	res, err := s.DB.Exec(`UPDATE starts SET status=?, error=? WHERE id=? AND status IN ('pending','sent')`, status, msg, id)
+	res, err := s.DB.Exec(`UPDATE starts SET status=?, error=? WHERE id=? AND (?='' OR machine=?) AND status IN ('pending','sent')`, status, msg, id, machine, machine)
 	if err != nil {
 		return Start{}, false, err
 	}

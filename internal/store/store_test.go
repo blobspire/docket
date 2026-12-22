@@ -242,6 +242,7 @@ func TestConcurrentMigrationsOfAnOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Make it look like a database from before these columns existed.
+	oldSearchIndex(t, s.DB)
 	for _, a := range added {
 		if a.table == "items" || a.table == "deliveries" {
 			if _, err := s.DB.Exec(`ALTER TABLE ` + a.table + ` DROP COLUMN ` + a.column); err != nil {
@@ -286,6 +287,7 @@ func TestOlderDatabaseGainsNewColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	newer := []struct{ table, column string }{{"items", "record"}, {"ideas", "want"}}
+	oldSearchIndex(t, s.DB)
 	for _, c := range newer {
 		if _, err := s.DB.Exec(`ALTER TABLE ` + c.table + ` DROP COLUMN ` + c.column); err != nil {
 			t.Fatal(err)
@@ -309,5 +311,63 @@ func TestOlderDatabaseGainsNewColumns(t *testing.T) {
 	}
 	if it, _, _ := s.GetItem("dk-old00001"); it.Record != "results/x" {
 		t.Fatalf("record = %q", it.Record)
+	}
+}
+
+// oldSearchIndex puts back the search index docket made before v0.10.3
+// (without next and agent_note), as an older database has it.
+func oldSearchIndex(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, q := range []string{`DROP TRIGGER items_fts_ai`, `DROP TRIGGER items_fts_au`, `DROP TRIGGER items_fts_ad`, `DROP TABLE items_fts`,
+		`CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title, body, quote, answer, resolution, tokenize='porter unicode61')`,
+		`CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN
+  INSERT INTO items_fts(id, title, body, quote, answer, resolution) VALUES (new.id, new.title, new.body, new.quote, new.answer, new.resolution);
+END`,
+		`CREATE TRIGGER items_fts_au AFTER UPDATE OF title, body, quote, answer, resolution ON items BEGIN
+  DELETE FROM items_fts WHERE id = old.id;
+  INSERT INTO items_fts(id, title, body, quote, answer, resolution) VALUES (new.id, new.title, new.body, new.quote, new.answer, new.resolution);
+END`,
+		`CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN
+  DELETE FROM items_fts WHERE id = old.id;
+END`,
+		`INSERT INTO items_fts(id, title, body, quote, answer, resolution) SELECT id, title, body, quote, answer, resolution FROM items`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// #23: search finds a progress entry by its next step, and an item by the
+// note its agent closed it with, in a database whose index predates them.
+func TestSearchIndexGainsNextOnUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "docket.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSearchIndex(t, s.DB)
+	s.UpsertItem(Item{ID: "dk-p1", Kind: "progress", Status: StatusLogged, Title: "Finished the parser", Next: "zebrafish migration"})
+	s.UpsertItem(Item{ID: "dk-p2", Kind: "ask", Title: "Raise the limit?"})
+	if hits, _ := s.Search("zebrafish", 5); len(hits) != 0 {
+		t.Fatalf("the old index already finds next: %v", hits)
+	}
+	s.Close()
+	for i := 0; i < 2; i++ { // and again, once it's current
+		if s, err = Open(path); err != nil {
+			t.Fatal(err)
+		}
+		if hits, _ := s.Search("zebrafish", 5); len(hits) != 1 || hits[0].ID != "dk-p1" {
+			t.Fatalf("open %d: searching a progress entry's next finds %v", i, hits)
+		}
+		if hits, _ := s.Search("limit", 5); len(hits) != 1 {
+			t.Fatalf("open %d: the rebuilt index lost an item: %v", i, hits)
+		}
+		s.Close()
+	}
+	s, _ = Open(path)
+	defer s.Close()
+	s.SetAgentClose("dk-p2", "raised it to forty")
+	if hits, _ := s.Search("forty", 5); len(hits) != 1 {
+		t.Fatalf("searching an agent's note finds %v", hits)
 	}
 }

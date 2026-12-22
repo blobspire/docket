@@ -83,7 +83,7 @@ func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 		{ID: "dk-cwa", Key: "ci", Project: "clok", SessionID: "s2", CreatedAt: now - 30},
 	}}
 	// Resolved from the folder (woodside), not typed: the server closes woodside's.
-	tgt, ok := c.KeyTarget("ci", "woodside", false, "s9")
+	tgt, ok := c.KeyTarget("ci", "woodside", false, "s9", "")
 	if !ok || tgt.ID != "dk-win" {
 		t.Fatalf("target = %+v %v", tgt, ok)
 	}
@@ -97,7 +97,7 @@ func TestDoneByKeyHidesOnlyWhatTheServerCloses(t *testing.T) {
 		t.Fatalf("after the server applied it, open = %+v", m.Open)
 	}
 	// An explicit project with no match there hides nothing elsewhere.
-	if _, ok := c.KeyTarget("ci", "journal", true, "s1"); ok {
+	if _, ok := c.KeyTarget("ci", "journal", true, "s1", ""); ok {
 		t.Fatal("an explicit project fell back to another project's item")
 	}
 }
@@ -169,7 +169,7 @@ func TestRefileWithTheSameKeyIsListedOnce(t *testing.T) {
 }
 
 // A done and a re-file with the same key in the same second are told apart
-// by the order this machine made them in (Remember numbers them).
+// by their record ids, in the order they were made.
 func TestDoneAndRefileInTheSameSecond(t *testing.T) {
 	t.Setenv("DOCKET_HOME", t.TempDir())
 	now := time.Now().Unix()
@@ -182,15 +182,15 @@ func TestDoneAndRefileInTheSameSecond(t *testing.T) {
 		return ids
 	}
 	// done, then re-file: the re-file is a new item.
-	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-aaaaaaaa", RecordID: "r1", At: now}) })
+	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-aaaaaaaa", RecordID: "01A", At: now}) })
 	Remember(func(o *Overlay) {
-		o.Filed = append(o.Filed, Item{ID: "dk-bbbbbbbb", Title: "Second", Key: "k", Project: "docket", CreatedAt: now})
+		o.Filed = append(o.Filed, Item{ID: "dk-bbbbbbbb", Title: "Second", Key: "k", Project: "docket", CreatedAt: now, Record: "01B"})
 	})
 	if got := list(); fmt.Sprint(got) != "[dk-bbbbbbbb]" {
 		t.Fatalf("done then re-file in one second: open = %v, want the re-file", got)
 	}
 	// ...then done of the re-file, same second: nothing open.
-	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-bbbbbbbb", RecordID: "r2", At: now}) })
+	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-bbbbbbbb", RecordID: "01C", At: now}) })
 	if got := list(); len(got) != 0 {
 		t.Fatalf("after closing the re-file: open = %v", got)
 	}
@@ -198,23 +198,23 @@ func TestDoneAndRefileInTheSameSecond(t *testing.T) {
 	t.Setenv("DOCKET_HOME", t.TempDir())
 	c = Context{}
 	Remember(func(o *Overlay) {
-		o.Filed = append(o.Filed, Item{ID: "dk-u1111111", Key: "k2", Project: "p", CreatedAt: now})
+		o.Filed = append(o.Filed, Item{ID: "dk-u1111111", Key: "k2", Project: "p", CreatedAt: now, Record: "01D"})
 	})
-	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-u1111111", RecordID: "r3", At: now}) })
+	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-u1111111", RecordID: "01E", At: now}) })
 	Remember(func(o *Overlay) {
-		o.Filed = append(o.Filed, Item{ID: "dk-u2222222", Key: "k2", Project: "p", CreatedAt: now})
+		o.Filed = append(o.Filed, Item{ID: "dk-u2222222", Key: "k2", Project: "p", CreatedAt: now, Record: "01F"})
 	})
 	if got := list(); fmt.Sprint(got) != "[dk-u2222222]" {
 		t.Fatalf("file, done, re-file in one second: open = %v", got)
 	}
 	t.Setenv("DOCKET_HOME", t.TempDir())
 	Remember(func(o *Overlay) {
-		o.Filed = append(o.Filed, Item{ID: "dk-u1111111", Key: "k2", Project: "p", CreatedAt: now})
+		o.Filed = append(o.Filed, Item{ID: "dk-u1111111", Key: "k2", Project: "p", CreatedAt: now, Record: "01G"})
 	})
 	Remember(func(o *Overlay) {
-		o.Filed = append(o.Filed, Item{ID: "dk-u2222222", Key: "k2", Project: "p", CreatedAt: now})
+		o.Filed = append(o.Filed, Item{ID: "dk-u2222222", Key: "k2", Project: "p", CreatedAt: now, Record: "01H"})
 	})
-	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-u1111111", RecordID: "r4", At: now}) })
+	Remember(func(o *Overlay) { o.Closed = append(o.Closed, Closed{ID: "dk-u1111111", RecordID: "01J", At: now}) })
 	if got := list(); len(got) != 0 {
 		t.Fatalf("file, re-file, done in one second: open = %v (the re-file merged into the closed one)", got)
 	}
