@@ -402,8 +402,8 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 			sid = "c:" + hex.EncodeToString(h[:16])
 		}
 		saveKey = savedKey + id + ":" + sid
-		if !s.st.Claim(saveKey, strconv.FormatInt(time.Now().Unix(), 10)) {
-			s.actDone(w, r, "/ideas", nil)
+		if claimed, err := s.st.Claim(saveKey, strconv.FormatInt(time.Now().Unix(), 10)); err != nil || !claimed {
+			s.actDone(w, r, "/ideas", err) // kept already (or it can't be: say so, and it's sent again)
 			return
 		}
 	}

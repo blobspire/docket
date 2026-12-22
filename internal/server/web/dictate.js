@@ -38,16 +38,26 @@
   const asking = new Map();
   const going = (id) => asking.get(id) || [];
   const gone = (id, t) => { const a = going(id), i = a.indexOf(t); if (i >= 0) a.splice(i, 1); if (!a.length) asking.delete(id); };
-  // Typed questions that didn't get there, by item, in the order asked. They
-  // stay here, where nothing else writes, until a box for that item you can
-  // type in shows them, ahead of what's in it.
-  const returned = new Map();
+  // Typed questions that didn't get there, by item, in the order asked
+  // ({t, n}: n orders them). They stay here, where nothing else writes (and
+  // in this browser's storage, so a reload keeps them), until a box for that
+  // item you can type in shows them, ahead of what's in it.
+  const returnedKey = "docket-returned";
+  const returned = new Map((() => { try { return Object.entries(JSON.parse(ls.get(returnedKey) || "{}")); } catch (_) { return []; } })());
+  const keepReturned = () => ls.set(returnedKey, JSON.stringify(Object.fromEntries(returned)));
+  let asks = Date.now(); // orders the questions asked here (n)
+  const putBack = (id, t, n) => {
+    const r = [...(returned.get(id) || []), { t, n }].sort((a, b) => a.n - b.n);
+    returned.set(id, r);
+    keepReturned();
+  };
   const giveBack = (id) => {
     const r = returned.get(id);
     if (!r || !isOpen() || !q || q.id !== id || sh.review || sh.stopping || sh.starting || text.readOnly) return false;
     returned.delete(id);
+    keepReturned();
     const now = text.value.trim();
-    text.value = [...r, now].filter(Boolean).join("\n\n");
+    text.value = [...r.map((x) => x.t), now].filter(Boolean).join("\n\n");
     sh.onItsWay = null;
     setMsg((r.length > 1 ? "Your questions didn't get there: they're" : "Your question didn't get there: it's") + " back in the box." + (now ? " What you added is after it." : ""), true);
     return true;
@@ -58,10 +68,11 @@
     crypto.getRandomValues(b);
     return "ask-" + [...b].map((x) => "0123456789abcdefghijkmnpqrstvwxyz"[x % 33]).join("");
   };
-  // A typed question's name until it's sent, by item, so a send whose reply
-  // got lost asks once, whatever you asked elsewhere meanwhile.
+  // A typed question's name until it's sent, by item and text, so a send
+  // whose reply got lost, sent again as it was, asks once, whatever else you
+  // asked meanwhile.
   const sendIDs = new Map();
-  const sendID = (id) => { if (!sendIDs.has(id)) sendIDs.set(id, newSendID()); return sendIDs.get(id); };
+  const sendID = (id, t) => { const k = id + "\n" + t; if (!sendIDs.has(k)) sendIDs.set(k, newSendID()); return sendIDs.get(k); };
   const newDict = (on) => ({ id: newID(), seq: 0, ms: 0, auto: on, project: q ? "" : proj.value, ask: q ? q.id : "", to: q ? toSel.value : "", created: Date.now() });
   const auto = $("#ds-auto"), text = $("#ds-text"), proj = $("#ds-p"), err = $("#ds-err"), sendBtn = $("#ds-send");
   text.dataset.idea = text.placeholder;
@@ -173,6 +184,9 @@
   // saving: the saves still on their way, by dictation id (the Ideas page's
   // Send on that card waits for them).
   const saving = new Map();
+  // added: what you added to each dictation in the pop-up, as it was added,
+  // so a card drawn before it got there can show it.
+  const added = new Map();
   const track = (id, p) => { saving.set(id, p); const done = () => { if (saving.get(id) === p) saving.delete(id); }; p.then(done, done); return p; };
   const saveAdded = (d, add) => {
     if (d.saveSent) return d.saveSent;
@@ -541,7 +555,8 @@
     if (!isOpen()) return;
     const s = sh;
     if (q && !quiet && !s.r && !s.stopping && !s.review) {
-      const now = text.value.trim(), g = going(q.id).find((g) => now.startsWith(g));
+      // (Only the box that's sending it holds a question on its way.)
+      const now = text.value.trim(), g = text.readOnly && going(q.id).find((g) => now.startsWith(g));
       if (g) drafts.set(q.id, now.slice(g.length).trim()); // that much is on its way
       else drafts.set(q.id, text.value);
     }
@@ -553,6 +568,7 @@
       if (now && now !== came.trim()) {
         // (Its id lets docket keep it once, however often it's sent.)
         const add = { text: now, came, save_id: Date.now().toString(36) + Math.random().toString(36).slice(2) };
+        added.set(d.id, now.startsWith(came.trim()) ? now.slice(came.trim().length).trim() : now);
         // Before it's all uploaded, it's kept with the recording too: if this
         // page goes, the next one sends it after the recording.
         if (s.up && !s.uploaded) {
@@ -618,7 +634,7 @@
     setBusy(true);
     try {
       if (q) {
-        const id = q.id, name = sendID(id);
+        const id = q.id, name = sendID(id, t), n = asks++;
         const idle = () => isOpen() && q && q.id === id && !text.value.trim() && !sh.r && !sh.starting && !sh.stopping && !sh.review;
         // back: it didn't go, so it's yours again: kept with the item's
         // returned questions, and shown in a box for it you can type in, now
@@ -628,7 +644,7 @@
           gone(id, t);
           if (still()) return; // (the box still has it)
           if (isOpen() && q && q.id === id && sh.onItsWay === id && !asking.has(id)) sh.onItsWay = null;
-          returned.set(id, [...(returned.get(id) || []), t]);
+          putBack(id, t, n);
           if (!giveBack(id)) toast("Your question didn't get there: it's kept for you to send again.", { err: true });
         };
         asking.set(id, [...going(id), t]);
@@ -638,7 +654,7 @@
         } catch (e) { back(); throw e; }
         if (!res.ok) { back(); return fail((await res.json().catch(() => ({}))).error || "Couldn't send it"); }
         gone(id, t);
-        if (sendIDs.get(id) === name) sendIDs.delete(id);
+        if (sendIDs.get(id + "\n" + t) === name) sendIDs.delete(id + "\n" + t);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and haven't started anything there.
         const there = still() || (sh && sh.onItsWay === id && idle());
@@ -708,14 +724,15 @@
     // drawn before it: wait for it, and unless you changed the card, send
     // what docket has.
     const id = (f.action.match(/\/dictation\/([^/]+)\//) || [])[1], ta = $("textarea[name=text]", f);
-    const waited = !!(id && saving.has(id));
-    if (waited) await saving.get(id).catch(() => {});
+    if (id && saving.has(id)) await saving.get(id).catch(() => {});
+    const more = id && added.get(id);
     if (ta && ta.value === ta.defaultValue) body.delete("text");
-    else if (waited && /\/do\/send$/.test(url)) {
+    else if (more && /\/do\/send$/.test(url) && !ta.defaultValue.includes(more) && !ta.value.includes(more)) {
       // You changed a card drawn before what you added in the pop-up got
-      // here: neither replaces the other unseen. Check it and send again.
-      toast("What you added in the pop-up has just been kept: check the card and Send again.", { err: true });
-      refresh();
+      // to it: neither replaces the other unseen. It's put in your card,
+      // for you to check and send.
+      ta.value = ta.value.trim() + "\n\n" + more;
+      toast("What you added in the pop-up is in this card now too: check it and Send again.", { err: true });
       $$("button", f).forEach((b) => { b.disabled = false; });
       return;
     }

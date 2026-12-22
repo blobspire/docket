@@ -91,7 +91,7 @@ func TestPageAnEditedIdeasCardBeforeTheSaveLands(t *testing.T) {
 	ds := z6Dicts(t, e)
 	t.Logf("dicts %v; toasts %s", ds, b.js(`String(document.querySelector("#toast-t")?.textContent)`))
 	// Neither replaces the other unseen: it isn't sent, and you're told.
-	if !z6Has(ds, "MORE") || !strings.Contains(b.js(`String(document.querySelector("#toast-t")?.textContent)`), "check the card") {
+	if !z6Has(ds, "MORE") || !strings.Contains(b.js(`String(document.querySelector("#toast-t")?.textContent)`), "in this card now") {
 		t.Errorf("LOST the pop-up's addition, or not told: %v", ds)
 	}
 }

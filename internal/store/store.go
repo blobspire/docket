@@ -1844,14 +1844,14 @@ func (s *Store) Set(k, v string) error {
 }
 
 // Claim sets k to v if it isn't set yet, and reports whether this call did:
-// of two at once, one does.
-func (s *Store) Claim(k, v string) bool {
+// of two at once, one does. An error is neither.
+func (s *Store) Claim(k, v string) (bool, error) {
 	res, err := s.DB.Exec(`INSERT INTO kv(k, v) VALUES (?,?) ON CONFLICT(k) DO NOTHING`, k, v)
 	if err != nil {
-		return false
+		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n == 1
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // Unset removes k.

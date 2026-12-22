@@ -467,7 +467,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		// close by an agent docket started to answer one about another's item
 		// (a helper: Undo reopens it, as for any close of yours).
 		by := byHelper
-		if it.SessionID == sid {
+		if sid != "" && it.SessionID == sid {
 			by = "" // its own
 		}
 		closed, err := s.AgentCloses(it.ID, d.Note, clip(strings.TrimSpace(d.Note), 2000), func(action, prev string) bool {

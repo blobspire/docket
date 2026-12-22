@@ -542,11 +542,18 @@ func (s *Server) watchHelperStart(ctx context.Context, h store.Helper, now time.
 	if err != nil {
 		return // that's not the same as none
 	}
-	for _, st := range starts { // handed out again and again, never acknowledged: say so
-		if st.Name == h.Run && (st.Op == "start" || st.Op == "trust") && st.Status == "expired" && st.Error == store.NeverAcked {
-			s.failHelper(h, fmt.Sprintf("its %s on %s was handed out several times, but the laptop never confirmed it got it", map[string]string{"start": "start", "trust": "trust answer"}[st.Op], h.Machine))
-			return
+	// The run's start, or its latest trust answer (Try again answers again
+	// on the same run), handed out again and again and never acknowledged:
+	// say so.
+	var last store.Start
+	for _, st := range starts {
+		if st.Name == h.Run && (st.Op == "start" || st.Op == "trust") && (last.ID == "" || last.Op == "start" || st.Op == "trust" && st.ID > last.ID) {
+			last = st
 		}
+	}
+	if last.Status == "expired" && last.Error == store.NeverAcked {
+		s.failHelper(h, fmt.Sprintf("its %s on %s was handed out several times, but the laptop never confirmed it got it", map[string]string{"start": "start", "trust": "trust answer"}[last.Op], h.Machine))
+		return
 	}
 	for _, st := range starts {
 		if st.Op != "start" || st.Name != h.Run {
