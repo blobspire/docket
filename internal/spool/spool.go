@@ -192,8 +192,10 @@ func (s Spool) Export(w io.Writer, from Cursor, max int64) (Trailer, error) {
 		last := i == len(segs)-1
 		if partial > 0 {
 			if last || time.Since(info.ModTime()) < abandonAfter {
-				// A writer may still be finishing this line; resume here next time.
-				more = !last
+				// A writer may still be finishing this line; resume here next
+				// time. (Nothing written: another page now would be this one
+				// again.)
+				more = !last && written > 0
 				break
 			}
 			next.Off += partial // abandoned partial line from a crashed writer

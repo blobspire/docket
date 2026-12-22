@@ -22,9 +22,16 @@ var ideaOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}$`)
 // never collides with an earlier session.
 var runOK = regexp.MustCompile(`^(idea|help)-[a-z0-9]{8}(-[0-9]{1,6})?$`)
 
+// TmuxPath, when set, is the tmux docket runs (tests point it at one that
+// doesn't exist, so they never reach the machine's real tmux).
+var TmuxPath string
+
 // Tmux finds tmux even when PATH lacks it (launchd runs docket sync with
 // /usr/bin:/bin:/usr/sbin:/sbin; Homebrew puts tmux elsewhere).
 func Tmux() string {
+	if TmuxPath != "" {
+		return TmuxPath
+	}
 	if p, err := exec.LookPath("tmux"); err == nil {
 		return p
 	}

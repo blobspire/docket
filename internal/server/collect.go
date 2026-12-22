@@ -431,6 +431,7 @@ type SyncReply struct {
 	Context    *string            `json:"context,omitempty"`    // new ~/.docket/context.json, when it changed
 	Starts     []StartCmd         `json:"starts,omitempty"`     // sessions to start (or stop) there, for ideas
 	RemotesOK  bool               `json:"remotes_ok,omitempty"` // the server recorded the _remotes it was sent
+	AcksOK     bool               `json:"acks_ok,omitempty"`    // the server recorded the _acks it was sent
 }
 
 // StartCmd asks a push machine to start (or stop) a session docket can't
@@ -447,8 +448,19 @@ type StartCmd struct {
 }
 
 // Hashes is what a laptop already has: the hashes of its rules.md and
-// context.json. "-" means an older client that doesn't report them.
-type Hashes struct{ Rules, Context string }
+// context.json ("-": an older client that doesn't report them), and its
+// acknowledgements of what earlier syncs handed it (nil: an older client
+// that sends none).
+type Hashes struct {
+	Rules, Context string
+	Acks           *Acks
+}
+
+// Acks are the deliveries and starts a laptop received.
+type Acks struct {
+	Deliveries []string `json:"deliveries"`
+	Starts     []string `json:"starts"`
+}
 
 // Receive ingests a push machine's export (read from r) and its session
 // registry, and hands back the answers waiting for its sessions.
@@ -457,6 +469,7 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 	if !ok || m.Mode != "push" {
 		return SyncReply{}, fmt.Errorf("machine %q isn't configured with mode = \"push\"", machine)
 	}
+	began := time.Now().Unix()
 	evs, tr, err := parseExport(r)
 	if err != nil {
 		return SyncReply{}, err
@@ -468,9 +481,30 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 		s.applySessions(machine, sessionsJSON)
 	}
 	reply := SyncReply{Cursor: tr.Cursor}
+	acks := have.Acks != nil // a laptop that acknowledges what it receives
+	if acks {
+		if err := s.st.Acked(machine, have.Acks.Deliveries, have.Acks.Starts); err != nil {
+			return reply, err
+		}
+		reply.AcksOK = true
+		// Its last page: every acknowledgement and record it had is in, so
+		// what an earlier sync handed it and it doesn't have goes out again.
+		if !tr.More {
+			if _, _, err := s.st.Rehand(machine, began); err != nil {
+				s.log.Printf("%s: hand again: %v", machine, err)
+			}
+		}
+	}
 	pending, err := s.st.DueDeliveries() // one still held for an undo waits for the next sync
 	if err != nil {
 		return reply, err
+	}
+	// A laptop that acknowledges gets everything on its sync's last page,
+	// after what's handed again: in the order it was queued (a "marked done"
+	// handed again must not land after the "reopened" that took it back).
+	handOut := !(acks && tr.More)
+	if !handOut {
+		pending = nil
 	}
 	for _, d := range pending {
 		if d.Machine != machine {
@@ -514,23 +548,26 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 		// the SessionStart hook, which delivers what is waiting. (A question
 		// to an ended laptop session waits there too; its sheet says so.) It's
 		// claimed first, so two overlapping syncs can't both hand it out.
-		if sess.HasPlugin && s.st.ClaimDelivery(d.ID, d.Attempts, "mailbox") {
-			// It counts as sent from here: nothing hands it out again, even
-			// if this reply never reaches the machine (the deliverer leaves
-			// push machines to their syncs).
+		if sess.HasPlugin && s.st.ClaimDeliveryAck(d.ID, d.Attempts, "mailbox", acks) {
+			// It counts as sent from here. If this reply never reaches the
+			// machine, a later sync hands it out again when the machine
+			// acknowledges what it receives (an older docket doesn't: there,
+			// nothing does; the deliverer leaves push machines to their syncs).
 			reply.Deliveries = append(reply.Deliveries, mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet || neverWoken(sess)})
 		}
 	}
-	if starts, err := s.st.Starts(machine, "pending"); err == nil {
+	if starts, err := s.st.Starts(machine, "pending"); err == nil && handOut {
 		for _, st := range starts {
 			if st.Op == "stop" && s.st.StartPending(machine, st.Name) {
 				continue // it may still be starting that one: the stop goes with a later sync
 			}
-			if st.Op == "trust" && !s.trustStillWanted(st) {
-				s.st.ExpireStart(st.ID) // the idea was dismissed, saved or started afresh meanwhile
+			// The idea was dismissed, saved or started afresh meanwhile (a
+			// start handed out again after a lost reply can be that old).
+			if (st.Op == "trust" && !s.trustStillWanted(st)) || (st.Op == "start" && !s.startStillWanted(st)) {
+				s.st.ExpireStart(st.ID)
 				continue
 			}
-			if s.st.StartSent(st.ID) { // handed out once, even if two syncs overlap
+			if s.st.StartSentAck(st.ID, acks) { // handed out once, even if two syncs overlap
 				reply.Starts = append(reply.Starts, StartCmd{ID: st.ID, Op: st.Op, Name: st.Name, Cwd: st.Cwd, Idea: st.IdeaID, Prompt: st.Prompt, Args: st.Args})
 			}
 		}

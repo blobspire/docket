@@ -513,6 +513,9 @@ var added = []struct{ table, column, ddl string }{
 	{"deliveries", "withdrawn_by", "INTEGER NOT NULL DEFAULT 0"},
 	{"items", "agent_note", "TEXT NOT NULL DEFAULT ''"},
 	{"items", "agent_closed_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"deliveries", "ack_due", "INTEGER NOT NULL DEFAULT 0"},
+	{"starts", "ack_due", "INTEGER NOT NULL DEFAULT 0"},
+	{"starts", "hands", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(db *sql.DB) error {
@@ -1712,7 +1715,13 @@ func (s *Store) deliveries(where string, args ...any) ([]Delivery, error) {
 // read (pending, after attempts tries): two overlapping laptop syncs can't
 // both hand it out. It reports whether this call got it.
 func (s *Store) ClaimDelivery(id string, attempts int, method string) bool {
-	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, tried_at=?, attempts=attempts+1, error='' WHERE id=? AND status='pending' AND attempts=?`, method, now(), now(), id, attempts)
+	return s.ClaimDeliveryAck(id, attempts, method, false)
+}
+
+// ClaimDeliveryAck is ClaimDelivery for a laptop that acknowledges what it
+// receives (ackDue): until it does, the delivery may be handed out again.
+func (s *Store) ClaimDeliveryAck(id string, attempts int, method string, ackDue bool) bool {
+	res, err := s.DB.Exec(`UPDATE deliveries SET status='sent', method=?, sent_at=?, tried_at=?, attempts=attempts+1, error='', ack_due=? WHERE id=? AND status='pending' AND attempts=?`, method, now(), now(), ackDue, id, attempts)
 	if err != nil {
 		return false
 	}

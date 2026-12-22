@@ -221,3 +221,22 @@ func TestTail(t *testing.T) {
 		t.Fatalf("tail = %q", got)
 	}
 }
+
+// A recent partial line in an older segment holds the export back; once
+// nothing more can be sent past it, the trailer says so (review round 2 of
+// PR #43: a laptop's sync asked for 50 identical pages, and the server,
+// waiting for its last page, handed it nothing).
+func TestFreshPartialInOldSegmentEndsThePages(t *testing.T) {
+	s := Spool{Dir: t.TempDir()}
+	old := filepath.Join(s.Dir, "seg-2026010100.jsonl")
+	os.WriteFile(old, []byte(`{"id":"a"}`+"\n"+`{"id":"mid`), 0o600)
+	s.Append(rec{ID: "b"})
+	lines, tr := export(t, s, Cursor{}, 1<<20)
+	if len(lines) != 1 || !tr.More {
+		t.Fatalf("first page: %v more=%v", lines, tr.More)
+	}
+	lines, tr = export(t, s, cursor(t, tr), 1<<20)
+	if len(lines) != 0 || tr.More {
+		t.Fatalf("second page: %v more=%v, want nothing and no more", lines, tr.More)
+	}
+}

@@ -18,7 +18,12 @@ import (
 // The demo calls the docket binary in place of the claude CLI; here that
 // binary is the test itself.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "demo-model" {
+	// Never the machine's real tmux (Tmux() falls back to absolute paths).
+	sessions.TmuxPath = "/nonexistent/docket-test-tmux"
+
+	// demo-model: the demo's pretend agent. DOCKET_TEST_AS_DOCKET: the
+	// server's docket, behind sync_test.go's fake ssh.
+	if len(os.Args) > 1 && os.Args[1] == "demo-model" || os.Getenv("DOCKET_TEST_AS_DOCKET") == "1" {
 		os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(testguard.Main(m)) // no test runs the real claude, tmux, ssh or systemctl
@@ -250,6 +255,10 @@ func TestDemoStartsNoRealSession(t *testing.T) {
 			t.Fatalf("%s is %s (%v), not the demo's stand-in", name, p, err)
 		}
 	}
+	// (TestMain points tmux nowhere; here the demo's stand-in is the one found.)
+	was := sessions.TmuxPath
+	sessions.TmuxPath = ""
+	defer func() { sessions.TmuxPath = was }()
 	err := sessions.Start(sessions.StartOpts{Name: "help-aaaaaaaa-1", Cwd: dir, Idea: "help-aaaaaaaa", Prompt: "x", Home: dir})
 	if err == nil || !strings.Contains(err.Error(), "the demo starts no sessions") {
 		t.Fatalf("starting one: %v", err)
