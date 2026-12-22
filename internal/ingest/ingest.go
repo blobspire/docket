@@ -417,10 +417,11 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			return nil
 		}
 		// The human closed it first (they did it themselves, say): the
-		// agent's note is kept beside their close, which stands.
-		if (it.Status == "done" || it.Status == "dismissed") && strings.TrimSpace(d.Note) != "" && !answers {
-			if act, prev := s.ClosingDecision(it.ID); humanClosed(act, prev) {
-				return s.SetAgentNote(it.ID, clip(strings.TrimSpace(d.Note), 2000))
+		// agent's close (and note) is kept beside theirs, which stands. Undo
+		// of theirs leaves it closed by the agent.
+		if it.Status == "done" || it.Status == "dismissed" {
+			if act, prev := s.ClosingDecision(it.ID); !answers && humanClosed(act, prev) {
+				return s.SetAgentClose(it.ID, clip(strings.TrimSpace(d.Note), 2000))
 			}
 			return nil
 		}

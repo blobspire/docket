@@ -366,7 +366,7 @@ func TestSearchIndexGainsNextOnUpgrade(t *testing.T) {
 	}
 	s, _ = Open(path)
 	defer s.Close()
-	s.SetAgentNote("dk-p2", "raised it to forty")
+	s.SetAgentClose("dk-p2", "raised it to forty")
 	if hits, _ := s.Search("forty", 5); len(hits) != 1 {
 		t.Fatalf("searching an agent's note finds %v", hits)
 	}

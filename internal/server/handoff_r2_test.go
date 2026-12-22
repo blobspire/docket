@@ -171,11 +171,9 @@ func TestRound2StopResumesSessionThatEndedAfterClose(t *testing.T) {
 	}
 }
 
-// F6: undo after the agent closed. Cole presses Done on a delivered
-// hand-off; the agent, which had already finished, closes it with a note
-// (kept beside Cole's close). Cole undoes his Done: the item goes back to
-// waiting on the agent, the agent's note is wiped, and the agent is told to
-// carry on with work it already closed.
+// Undo after the agent closed. Cole presses Done on a delivered hand-off;
+// the agent, which had already finished, closes it with a note (kept beside
+// Cole's close). Cole undoes his Done: it stays closed, by the agent.
 func TestRound2UndoAfterAgentClosed(t *testing.T) {
 	e := newEnv(t, "")
 	liveSession(e, "s")
@@ -190,10 +188,15 @@ func TestRound2UndoAfterAgentClosed(t *testing.T) {
 	if it, _, _ := e.s.st.GetItem(id); it.AgentNote == "" {
 		t.Fatalf("agent note not kept: %+v", it)
 	}
+	// The undo takes back Cole's close, and leaves the agent's: closed by
+	// the agent, with its note, and nothing sent.
 	err := e.s.Decide(id, Action{Kind: "undo"})
 	it, _, _ := e.s.st.GetItem(id)
-	if err == nil || it.Status != "done" || it.AgentNote == "" || len(deliveriesOf(t, e, id, "note", "")) != 0 {
-		t.Errorf("undo of Cole's Done after the agent closed it: err %v, status %s, agent note %q", err, it.Status, it.AgentNote)
+	if err != nil || it.Status != "done" || it.Resolution != "restarted it and checked the logs" || len(deliveriesOf(t, e, id, "note", "")) != 0 || len(deliveriesOf(t, e, id, "answer", "pending")) != 0 {
+		t.Errorf("undo of Cole's Done after the agent closed it: err %v, status %s, resolution %q", err, it.Status, it.Resolution)
+	}
+	if got := closedHowOf(e, id); got != "You handed it back; the agent closed it: restarted it and checked the logs" {
+		t.Errorf("ClosedHow = %q", got)
 	}
 	// Undoing a stash of it since is still fine.
 	e.s.Decide(id, Action{Kind: "stash"})

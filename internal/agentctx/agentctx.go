@@ -475,7 +475,7 @@ func (c Context) Merged(o Overlay) Context {
 	})
 	live := func(key, project string) *entry {
 		for _, e := range entries {
-			if !e.gone && key != "" && e.Key == key && e.Project == project {
+			if !e.gone && key != "" && e.Key == key && firstNonEmpty(e.KeyProject, e.Project) == project { // as the server merges: by its key
 				return e
 			}
 		}
@@ -506,7 +506,7 @@ func (c Context) Merged(o Overlay) Context {
 			}
 			if x.ID != "" {
 				e.gone = slices.Contains(e.ids, x.ID)
-			} else if x.Key != "" && x.Key == e.Key && (x.Project == "" || x.Project == e.Project) {
+			} else if x.Key != "" && x.Key == e.Key && (x.Project == "" || x.Project == firstNonEmpty(e.KeyProject, e.Project)) {
 				// One the server made after this closing (filed again from
 				// elsewhere) isn't the one it closed.
 				e.gone = e.local || e.CreatedAt < x.At

@@ -686,7 +686,7 @@ func (s *Store) Reopen(id string) error {
 		return err
 	}
 	t := now()
-	if _, err := tx.Exec(`UPDATE items SET status='open', resolution='', agent_note='', resolved_at=NULL, expires_at=0, stashed_at=0, updated_at=? WHERE id=?`, t, id); err != nil {
+	if _, err := tx.Exec(`UPDATE items SET status='open', resolution='', agent_note='', agent_closed_at=0, resolved_at=NULL, expires_at=0, stashed_at=0, updated_at=? WHERE id=?`, t, id); err != nil {
 		if isDedupeConflict(err) {
 			return errors.New("can't reopen: an open item with the same key has been filed since")
 		}
