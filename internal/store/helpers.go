@@ -471,3 +471,50 @@ func (s *Store) FailHelper(h Helper, why string) bool {
 func (s *Store) UnseenRuns(after int64) []Run {
 	return s.runs(`WHERE state='up' AND session_id='' AND name IN (SELECT run FROM helpers WHERE status='failed' AND updated_at < ?)`, now()-after)
 }
+
+// HelpTrustKey holds, for a helper's run that failed waiting on Claude's
+// trust question, the folder Claude asked about.
+const HelpTrustKey = "help:trust:"
+
+// TrustBlocked is the folder a helper's current run waits to have trusted,
+// or "": only while the helper failed on it and the run is still up and
+// hasn't reported in.
+func (s *Store) TrustBlocked(h Helper) string {
+	if h.Status != HelpFailed || h.Run == "" || h.SessionID != "" {
+		return ""
+	}
+	if r, ok := s.GetRun(h.Run); !ok || r.State != "up" || r.SessionID != "" {
+		return ""
+	}
+	return s.Get(HelpTrustKey + h.Run)
+}
+
+// ResumeStart puts a helper that failed waiting on the trust question back
+// to starting on the same run, with the questions that failed with it (h is
+// the helper as it failed), once the question has been answered. It reports whether it did: not if the helper has moved
+// on from that run.
+func (s *Store) ResumeStart(h Helper) bool {
+	did := false
+	err := s.inTx(func(tx *sql.Tx) error {
+		t := now()
+		res, err := tx.Exec(`UPDATE helpers SET status='starting', error='', started_at=?, tries=0, reset_at=?, updated_at=?
+			WHERE id=? AND status='failed' AND run=? AND session_id=''`, t, t, t, h.ID, h.Run)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		did = true
+		// What failed with it: those it was started with wait for it as
+		// before, and those asked since go to it once it's running.
+		_, err = tx.Exec(`UPDATE talk SET status=CASE WHEN run=? AND delivery_id='' THEN 'sent' ELSE 'waiting' END, run=CASE WHEN run=? AND delivery_id='' THEN run ELSE '' END,
+			error='', delivery_id='', seen_at=0 WHERE via=? AND who='you' AND status='failed' AND error=?`, h.Run, h.Run, h.ID, h.Error)
+		return err
+	})
+	if err != nil || !did {
+		return false
+	}
+	s.bumpTalk()
+	return true
+}

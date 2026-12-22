@@ -535,7 +535,7 @@ func TestAReadErrorIsntNothing(t *testing.T) {
 	}
 	before := onlyHelper(t, e, "dk-readerr1")
 	st.DB.Exec(`ALTER TABLE starts RENAME TO starts_away`)
-	e.s.watchHelpers()
+	e.s.watchHelpers(e.ctx)
 	st.DB.Exec(`ALTER TABLE starts_away RENAME TO starts`)
 	if h := onlyHelper(t, e, "dk-readerr1"); h.Run != before.Run || h.Status != store.HelpStarting {
 		t.Fatalf("the laptop has its start, and docket took it back: %+v", h)
@@ -600,5 +600,39 @@ func TestOldQuestionsAreUpgraded(t *testing.T) {
 	}
 	if st := st.TalkStates()[item]; st.Failed {
 		t.Error("an old question that's over is shown as news")
+	}
+}
+
+// A new agent that has answered everything it was asked isn't nudged on
+// after a usage limit stops it, nor filed as stuck: there's nothing for it to
+// carry on with. One that still has a question is.
+func TestUsageLimitLeavesAnAgentThatAnsweredEverything(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		for _, nudges := range []int64{0, maxLimitNudges} {
+			t.Run(fmt.Sprintf("open=%v,nudges=%d", open, nudges), func(t *testing.T) {
+				e := newEnv(t, askCfg)
+				st := e.s.st
+				e.captureStarts()
+				st.SetDir("box", t.TempDir(), "site")
+				st.UpsertItem(store.Item{ID: "dk-limhelp1", Kind: "issue", Source: "cli", Title: "x", Project: "site"})
+				mustAsk(t, e, "dk-limhelp1", "Q1", askNew)
+				e.s.helpTick(e.ctx)
+				h := onlyHelper(t, e, "dk-limhelp1")
+				e.reportIn(t, h, "sid-limhelp1")
+				e.got(t, "dk-limhelp1", "sid-limhelp1")
+				if !open {
+					e.says(t, "box", "sid-limhelp1", "dk-limhelp1", "The answer.", map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run})
+				}
+				now := time.Now()
+				st.PatchSession("sid-limhelp1", store.SessionPatch{State: store.Str("waiting"), WaitingFor: store.Str("error: rate_limit"), HasPlugin: store.Bool(true),
+					LimitHitAt: store.Int(now.Add(-3 * time.Hour).Unix()), LimitResetsAt: store.Int(now.Add(-time.Hour).Unix()), LimitNudges: store.Int(nudges)})
+				e.s.watchLimits(now)
+				nudged := len(limitDeliveries(t, st, "sid-limhelp1")) > 0
+				_, stuck := st.ActiveByKey("limit:sid-limhelp1")
+				if open != (nudged || stuck) || nudged && stuck {
+					t.Fatalf("nudged %v, filed as stuck %v", nudged, stuck)
+				}
+			})
+		}
 	}
 }

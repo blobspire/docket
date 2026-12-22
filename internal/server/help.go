@@ -386,6 +386,10 @@ func (s *Server) RetryAsk(itemID, questionID string) error {
 	default:
 		return errors.New("ask it again instead")
 	}
+	// Waiting on Claude's trust question: Try again says yes to it.
+	if h, ok, _ := s.st.GetHelper(q.Via); ok && h.Error == q.Error && s.st.TrustBlocked(h) != "" {
+		return s.trustHelper(h)
+	}
 	if !s.st.RetryQuestion(q.ID) {
 		return errors.New("it's already being tried again")
 	}
@@ -412,7 +416,7 @@ func (s *Server) helpTick(ctx context.Context) {
 	s.st.SweepQuestions(int64(askDay.Seconds()), int64(askWeek.Seconds()))
 	s.stopUnseenRuns()
 	s.sendToHelpers()
-	s.watchHelpers()
+	s.watchHelpers(ctx)
 	s.stopRuns(ctx)
 	s.placeHelpers(ctx)
 }
@@ -507,7 +511,7 @@ func (s *Server) failHelper(h store.Helper, why string) {
 
 // watchHelpers notices starts that failed, sessions that ended or went quiet
 // without answering, and quiet ones with nothing left to do.
-func (s *Server) watchHelpers() {
+func (s *Server) watchHelpers(ctx context.Context) {
 	hs, err := s.st.Helpers(store.HelpStarting, store.HelpRunning)
 	if err != nil {
 		return
@@ -515,17 +519,20 @@ func (s *Server) watchHelpers() {
 	now := time.Now()
 	for _, h := range hs {
 		if h.Status == store.HelpStarting {
-			s.watchHelperStart(h, now)
+			s.watchHelperStart(ctx, h, now)
 		} else {
 			s.watchHelperRun(h, now)
 		}
 	}
 }
 
-func (s *Server) watchHelperStart(h store.Helper, now time.Time) {
+func (s *Server) watchHelperStart(ctx context.Context, h store.Helper, now time.Time) {
 	took := now.Sub(time.Unix(h.StartedAt, 0))
 	quiet := fmt.Sprintf("its session on %s never reported in (check `tmux attach -t %s` there)", h.Machine, h.Run)
 	if m, _ := s.cfg.Machine(h.Machine); m.Mode != "push" {
+		if took >= trustCheckAfter && s.helperAtTrust(ctx, m, h) {
+			return // waits for the human to trust its folder (a laptop says so when it syncs)
+		}
 		if took > helpStartWithin {
 			s.failHelper(h, quiet)
 		}

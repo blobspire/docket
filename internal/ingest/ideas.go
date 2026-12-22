@@ -193,7 +193,8 @@ func sessionStopped(s *store.Store, r record.Record) error {
 
 // sessionTrusted applies a push machine's report on answering Claude's
 // folder-trust question for the human. If the answer didn't take, the idea
-// says why, and Trust the folder is offered again.
+// says why, and Trust the folder is offered again (a new agent's question
+// says why, and Try again answers again).
 func sessionTrusted(s *store.Store, r record.Record) error {
 	var p struct {
 		StartID string `json:"start_id"`
@@ -207,6 +208,17 @@ func sessionTrusted(s *store.Store, r record.Record) error {
 	st, changed, err := s.StartResult(p.StartID, p.OK, clip(p.Error, 500))
 	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "trust" {
 		return err
+	}
+	if store.IsHelper(st.IdeaID) { // a new agent's run: it fails again, saying why
+		h, ok, err := s.GetHelper(st.IdeaID)
+		if err != nil || !ok || h.Run != st.Name || h.Status != store.HelpStarting || h.SessionID != "" {
+			return err
+		}
+		if sessions.Gone(p.Error) {
+			s.Set(store.HelpTrustKey+h.Run, "") // nothing left to answer: Try again starts afresh
+		}
+		s.FailHelper(h, "Couldn't answer Claude's trust question on "+st.Machine+": "+clip(p.Error, 300))
+		return nil
 	}
 	_, err = s.EditIdea(st.IdeaID, func(i *store.Idea) error {
 		if i.SessionName == st.Name && i.SessionID == "" && (i.Status == store.IdeaStarting || i.Status == store.IdeaFailed) {

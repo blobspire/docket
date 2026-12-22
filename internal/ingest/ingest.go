@@ -335,7 +335,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		_ = json.Unmarshal(r.Payload, &a)
 		it, ok, _ := s.ResolveItem(a.ItemID)
-		if !ok || (shared && it.Machine != r.Machine) {
+		// A shared machine adds only to its own items, apart from the
+		// answers of the agent docket started there for an item.
+		onlyAnswer := ok && shared && it.Machine != r.Machine
+		if !ok || onlyAnswer && !helpsWith(s, r, it) {
 			return nil
 		}
 		if shared {
@@ -354,7 +357,7 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if a.Text != "" {
 			text := clip(a.Text, 20000)
 			answered, _, err := answer(s, it, e.ID, sid, r, text)
-			if err == nil && !answered {
+			if err == nil && !answered { // (the agent docket started for it has always answered)
 				err = s.AppendToItem(it.ID, text)
 			}
 			return err
@@ -419,7 +422,13 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 			}
 		}
 		if shared && it.Machine != r.Machine {
-			return nil // a shared machine closes only its own items
+			// A shared machine closes only its own items. The agent docket
+			// started there for one can answer with the note, though.
+			if ok && helpsWith(s, r, it) {
+				_, _, err := answer(s, it, e.ID, sid, r, clip(d.Note, 20000))
+				return err
+			}
+			return nil
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
@@ -1054,6 +1063,17 @@ func answer(s *store.Store, it store.Item, id, sid string, r record.Record, text
 func ownRun(s *store.Store, r record.Record) (store.Run, bool) {
 	run, ok := s.GetRun(r.Env["DOCKET_RUN"])
 	return run, ok && run.Machine == r.Machine && run.HelperID == r.Env["DOCKET_HELP"]
+}
+
+// helpsWith reports whether r comes from the agent docket started on r's
+// machine, by its run there, for item it.
+func helpsWith(s *store.Store, r record.Record, it store.Item) bool {
+	run, ok := ownRun(s, r)
+	if !ok {
+		return false
+	}
+	h, ok, _ := s.GetHelper(run.HelperID)
+	return ok && h.ItemID == it.ID
 }
 
 // helperFrom is the helper a session is, or "": by the run docket started it

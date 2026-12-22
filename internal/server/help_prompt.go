@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"github.com/blobspire/docket/internal/agentctx"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ func (s *Server) helpPrompt(it store.Item, h store.Helper, sp spot, talk, now []
 		fmt.Fprintf(&b, "- **Last changed:** %s\n", time.Unix(it.UpdatedAt, 0).In(s.cfg.loc).Format("Mon Jan 2 15:04"))
 	}
 	fmt.Fprintf(&b, "\nBEGIN ITEM %s\n", nonce)
-	for _, f := range [][2]string{{"Title", it.Title}, {"Project", projectName(it)}, {"Filed by", s.filedBy(it)}, {"Component", it.Component}, {"Urgency", it.Urgency}, {"Due", it.Due}, {"Place (needs a person there)", it.Place}, {"Blocks", it.Blocks},
+	for _, f := range [][2]string{{"Title", it.Title}, {"Project", projectName(it)}, {"Filed by", s.filedBy(it, sp.m)}, {"Component", it.Component}, {"Urgency", it.Urgency}, {"Due", it.Due}, {"Place (needs a person there)", it.Place}, {"Blocks", it.Blocks},
 		{"Options", strings.Join(it.Options, " | ")}, {"Recommended", it.Recommend}, {"Next", it.Next}, {"Record (where the full version lives)", it.Record}, {"How it closed", it.Resolution}} {
 		if strings.TrimSpace(f[1]) != "" {
 			fmt.Fprintf(&b, "%s: %s\n", f[0], clean(oneLine(f[1], 600)))
@@ -178,7 +179,7 @@ func itemStage(it store.Item, person string) string {
 }
 
 // filedBy says who filed an item.
-func (s *Server) filedBy(it store.Item) string {
+func (s *Server) filedBy(it store.Item, on Machine) string {
 	switch {
 	case it.Source == ingest.SrcFailure:
 		return "docket, when Claude Code on " + it.Machine + " reported it"
@@ -188,14 +189,20 @@ func (s *Server) filedBy(it store.Item) string {
 		return "an agent (docket doesn't know which)"
 	}
 	sess, _, _ := s.st.GetSession(it.SessionID)
+	// On a shared machine, a session on another of yours goes by its [ref]
+	// and without its folder, as in that machine's context.json.
+	away := on.Shared && it.Machine != on.Name
 	who := "another agent: session " + it.SessionID
+	if away {
+		who = "another agent: session [" + agentctx.RefOf(it.SessionID) + "]"
+	}
 	if sess.Name != "" {
 		who += " (" + oneLine(sess.Name, 80) + ")"
 	}
 	if it.Machine != "" {
 		who += " on " + it.Machine
 	}
-	if dir := firstNonEmptyStr(it.Cwd, sess.Cwd); dir != "" {
+	if dir := firstNonEmptyStr(it.Cwd, sess.Cwd); dir != "" && !away {
 		who += " in " + oneLine(dir, 300)
 	}
 	return who + ". It doesn't see this conversation"

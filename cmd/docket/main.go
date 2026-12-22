@@ -115,7 +115,7 @@ Used by the server and the plugin:
   docket statusline [-- <your statusline command>]   record quota as Claude Code renders its status line
   docket session send --pane <%id> [--check] | resume --id <id> --cwd <dir> --name <name> [--idea <id>] [-- <claude flags>]
   docket session start --name <n> --cwd <dir> [--lead <l>] [--idea <id>] [--resume <id>] [-- <claude flags>]
-  docket session stop --name <idea-id>
+  docket session stop --name <run> [--if-idle <session id>] | peek --name <run> | trust --name <run> --cwd <dir>
   docket hook <Event>
   docket version
 `
@@ -407,7 +407,7 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		}
 		return sessions.Stop(*name)
 	case "peek":
-		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
+		name := fs.String("name", "", "tmux session name (only idea-… and help-… sessions)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -417,7 +417,7 @@ func sessionCmd(args []string, stdin io.Reader) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(p)
 	case "trust":
-		name := fs.String("name", "", "tmux session name (only idea-… sessions)")
+		name := fs.String("name", "", "tmux session name (only idea-… and help-… sessions)")
 		cwd := fs.String("cwd", "", "the folder docket started it in; Claude must be asking about this one")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
