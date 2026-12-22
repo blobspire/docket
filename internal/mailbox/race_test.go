@@ -92,3 +92,30 @@ func TestLockFiles(t *testing.T) {
 		t.Fatal("an old unheld lock wasn't collected")
 	}
 }
+
+// GC empties a claimed delivery after age but remembers it for Remember:
+// handed out again long after (its item reopened), it isn't put back
+// (review round 4 of PR #43).
+func TestGCRemembersWhatWasDelivered(t *testing.T) {
+	b := Box{Dir: t.TempDir()}
+	d := Delivery{ID: "d1", SessionID: "s1", Nonce: "n", Text: "the answer"}
+	b.Put(d)
+	b.Claim("s1")
+	p := filepath.Join(b.claimed("s1"), "d1.json")
+	week := time.Now().Add(-8 * 24 * time.Hour)
+	os.Chtimes(p, week, week)
+	b.GC(7 * 24 * time.Hour)
+	if info, err := os.Stat(p); err != nil || info.Size() != 0 {
+		t.Fatalf("after a week: %v %v", info, err)
+	}
+	b.Put(d)
+	if b.Pending("s1") {
+		t.Fatal("put back after its claimed copy was emptied")
+	}
+	long := time.Now().Add(-Remember - time.Hour)
+	os.Chtimes(p, long, long)
+	b.GC(7 * 24 * time.Hour)
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("remembered past Remember")
+	}
+}

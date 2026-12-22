@@ -251,7 +251,13 @@ func Text(ds []Delivery) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// GC deletes claimed deliveries older than age.
+// Remember is how long a claimed delivery is remembered (as an empty file
+// once GC has emptied it): a laptop's sync may hand one out again long
+// after (its item closed and reopened), and Put must still know it.
+const Remember = 180 * 24 * time.Hour
+
+// GC empties claimed deliveries older than age, and deletes what's been
+// remembered for Remember.
 func (b Box) GC(age time.Duration) {
 	root := filepath.Join(b.Dir, "claimed")
 	sessions, _ := os.ReadDir(root)
@@ -259,8 +265,16 @@ func (b Box) GC(age time.Duration) {
 		dir := filepath.Join(root, s.Name())
 		files, _ := os.ReadDir(dir)
 		for _, f := range files {
-			if info, err := f.Info(); err == nil && time.Since(info.ModTime()) > age {
-				os.Remove(filepath.Join(dir, f.Name()))
+			info, err := f.Info()
+			if err != nil {
+				continue
+			}
+			p := filepath.Join(dir, f.Name())
+			switch {
+			case info.Size() > 0 && time.Since(info.ModTime()) > age:
+				os.Truncate(p, 0) // its text goes; that it was delivered stays
+			case info.Size() == 0 && time.Since(info.ModTime()) > Remember:
+				os.Remove(p)
 			}
 		}
 		os.Remove(dir) // only succeeds when empty
@@ -295,6 +309,13 @@ func (b Box) dropLock(sid string) {
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	if _, err := os.Stat(b.inbox(sid)); err == nil {
 		return // put since
+	}
+	// Another GC removed it meanwhile, and the file there now is someone
+	// else's.
+	if held, err := f.Stat(); err != nil {
+		return
+	} else if now, err := os.Stat(p); err != nil || !os.SameFile(held, now) {
+		return
 	}
 	os.Remove(p)
 }

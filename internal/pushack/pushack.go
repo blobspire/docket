@@ -21,9 +21,11 @@ import (
 // (an older server never does), and how long a start is remembered as run.
 const Keep = 7 * 24 * time.Hour
 
-// KeepGot is how long a delivery is remembered as received here: longer
-// than the mailbox keeps its claimed copy (a week), so one handed out again
-// however late (say its item was closed and reopened since) lands once.
+// KeepGot is how long a delivery is remembered as received here, past the
+// week the mailbox keeps its claimed copy's text: one handed out again
+// within it (its item closed and reopened since, say) lands once. (The
+// mailbox also remembers a claimed delivery as long, in case this file is
+// lost.)
 const KeepGot = 180 * 24 * time.Hour
 
 // State is ~/.docket/state/acks.json: ids, each with when it was received.
