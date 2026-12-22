@@ -279,3 +279,143 @@ func TestTryAgainThatIsntATrustAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A trust answer that took, on a session that then never reports in (it's on
+// some other screen): Try again starts a new session, as ever.
+func TestTryAgainAfterATrustAnswerThatTook(t *testing.T) {
+	ntfy, _ := fakeNtfy(t)
+	e := newEnv(t, trustCfg(ntfy.URL))
+	st := e.s.st
+	got := e.captureStarts()
+	screen := map[string]sessions.Peek{}
+	e.s.peekFn = func(ctx context.Context, m Machine, name string) (sessions.Peek, error) { return screen[name], nil }
+	trusted := 0
+	e.s.trustFn = func(ctx context.Context, m Machine, name, dir string) error { trusted++; return nil }
+	st.UpsertItem(store.Item{ID: "dk-zz8tr001", Kind: "issue", Source: "cli", Title: "x", Project: "newproj"})
+	mustAsk(t, e, "dk-zz8tr001", "What is this?", askNew)
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-zz8tr001")
+	screen[h.Run] = sessions.Peek{State: "trust", Dir: h.Dir}
+	startedAgo(e, h, time.Minute)
+	e.s.helpTick(e.ctx)
+	q := qByText(t, e, "dk-zz8tr001", "What is this?")
+	if err := e.s.Decide("dk-zz8tr001", Action{Kind: "ask-retry", To: q.ID}); err != nil || trusted != 1 {
+		t.Fatalf("first Try again: %v trusted %d", err, trusted)
+	}
+	// Past the question, but it never reports in.
+	screen[h.Run] = sessions.Peek{State: "running"}
+	startedAgo(e, h, helpStartWithin+time.Minute)
+	e.s.helpTick(e.ctx)
+	f := onlyHelper(t, e, "dk-zz8tr001")
+	q = qByText(t, e, "dk-zz8tr001", "What is this?")
+	if f.Status != store.HelpFailed {
+		t.Fatalf("setup: %+v", f)
+	}
+	for i := 0; i < 3; i++ {
+		q = qByText(t, e, "dk-zz8tr001", "What is this?")
+		if err := e.s.Decide("dk-zz8tr001", Action{Kind: "ask-retry", To: q.ID}); err != nil {
+			t.Fatal(err)
+		}
+		e.s.helpTick(e.ctx)
+		now := onlyHelper(t, e, "dk-zz8tr001")
+		startedAgo(e, now, helpStartWithin+time.Minute)
+		e.s.helpTick(e.ctx)
+	}
+	if len(*got) < 2 || trusted != 1 {
+		t.Fatalf("Try again never started a new session: %d starts, trust answered %d times on the same run", len(*got), trusted)
+	}
+}
+
+// A stop decided between Try again's check and its claim (stopUnseenRuns, a
+// day on): the helper isn't put back to starting on a run being stopped.
+func TestTryAgainDoesntResumeAStoppingRun(t *testing.T) {
+	ntfy, _ := fakeNtfy(t)
+	e := newEnv(t, trustCfg(ntfy.URL))
+	st := e.s.st
+	e.captureStarts()
+	e.s.peekFn = func(ctx context.Context, m Machine, name string) (sessions.Peek, error) {
+		return sessions.Peek{State: "trust", Dir: "/w"}, nil
+	}
+	st.UpsertItem(store.Item{ID: "dk-zz8tr003", Kind: "issue", Source: "cli", Title: "x", Project: "newproj"})
+	mustAsk(t, e, "dk-zz8tr003", "What?", askNew)
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-zz8tr003")
+	startedAgo(e, h, time.Minute)
+	e.s.helpTick(e.ctx)
+	f := onlyHelper(t, e, "dk-zz8tr003")
+	if st.TrustBlocked(f) == "" {
+		t.Fatal("setup")
+	}
+	st.StopRun(f.Run, false) // e.g. stopUnseenRuns, between the check and the claim
+	ok := st.ResumeStart(f)
+	if ok {
+		t.Fatalf("helper put back to starting on a run docket is stopping")
+	}
+}
+
+// How a laptop's trust answer for a new agent ends: it took (a later Try
+// again starts afresh if the session still never reports in), the session
+// was gone (Try again starts afresh), or the session reported in before the
+// answer was handed out (it isn't).
+func TestANewAgentsTrustAnswerOnALaptopEnds(t *testing.T) {
+	for _, how := range []string{"took", "gone", "reported-in"} {
+		t.Run(how, func(t *testing.T) {
+			ntfy, _ := fakeNtfy(t)
+			e := newEnv(t, trustCfg(ntfy.URL))
+			st := e.s.st
+			e.captureStarts()
+			st.LearnDir("mac", "/Users/c/app", "app", true)
+			wake(e, "mac")
+			st.UpsertItem(store.Item{ID: "dk-trust0005", Kind: "issue", Source: "cli", Title: "x", Project: "app"})
+			mustAsk(t, e, "dk-trust0005", "What is this?", askNew)
+			e.s.helpTick(e.ctx)
+			h := onlyHelper(t, e, "dk-trust0005")
+			starts, _ := st.Starts("mac", "pending")
+			for _, s := range starts {
+				st.StartSent(s.ID)
+				st.StartResult(s.ID, true, "")
+			}
+			e.s.ApplyTrustBlocked("mac", map[string]string{h.Run: "/Users/c/app"})
+			q := qByText(t, e, "dk-trust0005", "What is this?")
+			if err := e.s.Decide("dk-trust0005", Action{Kind: "ask-retry", To: q.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if how == "reported-in" {
+				if err := st.RunSeen(h.ID, "sid-trust0005", "mac", h.Run); err != nil {
+					t.Fatal(err)
+				}
+				if r := syncMac(t, e, nil); len(r.Starts) != 0 {
+					t.Fatalf("handed out %+v", r.Starts)
+				}
+				return
+			}
+			r := syncMac(t, e, nil)
+			if len(r.Starts) != 1 || r.Starts[0].Op != "trust" {
+				t.Fatalf("handed out %+v", r.Starts)
+			}
+			res := `{"start_id":"` + r.Starts[0].ID + `","ok":true}`
+			if how == "gone" {
+				res = `{"start_id":"` + r.Starts[0].ID + `","ok":false,"error":"` + sessions.GoneMsg + `"}`
+			}
+			e.sendFrom(t, "mac", record.Record{Event: "session.trusted", Payload: json.RawMessage(res)})
+			if how == "took" {
+				// It never reports in after all.
+				st.DB.Exec(`UPDATE helpers SET status='failed', error='its session on mac never reported in' WHERE id=?`, h.ID)
+				st.DB.Exec(`UPDATE talk SET status='failed', error='its session on mac never reported in' WHERE via=?`, h.ID)
+			}
+			f := onlyHelper(t, e, "dk-trust0005")
+			if f.Status != store.HelpFailed || st.TrustBlocked(f) != "" {
+				t.Fatalf("after the answer: %+v, waits on %q", f, st.TrustBlocked(f))
+			}
+			q = qByText(t, e, "dk-trust0005", "What is this?")
+			if err := e.s.Decide("dk-trust0005", Action{Kind: "ask-retry", To: q.ID}); err != nil {
+				t.Fatal(err)
+			}
+			wake(e, "mac")
+			e.s.helpTick(e.ctx)
+			if now := onlyHelper(t, e, "dk-trust0005"); now.Run == h.Run {
+				t.Fatalf("Try again didn't start afresh: %+v", now)
+			}
+		})
+	}
+}

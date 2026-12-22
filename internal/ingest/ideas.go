@@ -206,8 +206,16 @@ func sessionTrusted(s *store.Store, r record.Record) error {
 		return nil
 	}
 	st, changed, err := s.StartResult(p.StartID, p.OK, clip(p.Error, 500))
-	if err != nil || !changed || p.OK || st.IdeaID == "" || st.Op != "trust" {
+	if err != nil || !changed || st.IdeaID == "" || st.Op != "trust" {
 		return err
+	}
+	if store.IsHelper(st.IdeaID) && p.OK {
+		// Answered: if it still never reports in, Try again starts afresh.
+		s.Set(store.HelpTrustKey+st.Name, "")
+		return nil
+	}
+	if p.OK {
+		return nil
 	}
 	if store.IsHelper(st.IdeaID) { // a new agent's run: it fails again, saying why
 		h, ok, err := s.GetHelper(st.IdeaID)

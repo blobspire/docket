@@ -458,3 +458,181 @@ func TestATakenEmailIdeaIsntBuiltBesideItsAgent(t *testing.T) {
 		t.Fatalf("docket built it beside its agent: %v", l)
 	}
 }
+
+// Undo of a stash or close puts back only what it put away. A build you
+// called off on the Ideas page first stays called off (and saved).
+func TestUndoingAPutAwayAfterTheIdeasPage(t *testing.T) {
+	for _, c := range []struct{ page, item string }{{"save", "stash"}, {"save", "done"}, {"save", "dismiss"}} {
+		t.Run(c.page+"-"+c.item, func(t *testing.T) {
+			e, live, _, idea, item, _ := emailBuild(t, "box")
+			// The build looks failed (the Ideas page only puts away one that isn't running).
+			e.s.st.EditIdea(idea, func(x *store.Idea) error {
+				x.Status, x.Error = store.IdeaFailed, "the session didn't report in"
+				return nil
+			})
+			i, _, _ := e.s.st.GetIdea(idea)
+			if err := e.s.doIdeaAct(e.ctx, i, c.page); err != nil {
+				t.Fatal(err)
+			}
+			if l := liveSessions(live); len(l) != 0 {
+				t.Fatalf("not called off: %v", l)
+			}
+			if err := e.s.Decide(item, Action{Kind: c.item}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				e.s.startEmailBuilds()
+				e.s.placeIdeas(e.ctx)
+			}
+			now := mustIdea(t, e, idea)
+			if l := liveSessions(live); len(l) != 0 || now.Status != store.IdeaSaved {
+				t.Fatalf("a build the human called off on the Ideas page was started again: live %v, idea %s", l, now.Status)
+			}
+		})
+	}
+}
+
+// An agent of yours took up the email's idea, so Build it on docket's
+// proposal builds nothing beside it. A stash takes the idea from that agent
+// (which carries on), and its Undo still doesn't build beside it.
+func TestUndoingAStashDoesntBuildBesideAnAgent(t *testing.T) {
+	live, _ := fakeBins(t)
+	e, _, th := workEnv(t, true)
+	st := e.s.st
+	st.SetDir("box", t.TempDir(), "woodside")
+	idea, _ := st.ThreadIdea(th.ID)
+	i, _, _ := st.GetIdea(idea)
+	e.sendFrom(t, "box", record.Record{Event: "SessionStart", SessionID: "sid-taker01", Cwd: "/w", Env: map[string]string{"DOCKET_IDEA": idea}})
+	if i, _, _ = st.GetIdea(idea); i.SessionID != "sid-taker01" || i.Status != store.IdeaProposed {
+		t.Fatalf("setup: %+v", i)
+	}
+	e.s.hold = 0
+	if err := e.s.Decide(i.ItemID, Action{Kind: "choose", Option: 0}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.s.startEmailBuilds()
+		e.s.placeIdeas(e.ctx)
+	}
+	if l := liveSessions(live); len(l) != 0 {
+		t.Fatalf("setup: built beside its agent: %v", l)
+	}
+	if err := e.s.Decide(i.ItemID, Action{Kind: "stash"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Decide(i.ItemID, Action{Kind: "undo"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.s.startEmailBuilds()
+		e.s.placeIdeas(e.ctx)
+	}
+	if l := liveSessions(live); len(l) != 0 {
+		t.Fatalf("docket built it beside the agent that took it up, after stash+undo: %v", l)
+	}
+}
+
+func mustIdea(t *testing.T, e *env, id string) store.Idea {
+	t.Helper()
+	i, ok, err := e.s.st.GetIdea(id)
+	if !ok || err != nil {
+		t.Fatalf("no idea %s: %v", id, err)
+	}
+	return i
+}
+
+// What else an Undo of a stash or close brings back: a failed build stays
+// failed (Try again is yours), and a stash after an unstash brings back
+// what that second stash put away, not the first.
+func TestUndoingAPutAwayBringsBackWhatItWas(t *testing.T) {
+	t.Run("failed", func(t *testing.T) {
+		e, live, _, idea, item, _ := emailBuild(t, "box")
+		e.s.st.EditIdea(idea, func(x *store.Idea) error { x.Status, x.Error = store.IdeaFailed, "it stopped"; return nil })
+		for _, k := range []string{"stash", "undo"} {
+			if err := e.s.Decide(item, Action{Kind: k}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		if now := mustIdea(t, e, idea); now.Status != store.IdeaFailed || len(liveSessions(live)) != 0 {
+			t.Fatalf("idea %s, live %v", now.Status, liveSessions(live))
+		}
+	})
+	// Each Undo in turn: the build comes back with the stash's.
+	t.Run("stash-unstash-undo-undo", func(t *testing.T) {
+		e, live, _, idea, item, ev := emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		for _, k := range []string{"stash", "unstash", "undo", "undo"} {
+			if err := e.s.Decide(item, Action{Kind: k}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		if now := mustIdea(t, e, idea); now.Status != store.IdeaStarting || len(liveSessions(live)) != 1 {
+			t.Fatalf("idea %s, live %v", now.Status, liveSessions(live))
+		}
+	})
+	// A close while it's stashed: its Undo leaves it saved, as the stash did.
+	t.Run("stash-done-undo", func(t *testing.T) {
+		e, live, _, idea, item, ev := emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		for _, k := range []string{"stash", "done", "undo"} {
+			if err := e.s.Decide(item, Action{Kind: k}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		if now := mustIdea(t, e, idea); now.Status != store.IdeaSaved || len(liveSessions(live)) != 0 {
+			t.Fatalf("idea %s, live %v", now.Status, liveSessions(live))
+		}
+	})
+	// Dealt with on the Ideas page since: the Undo leaves it as it is.
+	t.Run("stash-ideas-page-undo", func(t *testing.T) {
+		e, live, _, idea, item, ev := emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		if err := e.s.Decide(item, Action{Kind: "stash"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.doIdeaAct(e.ctx, mustIdea(t, e, idea), "dismiss"); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		if now := mustIdea(t, e, idea); now.Status != store.IdeaDismissed || len(liveSessions(live)) != 0 {
+			t.Fatalf("idea %s, live %v", now.Status, liveSessions(live))
+		}
+	})
+	t.Run("stash-unstash-stash", func(t *testing.T) {
+		e, live, _, idea, item, ev := emailBuild(t, "box")
+		ev("SessionStart", record.Record{})
+		for _, k := range []string{"stash", "unstash", "stash", "undo"} {
+			if err := e.s.Decide(item, Action{Kind: k}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			e.s.startEmailBuilds()
+			e.s.placeIdeas(e.ctx)
+		}
+		if now := mustIdea(t, e, idea); now.Status != store.IdeaSaved || len(liveSessions(live)) != 0 {
+			t.Fatalf("idea %s, live %v", now.Status, liveSessions(live))
+		}
+	})
+}

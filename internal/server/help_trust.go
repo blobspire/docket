@@ -92,6 +92,10 @@ func (s *Server) trustHelper(h store.Helper) error {
 		s.trustFailed(h.ID, h.Run, err.Error())
 		return err
 	}
+	if m.Mode != "push" {
+		// Answered: if it still never reports in, Try again starts afresh.
+		s.st.Set(store.HelpTrustKey+h.Run, "")
+	}
 	s.kickHelpers()
 	return nil
 }

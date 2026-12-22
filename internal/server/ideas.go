@@ -827,6 +827,13 @@ func (s *Server) ideaDecided(before store.Item, a Action) error {
 		return nil
 	}
 	after, _, _ := s.st.GetItem(before.ID)
+	// What a stash or a close put away, for its Undo.
+	switch a.Kind {
+	case "stash", "done", "dismiss", "noise":
+		if emailProposal(before, i) {
+			s.st.Set(putAwayKey+i.ID, putAwayWas(i))
+		}
+	}
 	next := ""
 	switch a.Kind {
 	case "choose":
@@ -853,11 +860,8 @@ func (s *Server) ideaDecided(before store.Item, a Action) error {
 		switch {
 		case after.Status == "open":
 			next = store.IdeaProposed
-		case !(closedStatus(before.Status) || before.StashedAt != 0) || after.StashedAt != 0:
-		case after.Status == "answered" && approvedBuild(after):
-			next = store.IdeaBuilding
-		case after.Status == "answered" && strings.HasPrefix(after.Answer, "Chose: "+ProposeSave):
-			next = store.IdeaSaved
+		case emailProposal(before, i) && (closedStatus(before.Status) || before.StashedAt != 0) && after.Status == "answered":
+			return s.undoPutAway(i, after)
 		}
 	}
 	if next == "" || next == i.Status {
@@ -881,26 +885,61 @@ func (s *Server) ideaDecided(before store.Item, a Action) error {
 	return err
 }
 
+// putAwayKey holds, for an email proposal's idea that a stash or a close of
+// its item put away, what the idea was then (see putAwayWas).
+const putAwayKey = "idea:put-away:"
+
+// putAwayWas is what an Undo of that stash or close brings back: "build"
+// when docket's own build of your approval was under way or about to start,
+// "failed" when it had failed, "saved" when it was saved, and "" for
+// anything else (nothing to bring back, or an agent of yours had taken it
+// up, which carries on anyway).
+func putAwayWas(i store.Idea) string {
+	switch {
+	case i.Status == store.IdeaFailed, i.Status == store.IdeaSaved:
+		return i.Status
+	case i.Status == store.IdeaProposed && i.SessionID == "",
+		i.Status == store.IdeaQueued, i.Status == store.IdeaWaiting, i.Status == store.IdeaStarting, i.Status == store.IdeaBuilding:
+		return "build"
+	}
+	return ""
+}
+
+// undoPutAway follows an Undo of the stash or close that put an email
+// proposal's idea away, with your approval: what it put away comes back. A
+// build comes back as a new build (the one called off stays stopped). If
+// the idea has been dealt with on the Ideas page since, it stays as it is.
+func (s *Server) undoPutAway(i store.Idea, after store.Item) error {
+	was := s.st.Get(putAwayKey + i.ID)
+	s.st.Set(putAwayKey+i.ID, "")
+	if was == "" || (i.Status != store.IdeaSaved && i.Status != store.IdeaDismissed) || was != store.IdeaSaved && !approvedBuild(after) {
+		return nil
+	}
+	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
+		if x.Status != i.Status || x.Status == was {
+			return errUnchanged
+		}
+		if was == store.IdeaFailed || was == store.IdeaSaved {
+			x.Status = was
+			return nil
+		}
+		x.Status, x.SessionID, x.Error = store.IdeaProposed, "", ""
+		return nil
+	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	s.kickIdeas()
+	return err
+}
+
 // emailIdeaDecided follows a decision on a proposal docket filed from an
 // email. No session wrote it, so nothing is delivered: Build it is started
 // by startEmailBuilds once the Undo window has passed, and anything else
 // takes that go-ahead back. What shipped stays that way.
 func (s *Server) emailIdeaDecided(i store.Idea, next string) error {
 	if next == store.IdeaBuilding {
-		// startEmailBuilds starts it after the Undo window. An Undo that
-		// brings the go-ahead back (of a stash or a close) puts the idea back
-		// where it looks: a new build, since the one called off stays so.
-		if i.Status == store.IdeaSaved || i.Status == store.IdeaDismissed || i.Status == store.IdeaFailed {
-			_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
-				if x.Status == i.Status {
-					x.Status, x.SessionID, x.Error = store.IdeaProposed, "", ""
-				}
-				return nil
-			})
-			s.kickIdeas()
-			return err
-		}
-		return nil
+		return nil // startEmailBuilds starts it after the Undo window
 	}
 	return s.callOff(i, func(x *store.Idea) error {
 		if x.Status != store.IdeaBuilt {
@@ -940,6 +979,7 @@ func (s *Server) ideaAct(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) doIdeaAct(ctx context.Context, i store.Idea, action string) error {
+	s.st.Set(putAwayKey+i.ID, "") // dealt with here: an Undo on its item doesn't bring it back
 	switch action {
 	case "research", "build":
 		_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {

@@ -498,7 +498,8 @@ func (s *Store) ResumeStart(h Helper) bool {
 	err := s.inTx(func(tx *sql.Tx) error {
 		t := now()
 		res, err := tx.Exec(`UPDATE helpers SET status='starting', error='', started_at=?, tries=0, reset_at=?, updated_at=?
-			WHERE id=? AND status='failed' AND run=? AND session_id=''`, t, t, t, h.ID, h.Run)
+			WHERE id=? AND status='failed' AND run=? AND session_id=''
+			AND EXISTS (SELECT 1 FROM helper_runs WHERE name=? AND state='up' AND session_id='')`, t, t, t, h.ID, h.Run, h.Run)
 		if err != nil {
 			return err
 		}

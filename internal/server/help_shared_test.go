@@ -191,3 +191,68 @@ ssh = "lab-host"
 		})
 	}
 }
+
+const sharedAnswerCfg = `person = "Cole"
+system_project = "admin"
+[[machine]]
+name = "box"
+mode = "local"
+[[machine]]
+name = "mac"
+mode = "push"
+[[machine]]
+name = "lab"
+mode = "pull"
+ssh = "lab-host"
+shared = true
+projects = ["robots"]
+`
+
+func sharedHelper(t *testing.T) (*env, store.Helper) {
+	e := newEnv(t, sharedAnswerCfg)
+	st := e.s.st
+	got := e.captureStarts()
+	st.SetDir("lab", "/lab/robots", "robots")
+	st.LearnDir("mac", "/Users/c/robots", "robots", true)
+	st.PatchSession("macsess-0001", store.SessionPatch{Machine: store.Str("mac"), State: store.Str("ended"), HasPlugin: store.Bool(true), Cwd: store.Str("/Users/c/robots")})
+	st.UpsertItem(store.Item{ID: "dk-shrans02", Kind: "issue", Source: "cli", Title: "Gripper drift", Project: "robots", Machine: "mac", SessionID: "macsess-0001"})
+	mustAsk(t, e, "dk-shrans02", "Why does it drift?", askNew)
+	e.s.helpTick(e.ctx)
+	h := onlyHelper(t, e, "dk-shrans02")
+	if len(*got) != 1 || h.Machine != "lab" {
+		t.Fatalf("setup: on %q", h.Machine)
+	}
+	return e, h
+}
+
+// The agent docket started on a shared machine for another machine's item
+// can answer it, and only that: it attaches no files to it, and it can't
+// answer, add to or close another of that machine's items.
+func TestASharedMachinesNewAgentOnlyAnswers(t *testing.T) {
+	e, h := sharedHelper(t)
+	env := map[string]string{"DOCKET_HELP": h.ID, "DOCKET_RUN": h.Run}
+	secIngest(t, e, "lab", record.Record{Event: "SessionStart", SessionID: "labsess-0001", Cwd: "/lab/robots", Env: env})
+	p, _ := json.Marshal(map[string]any{"item_id": "dk-shrans02",
+		"evidence": []record.Evidence{{SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Name: "planted.png", Mime: "image/png", Size: 100}}})
+	secIngest(t, e, "lab", record.Record{Event: "cli.add", SessionID: "labsess-0001", Payload: p, Env: env})
+	if ev, _ := e.s.st.Evidence("dk-shrans02"); len(ev) != 0 {
+		t.Fatalf("a shared machine's agent attached %d file(s) to another machine's item", len(ev))
+	}
+	// Another of that machine's items, in its projects: nothing.
+	e.s.st.UpsertItem(store.Item{ID: "dk-shrans03", Kind: "issue", Source: "cli", Title: "Other", Project: "robots", Machine: "mac", SessionID: "macsess-0001"})
+	mustAsk(t, e, "dk-shrans03", "And this?", "")
+	p, _ = json.Marshal(map[string]any{"item_id": "dk-shrans03", "text": "Planted."})
+	secIngest(t, e, "lab", record.Record{Event: "cli.add", SessionID: "labsess-0001", Payload: p, Env: env})
+	secIngest(t, e, "lab", record.Record{Event: "cli.done", SessionID: "labsess-0001", Env: env, Done: &record.Done{ItemID: "dk-shrans03", Note: "Planted."}})
+	it, _, _ := e.s.st.GetItem("dk-shrans03")
+	talk, _ := e.s.st.TalkOn("dk-shrans03")
+	if it.Status != "open" || it.Body != "" || len(talk) != 1 || talk[0].Status == store.AskAnswered {
+		t.Fatalf("its other item: %s %q, talk %+v", it.Status, it.Body, talk)
+	}
+	// Its own item's answer still lands.
+	p, _ = json.Marshal(map[string]any{"item_id": "dk-shrans02", "text": "It slips."})
+	secIngest(t, e, "lab", record.Record{Event: "cli.add", SessionID: "labsess-0001", Payload: p, Env: env})
+	if q := qByText(t, e, "dk-shrans02", "Why does it drift?"); q.Status != store.AskAnswered {
+		t.Fatalf("its answer: %s", q.Status)
+	}
+}

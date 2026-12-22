@@ -341,7 +341,9 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok || onlyAnswer && !helpsWith(s, r, it) {
 			return nil
 		}
-		if shared {
+		if onlyAnswer {
+			a.Evidence = nil // it answers, and that's all
+		} else if shared {
 			a.Evidence = sharedEvidence(s, it.ID, a.Evidence)
 		}
 		// (An agent that's only answering questions leaves another's as it is.)
