@@ -173,3 +173,16 @@ func TestLaptopStartsAreHandedAgain(t *testing.T) {
 		t.Fatalf("acknowledged, then handed %v", got)
 	}
 }
+
+// An answer whose item was closed since it went out isn't handed out again.
+func TestLaptopClosedItemsAnswerIsNotHandedAgain(t *testing.T) {
+	e := newEnv(t, pushCfg)
+	laptopAnswer(t, e, "d5")
+	e.s.st.UpsertItem(store.Item{ID: "dk-d5", Kind: "human_task", Title: "x", Project: "w", SessionID: "s-lap", Machine: "laptop", Source: "cli"})
+	laptopSync(t, e, nil, false, &Acks{})
+	e.s.st.SetStatus("dk-d5", "done", "did it myself", "done")
+	tick(e)
+	if got, _ := handed(laptopSync(t, e, nil, false, &Acks{})); len(got) != 0 {
+		t.Fatalf("handed %v again for a closed item", got)
+	}
+}
