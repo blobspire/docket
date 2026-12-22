@@ -210,12 +210,7 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 		return st.Reclassify(id, p, u)
 	case "undo":
 		// What the decision being undone already told the agent.
-		topID, _, _, dts := s.st.TopDecision(id)
-		// The agent closed it too since the human's close: undoing theirs
-		// leaves the agent's (it's finished; waiting on it again would wait
-		// for nothing).
-		closing := s.st.ClosingDecisionOf(id)
-		agentToo := topID == closing.ID && store.AgentClosedToo(it, closing)
+		_, _, _, dts := s.st.TopDecision(id)
 		sentNoise, sentDone, loudDone := false, false, false
 		if ds, _ := s.st.ItemDeliveries(id); len(ds) > 0 {
 			for _, d := range ds {
@@ -228,11 +223,10 @@ func (s *Server) decide(st *store.Store, id string, a Action) error {
 				}
 			}
 		}
-		undo := s.st.UndoIf
-		if agentToo {
-			undo = s.st.UndoToAgentClose
-		}
-		action, err := undo(id, a.Decision)
+		// If the agent closed it too since the human's close, undoing theirs
+		// leaves the agent's (it's finished; waiting on it again would wait
+		// for nothing): agentToo.
+		action, agentToo, err := s.st.UndoAuto(id, a.Decision)
 		if err != nil {
 			return err
 		}
@@ -519,12 +513,15 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
-		agentToo := store.AgentClosedToo(it, s.st.ClosingDecisionOf(it.ID))
-		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil || !agentToo {
+		// Refused below, it mustn't have undone the close first.
+		if s.st.KeyTaken(it) {
+			return errors.New("can't reopen: an open item with the same key has been filed since")
+		}
+		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil {
 			return err
 		}
-		// The agent closed it too: the undo left it closed by the agent,
-		// and reopening it reopens that (below).
+		// Still closed: the agent closed it too, and the undo left it closed
+		// by the agent; reopening it reopens that (below).
 		if it, _, err = s.st.GetItem(it.ID); err != nil || !closedStatus(it.Status) {
 			return err
 		}
@@ -838,8 +835,11 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		// hand-off stood again, or the agent closed it after).
 		it, _, _ := s.st.GetItem(d.ItemID)
 		c := s.st.ClosingDecisionOf(d.ItemID)
-		closes := c.Action == "done" || c.Action == "dismiss" || c.Action == "noise" || c.Action == "unstash" || c.Action == "stash"
-		undone := !closedStatus(it.Status) || !closes
+		// (A stash closes only an item that was open; the agent closing it
+		// after the human makes a stop pointless too.)
+		closes := c.Action == "done" || c.Action == "dismiss" || c.Action == "noise" || c.Action == "unstash" ||
+			(c.Action == "stash" && (c.Prev == "open" || c.Prev == "snoozed" || c.Prev == "maybe"))
+		undone := !closedStatus(it.Status) || !closes || store.AgentClosedToo(it, c)
 		if ds, _ := s.st.ItemDeliveries(d.ItemID); !undone {
 			for _, x := range ds { // ids are in the order made
 				undone = undone || (x.Kind == "note" && x.ID > d.ID && strings.Contains(x.Text, tookBack))

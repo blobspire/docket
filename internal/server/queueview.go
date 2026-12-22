@@ -273,9 +273,12 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 func (v itemView) ClosedHow() string {
 	res := strings.TrimRight(strings.TrimSpace(v.Resolution), ".")
 	how := v.closedHow(res)
-	if n := strings.TrimRight(strings.TrimSpace(v.AgentNote), "."); n != "" {
+	// The agent closed it after the human's close (not a record an older
+	// docket's reopen left behind).
+	if agentToo := v.AgentClosedAt > 0 && v.AgentClosedAt >= v.ResolvedAt && v.Closed(); !agentToo {
+	} else if n := strings.TrimRight(strings.TrimSpace(v.AgentNote), "."); n != "" {
 		how += "; the agent's note: " + n
-	} else if v.AgentClosedAt > 0 && v.Closed() {
+	} else {
 		how += "; the agent closed it too"
 	}
 	return how

@@ -416,24 +416,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		if !ok {
 			return nil
 		}
-		// The human closed it first (they did it themselves, say): the
-		// agent's close (and note) is kept beside theirs, which stands. Undo
-		// of theirs leaves it closed by the agent.
-		if it.Status == "done" || it.Status == "dismissed" {
-			if act, prev := s.ClosingDecision(it.ID); !answers && humanClosed(act, prev) {
-				return s.SetAgentClose(it.ID, clip(strings.TrimSpace(d.Note), 2000))
-			}
-			return nil
-		}
-		if !(active(it.Status) || it.Status == "delivered") {
-			return nil
-		}
-		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
-			return err
-		}
-		// An answer still on its way would only resume a finished session
-		// with a question that's settled.
-		return s.WithdrawAnswers(it.ID, 0, "the agent closed the item before it went out")
+		// Closed now (in one transaction: an Undo of the human's close can't
+		// come in between). One the human closed first (they did it
+		// themselves, say) keeps the agent's close (and note) beside theirs,
+		// which stands; an Undo of theirs leaves it closed by the agent. A
+		// note that answers a question isn't a close of theirs.
+		return s.AgentClose(it.ID, d.Note, func(action, prev string) bool { return !answers && humanClosed(action, prev) })
 
 	case "SessionStart":
 		patch := store.SessionPatch{State: store.Str("idle"), StartedAt: store.Int(at), EndedAt: store.Int(0)}

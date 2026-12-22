@@ -167,6 +167,18 @@ func (s *Store) ClosingDecisionOf(id string) (d Logged) {
 	return
 }
 
+// KeyTaken reports another active item with this one's key (the unique
+// index items_active_dedupe): reopening it
+// would collide with it.
+func (s *Store) KeyTaken(it Item) bool {
+	if it.DedupeKey == "" {
+		return false
+	}
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM items WHERE dedupe_key=? AND id<>? AND status IN ('maybe','open','snoozed','answered')`, it.DedupeKey, it.ID).Scan(&n)
+	return n > 0
+}
+
 // AgentClosedToo reports that the agent closed it after the human's close
 // (decision d) did: not an older close's record (one a reopen by an older
 // docket left behind, say).

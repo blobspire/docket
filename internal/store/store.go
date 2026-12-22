@@ -1306,49 +1306,58 @@ func (s *Store) Undo(id string) (string, error) { return s.UndoIf(id, 0) }
 // UndoIf is Undo, but only if the latest decision is still the one with id
 // expect (0: any). Two clicks racing can't undo two decisions.
 func (s *Store) UndoIf(id string, expect int64) (string, error) {
-	return s.undo(id, expect, false)
+	action, _, err := s.undo(id, expect, false)
+	return action, err
 }
 
-// UndoToAgentClose undoes the human's close (decision expect) of an item
-// its agent closed too since: the item stays closed, by the agent (with
-// its note), and nothing the human's close withdrew goes out; an answer
-// still on its way is withdrawn, as the agent's close does. One
-// transaction, so the deliverer never sees the item open in between.
-func (s *Store) UndoToAgentClose(id string, expect int64) (string, error) {
+// UndoAuto is UndoIf, and when the decision undone is the human's close of an
+// item its agent closed too since, it takes back only theirs (toAgent): the
+// item stays closed, by the agent (with its note), and nothing the human's
+// close withdrew goes out; an answer still on its way is withdrawn, as the
+// agent's close does. Decided and done in one transaction, so neither the
+// agent's close nor the deliverer can come in between.
+func (s *Store) UndoAuto(id string, expect int64) (action string, toAgent bool, err error) {
 	return s.undo(id, expect, true)
 }
 
-func (s *Store) undo(id string, expect int64, toAgent bool) (string, error) {
+func (s *Store) undo(id string, expect int64, auto bool) (action string, toAgent bool, err error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer tx.Rollback()
 	var did, dts int64
-	var action, prev, answer string
+	var prev, answer string
 	err = tx.QueryRow(`SELECT id, action, prev_status, answer, ts FROM decisions WHERE item_id=? ORDER BY id DESC LIMIT 1`, id).Scan(&did, &action, &prev, &answer, &dts)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", errors.New("nothing to undo")
+		return "", false, errors.New("nothing to undo")
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if expect != 0 && did != expect {
-		return "", errors.New("it changed meanwhile; look again")
+		return "", false, errors.New("it changed meanwhile; look again")
 	}
+	// The agent closed it too, after this close (by the human) did.
+	var cid, cts, agentAt int64
+	var cur string
+	tx.QueryRow(`SELECT id, ts FROM decisions WHERE item_id=? AND action<>'reclassify'
+		AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&cid, &cts)
+	tx.QueryRow(`SELECT status, agent_closed_at FROM items WHERE id=?`, id).Scan(&cur, &agentAt)
+	toAgent = auto && cid == did && agentAt > 0 && agentAt >= cts && closedStatus(cur)
 	var undeliverable int
 	tx.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE item_id=? AND status IN ('sent','confirmed') AND live_only=0 AND created_at>=? AND `+isAnswer, id, dts).Scan(&undeliverable)
 	if undeliverable > 0 && (action == "answer" || action == "approve" || action == "decline" || action == "choose") {
-		return "", errors.New("the answer has already been delivered to the agent; send a correction instead")
+		return "", false, errors.New("the answer has already been delivered to the agent; send a correction instead")
 	}
 	if action == "reclassify" {
 		if err := undoReclassify(tx, id, answer); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if _, err := tx.Exec(`DELETE FROM decisions WHERE id=?`, did); err != nil {
-			return "", err
+			return "", false, err
 		}
-		return action, tx.Commit()
+		return action, toAgent, tx.Commit()
 	}
 	// A snooze can't be restored without its time: bring it back open.
 	if prev == "snoozed" {
@@ -1390,9 +1399,9 @@ func (s *Store) undo(id string, expect int64, toAgent bool) (string, error) {
 		agent_closed_at=CASE WHEN ? IN ('open','answered','delivered','maybe','logged') THEN 0 ELSE agent_closed_at END,
 		resolved_at=CASE WHEN ? IN ('done','dismissed','expired') THEN COALESCE(resolved_at, ?) ELSE NULL END WHERE id=?`, status, now(), action, action, action, stashedAt, status, status, status, status, now(), id); err != nil {
 		if isDedupeConflict(err) {
-			return "", errors.New("can't undo: an open item with the same key has been filed since")
+			return "", false, errors.New("can't undo: an open item with the same key has been filed since")
 		}
-		return "", err
+		return "", false, err
 	}
 	// Withdraw what the undone action queued (an answer, a "marked done", a
 	// noise note); never another action's delivery, like an answer still on
@@ -1415,23 +1424,23 @@ func (s *Store) undo(id string, expect int64, toAgent bool) (string, error) {
 		// Closed by the agent, as of when it closed it.
 		if _, err := tx.Exec(`UPDATE items SET resolution=CASE WHEN agent_note<>'' THEN agent_note ELSE 'resolved by the agent' END,
 			resolved_at=CASE WHEN agent_closed_at>0 THEN agent_closed_at ELSE resolved_at END, agent_note='', agent_closed_at=0 WHERE id=?`, id); err != nil {
-			return "", err
+			return "", false, err
 		}
 		const why = "the agent closed the item before it went out"
 		if _, err := tx.Exec(`UPDATE deliveries SET withdrawn_by=0, error=? WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, why, id, did); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error=?, withdrawn_by=0 WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, why, id); err != nil {
-			return "", err
+			return "", false, err
 		}
 	} else if _, err := tx.Exec(`UPDATE deliveries SET status='pending', error='', withdrawn_by=0 WHERE item_id=? AND status='dropped' AND withdrawn_by=?`, id, did); err != nil {
 		// And put back what it withdrew (a hand-off the close stopped).
-		return "", err
+		return "", false, err
 	}
 	if _, err := tx.Exec(`DELETE FROM decisions WHERE id=?`, did); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return action, tx.Commit()
+	return action, toAgent, tx.Commit()
 }
 
 // ResolveBySession closes active items from the given sources for a session
@@ -1918,6 +1927,57 @@ func (s *Store) UsageSince(day string) ([]Usage, error) {
 func (s *Store) SetChiefNote(id, note string) error {
 	_, err := s.DB.Exec(`UPDATE items SET chief_note=?, updated_at=? WHERE id=?`, note, now(), id)
 	return err
+}
+
+// AgentClose applies an agent's docket done to an item, in one transaction
+// (so an Undo of the human's close can't come in between): one still open
+// (or waiting on the agent) is closed with its note, withdrawing an answer
+// still on its way; one the human closed (humanClosed says which closes are
+// theirs) keeps the agent's close beside theirs. Anything else is left.
+func (s *Store) AgentClose(id, note string, humanClosed func(action, prev string) bool) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	if err := tx.QueryRow(`SELECT status FROM items WHERE id=?`, id).Scan(&status); err != nil {
+		return err
+	}
+	t := now()
+	switch status {
+	case "done", "dismissed":
+		var action, prev string
+		tx.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? AND action<>'reclassify'
+			AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&action, &prev)
+		if !humanClosed(action, prev) {
+			return nil
+		}
+		kept := strings.TrimSpace(note)
+		if r := []rune(kept); len(r) > 2000 {
+			kept = string(r[:2000])
+		}
+		// A second done without a note keeps the first one's.
+		if _, err := tx.Exec(`UPDATE items SET agent_note=CASE WHEN ?<>'' THEN ? ELSE agent_note END, agent_closed_at=?, updated_at=? WHERE id=?`, kept, kept, t, t, id); err != nil {
+			return err
+		}
+	case "maybe", "open", "snoozed", "answered", "delivered":
+		res := note
+		if res == "" {
+			res = "resolved by the agent"
+		}
+		if _, err := tx.Exec(`UPDATE items SET status='done', resolution=?, resolved_at=?, updated_at=?, snoozed_until=NULL WHERE id=?`, res, t, t, id); err != nil {
+			return err
+		}
+		// An answer still on its way would only resume a finished session
+		// with a question that's settled.
+		if _, err := tx.Exec(`UPDATE deliveries SET status='dropped', error='the agent closed the item before it went out', withdrawn_by=0 WHERE item_id=? AND status='pending' AND live_only=0 AND `+isAnswer, id); err != nil {
+			return err
+		}
+	default:
+		return nil
+	}
+	return tx.Commit()
 }
 
 // SetAgentClose records that the agent closed an item the human had
