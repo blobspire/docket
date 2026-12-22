@@ -909,6 +909,9 @@
   // selection, the folds and an open item all stay put. Never while you're
   // typing in the list or editing the project; the pill offers it instead.
   let v0 = document.body.dataset.version;
+  // An Ideas card you've changed and not sent is never redrawn under you
+  // (focus or not: pressing its Send moves focus away).
+  const dirtyCard = () => $$("form[data-ia] textarea").some((x) => x.value !== x.defaultValue);
   const busyList = () => {
     const a = document.activeElement;
     if (a.id === "q" && a.value === a.defaultValue) return !!$(".project-edit:not([hidden])");
@@ -929,6 +932,11 @@
         if (!res.ok) throw new Error(String(res.status));
         const doc = new DOMParser().parseFromString(await res.text(), "text/html");
         if (!force && $$(".menu").some((m) => !m.hidden)) { skipped = true; break; } // runs when the menu closes
+        if (dirtyCard()) { // (a forced one too: say why)
+          showPill(true);
+          if (force) toast("A card you changed isn't sent yet: send it, or put it back as it was, and the page catches up. (Reloading drops your change.)", { err: true });
+          break;
+        }
         if (!force && busyList()) { showPill(true); break; }
         const where = [".body", "main#main"].find((s) => $(s) && $(s, doc));
         if (!where) break;

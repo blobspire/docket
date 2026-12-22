@@ -10,7 +10,7 @@
   const timeout = (ms) => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } },
-    set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+    set: (k, v) => { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } },
   };
   const ver = (() => { try { return new URL(document.currentScript.src).searchParams.get("v") || ""; } catch (_) { return ""; } })();
   const toast = (m, o) => (window.docketToast ? window.docketToast(m, o) : console.log(m));
@@ -31,7 +31,29 @@
   let sh = null;
   const newSheet = () => ({ starting: null, r: null, paused: false, stopping: false, review: null, waiting: false, came: "", up: null, left: null });
   let q = null; // asking an agent about an item ({id, title, targets}), or null for a new idea
-  const drafts = new Map(); // typed questions not sent yet, by item
+  // stored: a small map kept in this browser's storage (in memory where there
+  // is none, or it's full), read and written whole on each change, so other
+  // tabs' entries stay and what they've done is seen.
+  const stored = (key) => {
+    let mem = {}, kept = true;
+    const read = () => {
+      const v = kept ? ls.get(key) : null;
+      if (v === null) return { ...mem };
+      try { const o = JSON.parse(v); return o && typeof o === "object" ? o : {}; } catch (_) { return {}; }
+    };
+    const write = (o) => { mem = o; kept = ls.set(key, JSON.stringify(o)); };
+    return {
+      get: (k) => read()[k],
+      has: (k) => read()[k] !== undefined,
+      set: (k, v) => { const o = read(); if (v === "" || v == null) delete o[k]; else o[k] = v; write(o); },
+      delete: (k) => { const o = read(); delete o[k]; write(o); },
+    };
+  };
+  const drafts = stored("docket-drafts"); // typed questions not sent yet, by item (kept across reloads)
+  // What the box held when it last matched the item's draft: a box you
+  // haven't changed doesn't write it (another tab may have, since).
+  let boxWas = null;
+  const keepDraft = () => { if (q) { drafts.set(q.id, text.value); boxWas = text.value; } };
   // Typed questions on their way, by item. One isn't kept as a draft: if you
   // close the pop-up and open it again meanwhile, its box is empty, so it
   // can't go again with what you type or say.
@@ -39,25 +61,21 @@
   const going = (id) => asking.get(id) || [];
   const gone = (id, t) => { const a = going(id), i = a.indexOf(t); if (i >= 0) a.splice(i, 1); if (!a.length) asking.delete(id); };
   // Typed questions that didn't get there, by item, in the order asked
-  // ({t, n}: n orders them). They stay here, where nothing else writes (and
-  // in this browser's storage, so a reload keeps them), until a box for that
-  // item you can type in shows them, ahead of what's in it.
-  const returnedKey = "docket-returned";
-  const returned = new Map((() => { try { return Object.entries(JSON.parse(ls.get(returnedKey) || "{}")); } catch (_) { return []; } })());
-  const keepReturned = () => ls.set(returnedKey, JSON.stringify(Object.fromEntries(returned)));
+  // ({t, n}: n orders them). They stay here, where nothing else writes (kept
+  // across reloads, and shared by tabs), until a box for that item you can
+  // type in shows them, ahead of what's in it; from there, like anything in
+  // the box, they're the item's draft until sent.
+  const returned = stored("docket-returned");
   let asks = Date.now(); // orders the questions asked here (n)
-  const putBack = (id, t, n) => {
-    const r = [...(returned.get(id) || []), { t, n }].sort((a, b) => a.n - b.n);
-    returned.set(id, r);
-    keepReturned();
-  };
+  const putBack = (id, t, n) => returned.set(id, [...(returned.get(id) || []), { t, n }].sort((a, b) => a.n - b.n));
   const giveBack = (id) => {
     const r = returned.get(id);
-    if (!r || !isOpen() || !q || q.id !== id || sh.review || sh.stopping || sh.starting || text.readOnly) return false;
+    if (!Array.isArray(r) || !isOpen() || !q || q.id !== id || sh.review || sh.stopping || sh.starting || text.readOnly) return false;
     returned.delete(id);
-    keepReturned();
     const now = text.value.trim();
-    text.value = [...r.map((x) => x.t), now].filter(Boolean).join("\n\n");
+    const back = r.map((x) => (x && typeof x.t === "string" ? x.t : "")).filter(Boolean);
+    text.value = [...back, now].filter(Boolean).join("\n\n");
+    keepDraft(); // (from here it's the item's draft, kept as one)
     sh.onItsWay = null;
     setMsg((r.length > 1 ? "Your questions didn't get there: they're" : "Your question didn't get there: it's") + " back in the box." + (now ? " What you added is after it." : ""), true);
     return true;
@@ -526,6 +544,7 @@
       toSel.disabled = q.targets.length < 2;
       showTo();
       text.value = drafts.get(q.id) || "";
+      boxWas = text.value;
     }
     err.textContent = "";
     setBusy(false); // one that's still going is another opening's
@@ -557,8 +576,7 @@
     if (q && !quiet && !s.r && !s.stopping && !s.review) {
       // (Only the box that's sending it holds a question on its way.)
       const now = text.value.trim(), g = text.readOnly && going(q.id).find((g) => now.startsWith(g));
-      if (g) drafts.set(q.id, now.slice(g.length).trim()); // that much is on its way
-      else drafts.set(q.id, text.value);
+      if (text.value !== boxWas) drafts.set(q.id, g ? now.slice(g.length).trim() : text.value); // (beyond what's on its way)
     }
     if (s.stopping) s.left = text.value.trim(); // goes with what you said
     if (s.r) stopRec(s, false, true); // (if it's being stopped already, that sees to the rest)
@@ -648,6 +666,9 @@
           if (!giveBack(id)) toast("Your question didn't get there: it's kept for you to send again.", { err: true });
         };
         asking.set(id, [...going(id), t]);
+        // What's in the box goes: it isn't the item's draft any more (if it
+        // doesn't get there, it comes back).
+        if (still()) { drafts.delete(id); boxWas = text.value; }
         let res;
         try {
           res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
@@ -655,7 +676,6 @@
         if (!res.ok) { back(); return fail((await res.json().catch(() => ({}))).error || "Couldn't send it"); }
         gone(id, t);
         if (sendIDs.get(id + "\n" + t) === name) sendIDs.delete(id + "\n" + t);
-        if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and haven't started anything there.
         const there = still() || (sh && sh.onItsWay === id && idle());
         if (there) close(true);
@@ -710,6 +730,12 @@
     if (!document.hidden && rec && rec.stream.getAudioTracks().every((t) => t.readyState === "ended")) interrupted(rec);
   });
 
+  // What you type for an item is its draft as you type it (so a page that
+  // goes keeps it), not while it's recording, being checked or sent.
+  text.addEventListener("input", () => {
+    if (isOpen() && q && sh && !sh.r && !sh.starting && !sh.stopping && !sh.review && !text.readOnly) keepDraft();
+  });
+
   // ---- the Ideas page's buttons ----------------------------------------------------------------------
   document.addEventListener("submit", async (e) => {
     const f = e.target;
@@ -732,6 +758,7 @@
       // to it: neither replaces the other unseen. It's put in your card,
       // for you to check and send.
       ta.value = ta.value.trim() + "\n\n" + more;
+      added.delete(id); // (shown once: what you send next goes as you leave it)
       toast("What you added in the pop-up is in this card now too: check it and Send again.", { err: true });
       $$("button", f).forEach((b) => { b.disabled = false; });
       return;
@@ -739,11 +766,13 @@
     try {
       const res = await post(url, body);
       const j = await res.json().catch(() => ({}));
+      if (res.ok && ta) ta.defaultValue = ta.value; // it went: the card may be redrawn
       if (!res.ok) toast(j.error || "That didn't work", { err: true });
       else toast(({ send: "Sent: an agent is on it.", retry: "Trying again.", trust: "Trusted: the session is starting.", anywhere: "docket will pick a machine.", delete: "Deleted.", research: "An agent will research it.", build: "An agent will build it.", save: "Saved for later.", dismiss: "Dismissed." })[url.split("/").pop()] || "Done.");
     } catch (_) {
       toast("docket isn't reachable right now", { err: true });
     }
+    $$("button", f).forEach((b) => { b.disabled = false; }); // (a card you changed isn't redrawn until it goes)
     refresh();
   });
   // A link to one idea opens its card.
