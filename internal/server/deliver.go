@@ -43,6 +43,9 @@ type Action struct {
 	ID      string // for ask: the sender's name for this send, so sending it again asks once
 	// For undo: only if this is still the latest decision (0: whatever is).
 	Decision int64
+	// reopening: an undo that's part of Reopen, which takes back your
+	// approval: it doesn't bring back what a stash or close put away.
+	reopening bool
 }
 
 // changedError refuses an answer to something the item doesn't ask any more.
@@ -59,7 +62,7 @@ func (e changedError) Error() string { return e.msg }
 func (s *Server) Decide(id string, a Action) error {
 	before, _, _ := s.st.GetItem(id)
 	var undoing int64 // the decision an undo takes back
-	if a.Kind == "undo" {
+	if a.Kind == "undo" && !a.reopening {
 		undoing, _, _, _ = s.st.TopDecision(id)
 	}
 	err := s.decide(id, a)
@@ -365,7 +368,7 @@ func (s *Server) reopen(it store.Item) error {
 		if top != "stash" && top != "unstash" {
 			break
 		}
-		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did}); err != nil {
+		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did, reopening: true}); err != nil {
 			return err
 		}
 		undid = true
@@ -389,7 +392,7 @@ func (s *Server) reopen(it store.Item) error {
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
-		return s.Decide(it.ID, Action{Kind: "undo", Decision: did})
+		return s.Decide(it.ID, Action{Kind: "undo", Decision: did, reopening: true})
 	}
 	if err := s.st.Reopen(it.ID); err != nil {
 		return err

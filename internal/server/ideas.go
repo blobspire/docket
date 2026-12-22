@@ -833,11 +833,14 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 		// What a stash or a close of an email proposal put away, and what it
 		// left the idea as, for its own Undo.
 		if emailProposal(before, i) {
-			was := s.putAwayWas(i)
+			was, sess := s.putAwayWas(i), ""
+			if was == store.IdeaFailed && i.SessionID != "" && !s.st.IsOwnEmailBuild(i) {
+				sess = i.SessionID + " " + i.SessionName // an agent of yours had it
+			}
 			defer func() {
 				if did, action, _, _ := s.st.TopDecision(before.ID); did != 0 && action == a.Kind {
 					now, _, _ := s.st.GetIdea(i.ID)
-					s.st.Set(putAwayKey+strconv.FormatInt(did, 10), was+"\n"+s.ideaState(now))
+					s.st.Set(putAwayKey+strconv.FormatInt(did, 10), was+"\n"+s.ideaState(now)+"\n"+sess)
 				}
 			}()
 		}
@@ -896,8 +899,9 @@ func (s *Server) ideaDecided(before store.Item, a Action, undoing int64) error {
 }
 
 // putAwayKey holds, for each decision that stashed or closed an email
-// proposal (by its id), what it put away (see putAwayWas) and the idea's
-// state it left (ideaState), on two lines.
+// proposal (by its id), what it put away (see putAwayWas), the idea's state
+// it left (ideaState), and the session of an agent of yours whose work had
+// failed ("id run"), on three lines.
 const putAwayKey = "idea:put-away:"
 
 // ideaState is what an Undo checks hasn't changed since a put-away: if it
@@ -947,11 +951,12 @@ func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int
 	}
 	s.st.Set(key, "")
 	was, left, _ := strings.Cut(rec, "\n")
+	left, sess, _ := strings.Cut(left, "\n")
+	if s.ideaState(i) != left {
+		return true, nil // an agent has it, or it was acted on since: it stays as it is
+	}
 	if was == "" || was == "build" && !approvedBuild(after) {
 		return false, nil // nothing put away: back to what the item says
-	}
-	if s.ideaState(i) != left {
-		return true, nil // changed since: it stays as it is
 	}
 	touches := s.st.IdeaTouches(i.ID)
 	_, err := s.st.EditIdea(i.ID, func(x *store.Idea) error {
@@ -960,6 +965,9 @@ func (s *Server) undoPutAway(before, after store.Item, i store.Idea, undoing int
 		}
 		if was != "build" {
 			x.Status = was
+			if sess != "" && x.SessionID == "" { // an agent's: Try again tells it to carry on, as before
+				x.SessionID, x.SessionName, _ = strings.Cut(sess, " ")
+			}
 			return nil
 		}
 		x.Status, x.SessionID, x.Error = store.IdeaProposed, "", ""
