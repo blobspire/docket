@@ -248,3 +248,31 @@ func TestRound6AgentNoteClippedAsBefore(t *testing.T) {
 		}
 	}
 }
+
+// R7-1: the agent's docket done lands between Reopen's key check and its
+// undo (a delivered hand-off Cole marked Done, a rival holding its key):
+// the undo leaves it closed by the agent, which collides; the error says so.
+func TestRound7AgentClosesDuringReopen(t *testing.T) {
+	e := newEnv(t, "")
+	liveSession(e, "s")
+	id, rival := "dk-r7ac0001", "dk-r7ac0002"
+	e.s.st.UpsertItem(store.Item{ID: id, Kind: "human_task", Title: "T", Project: "w", SessionID: "s", Machine: "box", Source: "cli", DedupeKey: "key:w:r7"})
+	if err := e.s.Decide(id, Action{Kind: "handoff"}); err != nil {
+		t.Fatal(err)
+	}
+	confirmAnswer(t, e, id)
+	if err := e.s.Decide(id, Action{Kind: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	e.s.st.UpsertItem(store.Item{ID: rival, Kind: "ask", Title: "rival", Project: "w", Source: "cli", DedupeKey: "key:w:r7"})
+	reopenChecked = func() { r4AgentDone(t, e, "s", id, "") }
+	defer func() { reopenChecked = nil }()
+	err := e.s.Decide(id, Action{Kind: "reopen"})
+	it, _, _ := e.s.st.GetItem(id)
+	if err == nil || !strings.Contains(err.Error(), "the agent closed it meanwhile") {
+		t.Errorf("reopen: %v", err)
+	}
+	if it.Status != "done" || it.Resolution != "resolved by the agent" {
+		t.Errorf("status %s, resolution %q: want closed by the agent", it.Status, it.Resolution)
+	}
+}

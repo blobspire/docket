@@ -475,6 +475,10 @@ func comment(t string) string {
 	return ""
 }
 
+// reopenChecked runs, in tests, between reopen's key check and its first
+// change.
+var reopenChecked func()
+
 // reopen puts an item back on the docket: off the Stash, and open again if
 // it was closed. A close the human made here is undone, with everything it
 // set off (a queued "marked done", a noise mark and its note, an expiry, a
@@ -484,6 +488,9 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 	// changes (the Stash, the close).
 	if closedStatus(it.Status) && s.st.ReopenCollides(it) {
 		return errors.New("can't reopen: an open item with the same key has been filed since")
+	}
+	if reopenChecked != nil {
+		reopenChecked()
 	}
 	stashed, undid := it.StashedAt > 0, false
 	// Peel the Stash off the top of the log, one undo at a time, so each
@@ -515,6 +522,7 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 		}
 		return errors.New("this item is still open")
 	}
+	agentToo := false
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
@@ -526,8 +534,14 @@ func (s *Server) reopen(st *store.Store, it store.Item) error {
 		if it, _, err = s.st.GetItem(it.ID); err != nil || !closedStatus(it.Status) {
 			return err
 		}
+		agentToo = true
 	}
 	if err := st.Reopen(it.ID); err != nil {
+		// The agent closed it after the check above, and what it reopens to
+		// now collides: say what happened rather than only refuse.
+		if agentToo && strings.Contains(err.Error(), "same key") {
+			return errors.New("the agent closed it meanwhile, so your close is undone and it stays closed by the agent; " + err.Error())
+		}
 		return err
 	}
 	// The agent closed it; the human says it still needs something.
