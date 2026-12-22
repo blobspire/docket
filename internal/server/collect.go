@@ -561,6 +561,15 @@ func (s *Server) Receive(machine string, r io.Reader, sessionsJSON []byte, have 
 			if st.Op == "stop" && s.st.StartPending(machine, st.Name) {
 				continue // it may still be starting that one: the stop goes with a later sync
 			}
+			// A new agent's run docket no longer means to stop (it was asked
+			// something since): a stop handed out again after a lost reply
+			// would end it.
+			if st.Op == "stop" && store.IsHelper(st.IdeaID) {
+				if r, ok := s.st.GetRun(st.Name); ok && r.State != store.RunStop {
+					s.st.ExpireStart(st.ID)
+					continue
+				}
+			}
 			// The idea was dismissed, saved or started afresh meanwhile (a
 			// start handed out again after a lost reply can be that old).
 			if (st.Op == "trust" && !s.trustStillWanted(st)) || (st.Op == "start" && !s.startStillWanted(st)) {

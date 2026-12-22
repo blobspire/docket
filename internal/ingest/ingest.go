@@ -464,17 +464,17 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		// themselves, say) keeps the agent's close (and note) beside theirs,
 		// which stands; an Undo of theirs leaves it closed by the agent. A
 		// note that answers a question isn't a close of theirs, nor is a
-		// close by an agent docket started to answer one (a helper: Undo
-		// reopens it, as for any close of yours).
-		closed, err := s.AgentCloses(it.ID, d.Note, clip(strings.TrimSpace(d.Note), 2000), func(action, prev string) bool {
-			return !answers && byHelper == "" && humanClosed(action, prev)
-		})
-		if err != nil || !closed {
-			return err // (it was closed already)
-		}
+		// close by an agent docket started to answer one about another's item
+		// (a helper: Undo reopens it, as for any close of yours).
 		by := byHelper
 		if it.SessionID == sid {
 			by = "" // its own
+		}
+		closed, err := s.AgentCloses(it.ID, d.Note, clip(strings.TrimSpace(d.Note), 2000), func(action, prev string) bool {
+			return !answers && by == "" && humanClosed(action, prev)
+		})
+		if err != nil || !closed {
+			return err // (it was closed already)
 		}
 		if by != "" || s.Get(store.ClosedBy+it.ID) != "" {
 			s.Set(store.ClosedBy+it.ID, by)

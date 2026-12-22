@@ -2,6 +2,7 @@ package server
 
 import (
 	"testing"
+	"time"
 )
 
 // What was typed before stopping is changed while it transcribes; the
@@ -19,8 +20,13 @@ func TestPageWhatYouChangeWhileItTranscribesIsKept(t *testing.T) {
 	t.Logf("box: %q", b.js(popText+`.value`))
 	b.key("Escape")
 	b.until("it says it's kept", `document.body.innerText.includes("Saved as a draft")`)
+	// (The save goes out after it says so: wait for it.)
+	want := "Check run 1\n\nDELETE THE OLD RUNS"
 	ds := waitDicts(t, e, 1)
-	if ds[0].Text != "Check run 1\n\nDELETE THE OLD RUNS" {
+	for end := time.Now().Add(15 * time.Second); ds[0].Text != want && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		ds = waitDicts(t, e, 1)
+	}
+	if ds[0].Text != want {
 		t.Errorf("the draft is %q", ds[0].Text)
 	}
 }

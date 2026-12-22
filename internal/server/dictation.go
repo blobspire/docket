@@ -378,6 +378,9 @@ func (s *Server) dictationGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "status": d.Status, "text": d.Text, "transcript": d.Transcript, "error": d.Error, "audio_ms": d.AudioMS})
 }
 
+// savedKey prefixes the kv record of a save of a dictation kept (by its id).
+const savedKey = "dict:saved:"
+
 // dictationAct handles the Ideas page's buttons on a dictation: send a
 // reviewed draft, retry a failure, delete it.
 func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
@@ -388,12 +391,18 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
-	// A save is sent with an id, and kept once however often it's sent (a
-	// retry, or a later page sending what an earlier one may have).
+	// A save is kept once however often it's sent (a retry, or a later page
+	// sending what an earlier one may have, two at once included): by its
+	// id, or (from a page older than ids) by what it says.
 	saveKey := ""
-	if sid := r.PostFormValue("save_id"); action == "save" && sid != "" {
-		saveKey = "dict:saved:" + id + ":" + clipStr(sid, 64)
-		if s.st.Get(saveKey) != "" {
+	if action == "save" {
+		sid := clipStr(r.PostFormValue("save_id"), 64)
+		if sid == "" {
+			h := sha256.Sum256([]byte(r.PostFormValue("came") + "\x00" + r.PostFormValue("text")))
+			sid = "c:" + hex.EncodeToString(h[:16])
+		}
+		saveKey = savedKey + id + ":" + sid
+		if !s.st.Claim(saveKey, strconv.FormatInt(time.Now().Unix(), 10)) {
 			s.actDone(w, r, "/ideas", nil)
 			return
 		}
@@ -449,8 +458,8 @@ func (s *Server) dictationAct(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	if err == nil && saveKey != "" {
-		s.st.Set(saveKey, "1")
+	if err != nil && saveKey != "" {
+		s.st.Unset(saveKey) // not kept: it can be sent again
 	}
 	if err == nil {
 		s.kickTranscribe()

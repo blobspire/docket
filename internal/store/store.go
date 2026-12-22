@@ -1843,6 +1843,20 @@ func (s *Store) Set(k, v string) error {
 	return err
 }
 
+// Claim sets k to v if it isn't set yet, and reports whether this call did:
+// of two at once, one does.
+func (s *Store) Claim(k, v string) bool {
+	res, err := s.DB.Exec(`INSERT INTO kv(k, v) VALUES (?,?) ON CONFLICT(k) DO NOTHING`, k, v)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
+// Unset removes k.
+func (s *Store) Unset(k string) { s.DB.Exec(`DELETE FROM kv WHERE k=?`, k) }
+
 // Version is a counter bumped on every change the UI should show.
 func (s *Store) Bump() {
 	s.DB.Exec(`INSERT INTO kv(k, v) VALUES ('version', '1') ON CONFLICT(k) DO UPDATE SET v=CAST(CAST(v AS INTEGER)+1 AS TEXT)`)

@@ -34,9 +34,24 @@
   const drafts = new Map(); // typed questions not sent yet, by item
   // Typed questions on their way, by item. One isn't kept as a draft: if you
   // close the pop-up and open it again meanwhile, its box is empty, so it
-  // can't go again with what you type or say. If it doesn't get there, it's
-  // put back.
+  // can't go again with what you type or say.
   const asking = new Map();
+  const going = (id) => asking.get(id) || [];
+  const gone = (id, t) => { const a = going(id), i = a.indexOf(t); if (i >= 0) a.splice(i, 1); if (!a.length) asking.delete(id); };
+  // Typed questions that didn't get there, by item, in the order asked. They
+  // stay here, where nothing else writes, until a box for that item you can
+  // type in shows them, ahead of what's in it.
+  const returned = new Map();
+  const giveBack = (id) => {
+    const r = returned.get(id);
+    if (!r || !isOpen() || !q || q.id !== id || sh.review || sh.stopping || sh.starting || text.readOnly) return false;
+    returned.delete(id);
+    const now = text.value.trim();
+    text.value = [...r, now].filter(Boolean).join("\n\n");
+    sh.onItsWay = null;
+    setMsg((r.length > 1 ? "Your questions didn't get there: they're" : "Your question didn't get there: it's") + " back in the box." + (now ? " What you added is after it." : ""), true);
+    return true;
+  };
   const hint = () => (q ? "Tap to talk. Ask a question, or say what you want done." : "Tap to talk. Say which project and what you want; ramble freely.");
   const newSendID = () => {
     const b = new Uint8Array(16);
@@ -513,6 +528,7 @@
     showTime(0); level(0);
     setMsg(canRecord ? hint() : (form.dataset.mic ? "This browser can't record here; type it instead." : ""));
     if (q && asking.has(q.id)) { sh.onItsWay = q.id; setMsg("Your question is on its way. Anything you type or say here is asked after it."); }
+    if (q) giveBack(q.id);
     if (record && canRecord) startRec(newDict(true));
     else if (q && matchMedia("(pointer: fine)").matches) text.focus();
     else if (canRecord && recBtn) recBtn.focus();
@@ -525,8 +541,8 @@
     if (!isOpen()) return;
     const s = sh;
     if (q && !quiet && !s.r && !s.stopping && !s.review) {
-      const going = asking.get(q.id), now = text.value.trim();
-      if (going && now.startsWith(going)) drafts.set(q.id, now.slice(going.length).trim()); // that much is on its way
+      const now = text.value.trim(), g = going(q.id).find((g) => now.startsWith(g));
+      if (g) drafts.set(q.id, now.slice(g.length).trim()); // that much is on its way
       else drafts.set(q.id, text.value);
     }
     if (s.stopping) s.left = text.value.trim(); // goes with what you said
@@ -604,32 +620,24 @@
       if (q) {
         const id = q.id, name = sendID(id);
         const idle = () => isOpen() && q && q.id === id && !text.value.trim() && !sh.r && !sh.starting && !sh.stopping && !sh.review;
-        // back: it didn't go, so it's yours again. In a pop-up you reopened
-        // for this item it goes in the box, ahead of anything you've put
-        // there since (which went after it), so whatever you do next
-        // carries it; otherwise it's the item's draft.
+        // back: it didn't go, so it's yours again: kept with the item's
+        // returned questions, and shown in a box for it you can type in, now
+        // or when there is one, ahead of what you've put there since (which
+        // went after it), so whatever you do next carries it.
         const back = () => {
-          if (asking.get(id) === t) asking.delete(id);
+          gone(id, t);
           if (still()) return; // (the box still has it)
-          const reopened = isOpen() && q && q.id === id && sh.onItsWay === id;
-          if (reopened && !sh.review && !sh.stopping && !text.readOnly) {
-            const now = text.value.trim();
-            text.value = now ? t + "\n\n" + now : t;
-            sh.onItsWay = null;
-            setMsg("Your question didn't get there: it's back in the box." + (now ? " What you added is after it." : ""));
-            return;
-          }
-          const was = (drafts.get(id) || "").trim();
-          if (was !== t && !was.startsWith(t + "\n")) drafts.set(id, was ? t + "\n\n" + was : t);
-          toast("Your question didn't get there: it's kept for you to send again.", { err: true });
+          if (isOpen() && q && q.id === id && sh.onItsWay === id && !asking.has(id)) sh.onItsWay = null;
+          returned.set(id, [...(returned.get(id) || []), t]);
+          if (!giveBack(id)) toast("Your question didn't get there: it's kept for you to send again.", { err: true });
         };
-        asking.set(id, t);
+        asking.set(id, [...going(id), t]);
         let res;
         try {
           res = await post(`/item/${encodeURIComponent(id)}/act`, form2({ action: "ask", text: t, to: toSel.value, id: name }));
         } catch (e) { back(); throw e; }
         if (!res.ok) { back(); return fail((await res.json().catch(() => ({}))).error || "Couldn't send it"); }
-        if (asking.get(id) === t) asking.delete(id);
+        gone(id, t);
         if (sendIDs.get(id) === name) sendIDs.delete(id);
         if ((drafts.get(id) || "").trim() === t) drafts.delete(id);
         // Also when you closed it and opened it again, and haven't started anything there.
@@ -647,7 +655,7 @@
     } catch (_) {
       fail("docket isn't reachable right now; try again in a moment.");
     } finally {
-      if (still()) setBusy(false);
+      if (still()) { setBusy(false); if (q) giveBack(q.id); } // (one that failed while this was going)
     }
   }
 
@@ -700,8 +708,17 @@
     // drawn before it: wait for it, and unless you changed the card, send
     // what docket has.
     const id = (f.action.match(/\/dictation\/([^/]+)\//) || [])[1], ta = $("textarea[name=text]", f);
-    if (id && saving.has(id)) await saving.get(id).catch(() => {});
+    const waited = !!(id && saving.has(id));
+    if (waited) await saving.get(id).catch(() => {});
     if (ta && ta.value === ta.defaultValue) body.delete("text");
+    else if (waited && /\/do\/send$/.test(url)) {
+      // You changed a card drawn before what you added in the pop-up got
+      // here: neither replaces the other unseen. Check it and send again.
+      toast("What you added in the pop-up has just been kept: check the card and Send again.", { err: true });
+      refresh();
+      $$("button", f).forEach((b) => { b.disabled = false; });
+      return;
+    }
     try {
       const res = await post(url, body);
       const j = await res.json().catch(() => ({}));
