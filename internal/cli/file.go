@@ -230,7 +230,9 @@ func File(cmd string, args []string, stdout io.Writer, getenv func(string) strin
 		// doesn't seem to lower it. A progress entry isn't an open item:
 		// docket list never shows it.
 		if !progress {
-			o.Filed = append(o.Filed, agentctx.Item{ID: it.ID, Title: it.Title, Kind: kind, Project: project, Urgency: urgency, Key: it.Key, SessionID: r.SessionID, CreatedAt: at})
+			o.Filed = append(o.Filed, agentctx.Item{ID: it.ID, Title: it.Title, Kind: kind, Project: project, Urgency: urgency, Key: it.Key, SessionID: r.SessionID, CreatedAt: at, Record: r.ID})
+		} else {
+			o.Progress = append(o.Progress, agentctx.NewThing{Name: it.Title, ID: it.ID, At: at})
 		}
 		if it.NewProject != "" && !ctx.HasProject(project) {
 			o.Projects = append(o.Projects, agentctx.NewThing{Name: project, Description: it.NewProject, ID: it.ID, At: at})
@@ -347,6 +349,12 @@ func Done(args []string, stdout io.Writer, getenv func(string) string) error {
 	if (len(pos) != 1 || !strings.HasPrefix(pos[0], "dk-")) && !(len(pos) == 0 && key != "") {
 		return errors.New(`usage: docket done <dk-id> | --key <key> [--project <name>] [--why "<how it was resolved>"]`)
 	}
+	overlay := agentctx.LoadOverlay()
+	progress := len(pos) == 1 && overlay.IsProgress(pos[0])
+	if progress && firstNonEmpty(flags["why"], flags["details"]) == "" {
+		fmt.Fprintf(stdout, "docket: %s is a progress entry: it's on the project's timeline, and there's nothing to close. Post the next one when you finish another major stage.\n", pos[0])
+		return nil
+	}
 	r := record.New("cli.done", getenv)
 	r.SessionID = sessionID(getenv)
 	r.Cwd, _ = os.Getwd()
@@ -355,7 +363,7 @@ func Done(args []string, stdout io.Writer, getenv func(string) string) error {
 		d.ItemID = pos[0]
 	}
 	ctx, hasCtx := agentctx.Load()
-	ctx = ctx.Merged(agentctx.LoadOverlay())
+	ctx = ctx.Merged(overlay)
 	closing := agentctx.Closed{ID: d.ItemID, RecordID: r.ID, At: time.Now().Unix()}
 	if d.ItemID == "" {
 		d.Key = key
@@ -363,7 +371,7 @@ func Done(args []string, stdout io.Writer, getenv func(string) string) error {
 		d.Project, _, _ = resolveProject(flags["project"], "", ctx, hasCtx, RepoRoot(r.Cwd), realPath(r.Cwd), getenv("DOCKET_LEAD"), false)
 		// Hide exactly the item the server will close, when this machine can
 		// tell which; otherwise only that key's items filed before now.
-		if t, ok := ctx.KeyTarget(key, d.Project, d.Explicit, r.SessionID); ok {
+		if t, ok := ctx.KeyTarget(key, d.Project, d.Explicit, r.SessionID, r.Cwd); ok {
 			closing.ID = t.ID
 		} else {
 			closing.Key = key
@@ -375,6 +383,11 @@ func Done(args []string, stdout io.Writer, getenv func(string) string) error {
 	r.Done = d
 	if err := (spool.Spool{Dir: config.SpoolDir()}).Append(r); err != nil {
 		return err
+	}
+	if progress {
+		// With a note: the answer to a question about it, if one was asked.
+		fmt.Fprintf(stdout, "docket: %s is a progress entry, so there's nothing to close. If %s asked about it, your note is added as the answer (docket add %s --why \"<answer>\" does that too).\n", d.ItemID, Person(), d.ItemID)
+		return nil
 	}
 	rememberErr := agentctx.Remember(func(o *agentctx.Overlay) { o.Closed = append(o.Closed, closing) })
 	fmt.Fprintf(stdout, "docket: marked %s done.\n", firstNonEmpty(d.ItemID, "--key "+d.Key))

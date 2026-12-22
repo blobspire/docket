@@ -188,7 +188,7 @@ func (s *Server) trustIdea(ctx context.Context, i store.Idea) error {
 	}
 	var err error
 	if m.Mode == "push" {
-		err = s.st.AddStart(store.Start{ID: ulid.New(time.Now()), Machine: m.Name, Op: "trust", Name: i.SessionName, Cwd: i.Dir, IdeaID: i.ID})
+		err = s.st.AddStart(store.Start{ID: ulid.Fresh(time.Now()), Machine: m.Name, Op: "trust", Name: i.SessionName, Cwd: i.Dir, IdeaID: i.ID})
 	} else if err = s.trustRun(ctx, m, i.SessionName, i.Dir); err != nil {
 		err = fmt.Errorf("couldn't answer it on %s: %v", m.Name, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Phrases in the messages docket sends agents. Deliveries record their
@@ -65,7 +66,7 @@ func (s *Store) Stash(id string) (closed bool, err error) {
 		status, t, t, closed, closed, t, closed, id); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'stash',?,?)`, id, t, strconv.FormatInt(was, 10), prev); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'stash',?,?)`, id, t, strconv.FormatInt(was, 10), prev); err != nil {
 		return false, err
 	}
 	return closed, tx.Commit()
@@ -97,7 +98,7 @@ func (s *Store) Unstash(id string, toDone bool) error {
 		resolved_at=CASE WHEN ? <> ? THEN ? ELSE resolved_at END WHERE id=?`, status, t, status, prev, t, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'unstash',?,?)`, id, t, strconv.FormatInt(was, 10), prev); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'unstash',?,?)`, id, t, strconv.FormatInt(was, 10), prev); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -144,6 +145,70 @@ func (s *Store) TopDecision(id string) (did int64, action, prev string, ts int64
 	return
 }
 
+// ClosingDecision is the latest logged decision on an item that could have
+// changed its status: a move doesn't, nor does a stash (or Remove) of an
+// item that was already closed.
+func (s *Store) ClosingDecision(id string) (action, prev string) {
+	d := s.ClosingDecisionOf(id)
+	return d.Action, d.Prev
+}
+
+// Logged is a logged decision (its id, action, prior status and time).
+type Logged struct {
+	ID           int64
+	Action, Prev string
+	TS           int64
+}
+
+// ClosingDecisionOf is ClosingDecision, with its id and time.
+func (s *Store) ClosingDecisionOf(id string) (d Logged) {
+	s.DB.QueryRow(`SELECT id, action, prev_status, ts FROM decisions WHERE item_id=? AND action<>'reclassify'
+		AND NOT (action IN ('stash','unstash') AND prev_status IN ('done','dismissed','expired')) ORDER BY id DESC LIMIT 1`, id).Scan(&d.ID, &d.Action, &d.Prev, &d.TS)
+	return
+}
+
+// ReopenCollides reports that reopening a closed item would be refused:
+// the status it would come back to is one only one item with its key can
+// have (the unique index items_active_dedupe), and another has it now.
+// Reopen asks before changing anything (the Stash, the close).
+func (s *Store) ReopenCollides(it Item) bool {
+	if it.DedupeKey == "" {
+		return false
+	}
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM items WHERE dedupe_key=? AND id<>? AND status IN ('maybe','open','snoozed','answered')`, it.DedupeKey, it.ID).Scan(&n)
+	if n == 0 {
+		return false
+	}
+	// What it comes back to: an undo of the human's close restores what
+	// was before it; any other close (the agent's, docket's, or one the
+	// agent made after the human's) is reopened to open.
+	back := "open"
+	if d := s.ClosingDecisionOf(it.ID); !AgentClosedToo(it, d) {
+		switch {
+		case d.Action == "done", d.Action == "dismiss", d.Action == "noise", d.Action == "expire", d.Action == "unstash",
+			d.Action == "stash" && (d.Prev == "open" || d.Prev == "snoozed" || d.Prev == "maybe"),
+			it.Kind == "rule" && (d.Action == "approve" || d.Action == "decline"):
+			back = d.Prev
+		}
+	}
+	if back == "answered" { // its answer has reached the agent since: delivered
+		var last string
+		s.DB.QueryRow(`SELECT status FROM deliveries WHERE item_id=? AND live_only=0 AND `+isAnswer+` ORDER BY created_at DESC, rowid DESC LIMIT 1`, it.ID).Scan(&last)
+		if last == "confirmed" {
+			back = "delivered"
+		}
+	}
+	return back == "maybe" || back == "open" || back == "snoozed" || back == "answered"
+}
+
+// AgentClosedToo reports that the agent closed it after the human's close
+// (decision d) did: not an older close's record (one a reopen by an older
+// docket left behind, say).
+func AgentClosedToo(it Item, d Logged) bool {
+	return it.AgentClosedAt > 0 && d.ID > 0 && it.AgentClosedAt >= d.TS && closedStatus(it.Status)
+}
+
 // DeliveredBySession finds the session's own item with a delivered answer
 // filed with this key: the exact project-scoped key first, then (unless the
 // project was named) the agent's key in any project.
@@ -151,7 +216,7 @@ func (s *Store) DeliveredBySession(projectKey, k, session string, anyProject boo
 	if session == "" {
 		return Item{}, false
 	}
-	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? ORDER BY updated_at DESC, rowid DESC`, session)
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND session_id=? AND updated_at>=? ORDER BY updated_at DESC, id DESC`, session, DeliveredSince())
 	for _, it := range rs {
 		if it.DedupeKey == projectKey {
 			return it, true
@@ -186,8 +251,64 @@ func (s *Store) DeliveredOnMachine(projectKey, machine string) (Item, bool) {
 		return Item{}, false
 	}
 	it, err := scanItem(s.DB.QueryRow(`SELECT `+itemCols+` FROM items WHERE dedupe_key=? AND status='delivered' AND machine=? AND updated_at>=?
-		ORDER BY updated_at DESC, rowid DESC LIMIT 1`, projectKey, machine, now()-7*24*60*60))
+		ORDER BY updated_at DESC, id DESC LIMIT 1`, projectKey, machine, now()-7*24*60*60))
 	return it, err == nil
+}
+
+// DeliveredOnMachineByKey finds the one item with a delivered answer filed
+// with this agent key, in any project, from the same machine and folder
+// within a week by a session docket saw end: for a done --key that names
+// no project, from that session cleared or resumed under a new id. Two or
+// more match: none (it can't tell which).
+func (s *Store) DeliveredOnMachineByKey(k, machine, cwd string) (Item, bool) {
+	if machine == "" || k == "" || cwd == "" {
+		return Item{}, false
+	}
+	rs, _ := s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND machine=? AND cwd=? AND updated_at>=?
+		AND EXISTS (SELECT 1 FROM sessions x WHERE x.id=items.session_id AND x.state='ended')`, machine, cwd, now()-7*24*60*60)
+	var found []Item
+	for _, it := range rs {
+		if AgentKey(it.DedupeKey) == k {
+			found = append(found, it)
+		}
+	}
+	if len(found) != 1 {
+		return Item{}, false
+	}
+	return found[0], true
+}
+
+// DeliveredSince is how far back docket done --key looks for a session's
+// own delivered item: 30 days, day-aligned (the context lists the same
+// ones, and stays the same within a day).
+func DeliveredSince() int64 {
+	t := time.Unix(now(), 0).UTC().Truncate(24 * time.Hour)
+	return t.Add(-30 * 24 * time.Hour).Unix()
+}
+
+// KeyProject is the project an agent key was filed in ("key:<project>:<k>").
+func KeyProject(dedupeKey string) string {
+	rest, ok := strings.CutPrefix(dedupeKey, "key:")
+	if !ok {
+		return ""
+	}
+	p, _, _ := strings.Cut(rest, ":")
+	return p
+}
+
+// SessionEnded reports a session docket knows to have ended.
+func (s *Store) SessionEnded(id string) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE id=? AND state='ended'`, id).Scan(&n)
+	return n > 0
+}
+
+// DeliveredKeyed lists a machine's items with a key whose answer was
+// delivered, changed since since, newest first (at most limit): what
+// docket done --key may close instead of an open item.
+func (s *Store) DeliveredKeyed(machine string, since int64, limit int) ([]Item, error) {
+	return s.items(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND status='delivered' AND machine=? AND source='cli' AND updated_at>=?
+		ORDER BY updated_at DESC, id DESC LIMIT ?`, machine, since, limit)
 }
 
 // WaitWindow is how long an item whose answer reached its agent stays on the
@@ -286,15 +407,15 @@ func (s *Store) LastDecisions(ids []string) map[string]string {
 		return out
 	}
 	q, args := in(ids)
-	rows, err := s.DB.Query(`SELECT item_id, action FROM decisions WHERE item_id IN (`+q+`) ORDER BY id`, args...)
+	rows, err := s.DB.Query(`SELECT item_id, action, prev_status FROM decisions WHERE item_id IN (`+q+`) ORDER BY id`, args...)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, a string
-		if rows.Scan(&id, &a) == nil {
-			out[id] = a
+		var id, a, prev string
+		if rows.Scan(&id, &a, &prev) == nil {
+			out[id] = lastAction(a, prev)
 		}
 	}
 	return out

@@ -412,7 +412,12 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 				if !ok && !d.Explicit {
 					it, ok = s.ActiveByAgentKey(k, "", r.Machine)
 				}
-
+				// No project at all (outside any repository): the one
+				// delivered item with this key filed from this folder by a
+				// session that's gone (this one, before a /clear or resume).
+				if !ok && pk == "" {
+					it, ok = s.DeliveredOnMachineByKey(k, r.Machine, cwd)
+				}
 				return it, ok
 			}
 			it, ok = byKey(o.agentKey(d.Key, r.Machine))
@@ -434,9 +439,10 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		}
 		// An agent may answer the human's question about an item with a
 		// done and a note: the note is the answer.
-		byHelper := ""
+		byHelper, answers := "", false
 		if ok {
-			if _, _, err := answer(s, it, e.ID, sid, r, clip(d.Note, 20000)); err != nil {
+			var err error
+			if answers, _, err = answer(s, it, e.ID, sid, r, clip(d.Note, 20000)); err != nil {
 				return err
 			}
 			byHelper = helperFrom(s, sid, r)
@@ -450,11 +456,19 @@ func apply(s *store.Store, e store.RawEvent, o Options) error {
 		// Only an item that still needs someone (or one whose answer the
 		// agent has, waiting for it to close the loop): an agent's "done"
 		// must never overwrite the human's dismissal or "not worth my time".
-		if !ok || !(active(it.Status) || it.Status == "delivered") {
+		if !ok {
 			return nil
 		}
-		if err := s.SetStatus(it.ID, "done", firstNonEmpty(d.Note, "resolved by the agent"), ""); err != nil {
+		// Closed now (in one transaction: an Undo of the human's close can't
+		// come in between). One the human closed first (they did it
+		// themselves, say) keeps the agent's close (and note) beside theirs,
+		// which stands; an Undo of theirs leaves it closed by the agent. A
+		// note that answers a question isn't a close of theirs.
+		if err := s.AgentClose(it.ID, d.Note, clip(strings.TrimSpace(d.Note), 2000), func(action, prev string) bool { return !answers && humanClosed(action, prev) }); err != nil {
 			return err
+		}
+		if !(active(it.Status) || it.Status == "delivered") {
+			return nil // it was closed already
 		}
 		by := byHelper
 		if it.SessionID == sid {
@@ -885,6 +899,18 @@ func keyNorm(k string) string {
 
 // itemIDOK is a plain item id, like the CLI makes (dk-…).
 var itemIDOK = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// humanClosed reports a latest decision that closed the item: the human's
+// done, dismissal or "not worth my time", or a stash or Remove that closed it.
+func humanClosed(action, prev string) bool {
+	switch action {
+	case "done", "dismiss", "noise", "unstash":
+		return true
+	case "stash":
+		return prev == "open" || prev == "snoozed" || prev == "maybe"
+	}
+	return false
+}
 
 func active(status string) bool {
 	return status == "maybe" || status == "open" || status == "snoozed" || status == "answered"

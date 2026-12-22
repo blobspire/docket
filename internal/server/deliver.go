@@ -60,12 +60,20 @@ func (e changedError) Error() string { return e.msg }
 // hear about it, queues a delivery to the session that filed it. docket only
 // relays decisions the human actually made here; it never decides itself.
 func (s *Server) Decide(id string, a Action) error {
+	_, err := s.DecideLogged(id, a)
+	return err
+}
+
+// DecideLogged is Decide, and also returns the id of the last decision it
+// logged (0: none), so the page's Undo takes back this action and no other.
+func (s *Server) DecideLogged(id string, a Action) (int64, error) {
 	before, _, _ := s.st.GetItem(id)
 	var undoing int64 // the decision an undo takes back
 	if a.Kind == "undo" {
 		undoing, _, _, _ = s.st.TopDecision(id)
 	}
-	err := s.decide(id, a)
+	var logged []int64
+	err := s.decide(s.st.Logging(&logged), id, a)
 	if err == nil && before.ID != "" {
 		err = s.ideaDecided(before, a, undoing) // a proposal's idea follows what was decided
 		s.emailDecided(before, a)               // and an email reply's thread does too
@@ -74,10 +82,14 @@ func (s *Server) Decide(id string, a Action) error {
 			err = fmt.Errorf("that's recorded, but docket couldn't update its idea, so a build could still be running (%w). Undo or reopen this, then do it again", err)
 		}
 	}
-	return err
+	if err != nil || len(logged) == 0 {
+		return 0, err
+	}
+	return logged[len(logged)-1], nil
 }
 
-func (s *Server) decide(id string, a Action) error {
+// decide applies a. st is the store handle that logs its decisions.
+func (s *Server) decide(st *store.Store, id string, a Action) error {
 	it, ok, err := s.st.GetItem(id)
 	if err != nil {
 		return err
@@ -107,7 +119,7 @@ func (s *Server) decide(id string, a Action) error {
 	switch it.Status {
 	case "done", "dismissed", "expired":
 		if a.Kind == "reopen" {
-			return s.reopen(it)
+			return s.reopen(st, it)
 		}
 		if a.Kind != "undo" && a.Kind != "stash" && a.Kind != "unstash" {
 			return errors.New("this item is already closed; reopen it to act on it again")
@@ -153,11 +165,15 @@ func (s *Server) decide(id string, a Action) error {
 		// condition clears.
 		// The same goes for a machine whose login is still failing.
 		if a.Kind == "dismiss" && (it.Source == ingest.SrcWatchdog || it.Source == ingest.SrcFailure) && it.Kind != "rule" {
-			return s.st.Snooze(id, time.Now().Add(24*time.Hour).Unix())
+			return st.Snooze(id, time.Now().Add(24*time.Hour).Unix())
 		}
 		status := map[string]string{"done": "done", "dismiss": "dismissed"}[a.Kind]
-		if err := s.st.SetStatus(id, status, a.Text, a.Kind); err != nil {
+		handed, reached := s.handOffState(it)
+		if err := st.SetStatus(id, status, a.Text, a.Kind); err != nil {
 			return err
+		}
+		if handed {
+			return s.closeHandOff(it, a.Kind, a.Text, st.LastLogged(), reached)
 		}
 		if a.Kind == "done" {
 			return s.tellDone(it, a.Text)
@@ -170,19 +186,24 @@ func (s *Server) decide(id string, a Action) error {
 		if (it.Source == ingest.SrcWatchdog || it.Source == ingest.SrcFailure) && !closedStatus(it.Status) {
 			return errors.New("docket closes this itself once it clears; snooze or dismiss it instead")
 		}
-		closed, err := s.st.Stash(id)
+		closed, err := st.Stash(id)
 		if err != nil || !closed {
 			return err
 		}
 		return s.tellDone(it, "")
 	case "unstash":
-		return s.st.Unstash(id, true)
+		// Remove closes it too: a hand-off it closes is closed as Done is.
+		handed, reached := s.handOffState(it)
+		if err := st.Unstash(id, true); err != nil || !handed {
+			return err
+		}
+		return s.closeHandOff(it, "done", "", st.LastLogged(), reached)
 	case "noise":
-		return s.noise(it, strings.TrimSpace(a.Text))
+		return s.noise(st, it, strings.TrimSpace(a.Text))
 	case "snooze":
-		return s.st.Snooze(id, a.Until.Unix())
+		return st.Snooze(id, a.Until.Unix())
 	case "reopen":
-		return s.reopen(it)
+		return s.reopen(st, it)
 	case "reclassify":
 		p, u := store.Slug(a.Project), a.Urgency
 		if _, ok := urgencyRank[u]; u != "" && !ok {
@@ -200,7 +221,7 @@ func (s *Server) decide(id string, a Action) error {
 		if p != "" {
 			s.st.EnsureProject(p, "")
 		}
-		return s.st.Reclassify(id, p, u)
+		return st.Reclassify(id, p, u)
 	case "undo":
 		// What the decision being undone already told the agent.
 		_, _, _, dts := s.st.TopDecision(id)
@@ -216,7 +237,10 @@ func (s *Server) decide(id string, a Action) error {
 				}
 			}
 		}
-		action, err := s.st.UndoIf(id, a.Decision)
+		// If the agent closed it too since the human's close, undoing theirs
+		// leaves the agent's (it's finished; waiting on it again would wait
+		// for nothing): agentToo.
+		action, agentToo, err := s.st.UndoAuto(id, a.Decision)
 		if err != nil {
 			return err
 		}
@@ -228,29 +252,43 @@ func (s *Server) decide(id string, a Action) error {
 			}
 			s.rulesChanged()
 		}
+		if agentToo {
+			if action == "noise" {
+				s.rulesChanged()
+			}
+			return nil
+		}
 		if action == "noise" {
 			s.rulesChanged()
-			if sentNoise {
+			if sentNoise && !sentDone {
 				if now, _, _ := s.st.GetItem(id); now.Status == store.StatusLogged {
 					return s.notifyQuietly(it, fmt.Sprintf("%s took back the \"not worth my time\" on your progress entry %q: it's back on the timeline.", s.cfg.Person, it.Title), "note")
 				}
 				return s.notifyQuietly(it, fmt.Sprintf("%s took back the \"not worth my time\" on %q: it's open again.", s.cfg.Person, it.Title), "note")
 			}
 		}
-		if (action == "done" || action == "stash") && sentDone {
-			if now, _, _ := s.st.GetItem(id); now.Status == "open" {
+		closes := action == "done" || action == "dismiss" || action == "noise" || action == "unstash"
+		if closes {
+			s.kickDeliver() // a hand-off the close withdrew goes out after all
+		}
+		if (closes || action == "stash") && sentDone {
+			now, _, _ := s.st.GetItem(id)
+			if now.Status == "open" {
 				msg := fmt.Sprintf("%s reopened %q: it isn't done after all, and it's open again.", s.cfg.Person, it.Title)
 				if loudDone { // the done woke it: so does this
 					return s.queue(it, msg, "note")
 				}
 				return s.notifyQuietly(it, msg, "note")
 			}
+			if handed, _ := s.handOffState(now); handed { // the hand-off stands again
+				return s.queue(it, fmt.Sprintf("%s "+tookBack+": %q is handed back to you after all, so carry on with it, and close it with docket done when you're through.", s.cfg.Person, it.Title), "note")
+			}
 		}
 		return nil
 	}
 
 	if it.Kind == "rule" {
-		return s.decideRule(it, a)
+		return s.decideRule(st, it, a)
 	}
 
 	// A work proposal docket filed from an email has no session behind it:
@@ -262,9 +300,9 @@ func (s *Server) decide(id string, a Action) error {
 			if a.Option < 0 || a.Option >= len(it.Options) {
 				return errors.New("no such option")
 			}
-			return s.st.SetAnswer(id, "Chose: "+it.Options[a.Option]+"."+comment(a.Text), "choose")
+			return st.SetAnswer(id, "Chose: "+it.Options[a.Option]+"."+comment(a.Text), "choose")
 		case "approve":
-			return s.st.SetAnswer(id, "Approved."+comment(a.Text), "approve")
+			return st.SetAnswer(id, "Approved."+comment(a.Text), "approve")
 		}
 		return errors.New("choose Build it or Save for later")
 	}
@@ -299,7 +337,7 @@ func (s *Server) decide(id string, a Action) error {
 	default:
 		return fmt.Errorf("unknown action %q", a.Kind)
 	}
-	if err := s.st.SetAnswer(id, answer, logged); err != nil {
+	if err := st.SetAnswer(id, answer, logged); err != nil {
 		return err
 	}
 	return s.queue(it, fmt.Sprintf("%s's answer to %q %s %s", s.cfg.Person, it.Title, store.AnswerMark, answer), "answer")
@@ -334,6 +372,103 @@ func (s *Server) handOffText(it store.Item, note string) string {
 		handOffMark, how, p, within, p, it.ID)
 }
 
+// handOffState reports whether an item waiting on its agent was handed
+// back to it (a hand-off on its way or delivered, whatever was said after
+// it), and whether a hand-off reached, or may have reached, the agent.
+func (s *Server) handOffState(it store.Item) (handed, reached bool) {
+	if it.Status != "answered" && it.Status != "delivered" {
+		return false, false
+	}
+	ds, _ := s.st.ItemDeliveries(it.ID)
+	for _, d := range ds {
+		if d.Kind != "answer" || !strings.Contains(d.Text, handOffMark) {
+			continue
+		}
+		switch d.Status {
+		case "pending":
+			handed = true
+		case "sent", "confirmed":
+			handed, reached = true, true
+		}
+	}
+	return handed, reached
+}
+
+// closeHandOff is the human closing a task they had handed back to its
+// agent (done: they did it themselves; dismiss or noise: it isn't wanted).
+// What's still on its way to the agent is withdrawn, and undoing the close
+// (decision did) sends it after all. An agent that has, or may have, the
+// hand-off is told at once to stop, unless its session has ended since.
+func (s *Server) closeHandOff(it store.Item, kind, note string, did int64, reached bool) error {
+	if err := s.st.WithdrawAnswers(it.ID, did, "the item was closed before it went out"); err != nil {
+		return err
+	}
+	if !reached {
+		return nil
+	}
+	if sess, ok, _ := s.st.GetSession(it.SessionID); ok && sess.State == "ended" && !s.handOffUnread(it.ID) {
+		return nil // nothing is working on it; resuming it to say so would waste a turn
+	}
+	return s.queue(it, s.stopText(it, kind, note), "done")
+}
+
+// tookBack marks the message that a close's undo sends after its stop.
+const tookBack = "took that back"
+
+// handedBack marks a stop message (stopText).
+const handedBack = "which they had handed back to you"
+
+// handOffUnread reports a hand-off that went out to the session's mailbox
+// and wasn't confirmed: an ended session reads it when it next starts.
+func (s *Server) handOffUnread(itemID string) bool {
+	ds, _ := s.st.ItemDeliveries(itemID)
+	for _, d := range ds {
+		if d.Kind == "answer" && strings.Contains(d.Text, handOffMark) && d.Status == "sent" && d.Method == "mailbox" {
+			return true
+		}
+	}
+	return false
+}
+
+// stopText tells an agent that the task handed back to it was closed.
+func (s *Server) stopText(it store.Item, kind, note string) string {
+	p := s.cfg.Person
+	msg := fmt.Sprintf("%s %s %q, "+handedBack+": they've done it themselves. Stop working on it, and don't redo any of it; there's nothing to close.", p, doneMark, it.Title)
+	if kind != "done" {
+		msg = fmt.Sprintf("%s dismissed %q, "+handedBack+": they don't want it done. Stop working on it; there's nothing to close. If you already changed something for it, tell them what.", p, it.Title)
+	}
+	if n := strings.TrimSpace(note); n != "" {
+		msg += " Their note: " + n
+	}
+	return msg
+}
+
+// markSent records that d went out by method. One withdrawn meanwhile (the
+// deliverer had it in hand when the item was closed) went out all the same:
+// if it was a hand-off, the agent is told to stop, as the close would have.
+func (s *Server) markSent(d store.Delivery, method string) {
+	// Withdrawn by the human's close (an agent's close withdraws with no
+	// decision: it's done with the task), whether or not its receipt beat
+	// this here.
+	withdrawn, err := s.st.DeliverySent(d.ID, method)
+	if err != nil || !withdrawn || d.Kind != "answer" || !strings.Contains(d.Text, handOffMark) {
+		return
+	}
+	it, ok, _ := s.st.GetItem(d.ItemID)
+	if !ok || !closedStatus(it.Status) {
+		return
+	}
+	kind, _ := s.st.ClosingDecision(it.ID) // past a stash of the closed item
+	note := ""
+	switch kind {
+	case "unstash", "stash":
+		kind = "done" // Remove, or a stash that closed it, closes as Done does
+	case "done":
+		note = it.Resolution
+	}
+	s.queue(it, s.stopText(it, kind, note), "done")
+}
+
 // handOffNote is the human's note in a hand-off's answer, if they typed one.
 func handOffNote(answer string) string {
 	_, rest, ok := strings.Cut(answer, " says here: “")
@@ -354,11 +489,27 @@ func comment(t string) string {
 	return ""
 }
 
+// reopenChecked runs, in tests, between reopen's key check and its first
+// change.
+var reopenChecked func()
+
+// mailboxTrying runs, in tests, once a mailbox delivery has started going
+// out (the last point a close can withdraw it before it's sent).
+var mailboxTrying func()
+
 // reopen puts an item back on the docket: off the Stash, and open again if
 // it was closed. A close the human made here is undone, with everything it
 // set off (a queued "marked done", a noise mark and its note, an expiry, a
 // rule's approval); one an agent or docket made is reopened.
-func (s *Server) reopen(it store.Item) error {
+func (s *Server) reopen(st *store.Store, it store.Item) error {
+	// One the key's re-filing would refuse is refused before anything
+	// changes (the Stash, the close).
+	if closedStatus(it.Status) && s.st.ReopenCollides(it) {
+		return errors.New("can't reopen: an open item with the same key has been filed since")
+	}
+	if reopenChecked != nil {
+		reopenChecked()
+	}
 	stashed, undid := it.StashedAt > 0, false
 	// Peel the Stash off the top of the log, one undo at a time, so each
 	// restores what it changed: a Remove, a stash that only kept the item, or
@@ -389,12 +540,26 @@ func (s *Server) reopen(it store.Item) error {
 		}
 		return errors.New("this item is still open")
 	}
+	agentToo := false
 	switch did, d, _, _ := s.st.TopDecision(it.ID); {
 	case d == "done", d == "dismiss", d == "noise", d == "expire",
 		it.Kind == "rule" && (d == "approve" || d == "decline"):
-		return s.Decide(it.ID, Action{Kind: "undo", Decision: did, reopening: true})
+		if err := s.Decide(it.ID, Action{Kind: "undo", Decision: did, reopening: true}); err != nil {
+			return err
+		}
+		// Still closed: the agent closed it too, and the undo left it closed
+		// by the agent; reopening it reopens that (below).
+		if it, _, err = s.st.GetItem(it.ID); err != nil || !closedStatus(it.Status) {
+			return err
+		}
+		agentToo = true
 	}
-	if err := s.st.Reopen(it.ID); err != nil {
+	if err := st.Reopen(it.ID); err != nil {
+		// The agent closed it after the check above, and what it reopens to
+		// now collides: say what happened rather than only refuse.
+		if agentToo && strings.Contains(err.Error(), "same key") {
+			return errors.New("the agent closed it meanwhile, so your close is undone and it stays closed by the agent; " + err.Error())
+		}
 		return err
 	}
 	// The agent closed it; the human says it still needs something.
@@ -450,7 +615,7 @@ func (s *Server) tellDone(it store.Item, note string) error {
 // queue, the note goes to the agent that filed it (only if that session is
 // still running, and without waking it), and every agent sees it in the
 // feedback section of rules.md from then on.
-func (s *Server) noise(it store.Item, note string) error {
+func (s *Server) noise(st *store.Store, it store.Item, note string) error {
 	progress := it.Status == store.StatusLogged
 	if it.Status != "open" && it.Status != "snoozed" && it.Status != "answered" && it.Status != "maybe" && !progress {
 		return errors.New("this item is already closed")
@@ -459,12 +624,18 @@ func (s *Server) noise(it store.Item, note string) error {
 	if note != "" {
 		res += ": " + note
 	}
-	if err := s.st.SetStatusWith(it.ID, "dismissed", res, "noise", note); err != nil {
+	handed, reached := s.handOffState(it)
+	if err := st.SetStatusWith(it.ID, "dismissed", res, "noise", note); err != nil {
 		return err
 	}
 	s.rulesChanged()
 	if it.SessionID == "" || it.Source != ingest.SrcCLI {
 		return nil
+	}
+	if handed { // a task handed back to it: it mustn't go on with it
+		if err := s.closeHandOff(it, "noise", "", st.LastLogged(), reached); err != nil {
+			return err
+		}
 	}
 	msg := fmt.Sprintf("%s marked your docket item %q as not worth their time", s.cfg.Person, it.Title)
 	if note != "" {
@@ -560,6 +731,11 @@ func (s *Server) deliverAll(ctx context.Context) {
 	sent, _ := s.st.Deliveries("sent")
 	for _, d := range sent {
 		if time.Since(time.Unix(d.SentAt, 0)) > unconfirmedAfter && d.Attempts < 4 {
+			// A session without docket's hooks never confirms anything: a
+			// retry would only resume it, or type into it, again.
+			if sess, _, _ := s.st.GetSession(d.SessionID); !sess.HasPlugin {
+				continue
+			}
 			work[d.Machine] = append(work[d.Machine], job{d, true})
 		}
 	}
@@ -618,6 +794,11 @@ const (
 )
 
 func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
+	// The pass read it a while ago (a slow machine may have gone first): an
+	// undo or a close may have withdrawn it since.
+	if !retry && s.st.DeliveryStatus(d.ID) != "pending" {
+		return
+	}
 	m, ok := s.cfg.Machine(d.Machine)
 	if !ok {
 		if d.LiveOnly {
@@ -628,6 +809,45 @@ func (s *Server) deliverOne(ctx context.Context, d store.Delivery, retry bool) {
 		return
 	}
 	sess, _, _ := s.st.GetSession(d.SessionID)
+	stop := d.Kind == "done" && strings.Contains(d.Text, handedBack)
+	if stop && retry {
+		// Only for the close that stands: not one undone since (the
+		// hand-off stood again, or the agent closed it after).
+		it, _, _ := s.st.GetItem(d.ItemID)
+		c := s.st.ClosingDecisionOf(d.ItemID)
+		// (A stash closes only an item that was open; the agent closing it
+		// after the human makes a stop pointless too.)
+		closes := c.Action == "done" || c.Action == "dismiss" || c.Action == "noise" || c.Action == "unstash" ||
+			(c.Action == "stash" && (c.Prev == "open" || c.Prev == "snoozed" || c.Prev == "maybe"))
+		undone := !closedStatus(it.Status) || !closes || store.AgentClosedToo(it, c)
+		if ds, _ := s.st.ItemDeliveries(d.ItemID); !undone {
+			for _, x := range ds { // ids are in the order made
+				undone = undone || (x.Kind == "note" && x.ID > d.ID && strings.Contains(x.Text, tookBack))
+			}
+		}
+		if undone {
+			s.st.DeliveryDropped(d.ID, "the close it reports was undone")
+			return
+		}
+	}
+	if stop && sess.State == "ended" && m.Mode != "push" {
+		// A stop for a session that has ended: resuming it to say so would
+		// waste a turn. If the hand-off still waits unread in its mailbox,
+		// the stop waits beside it; if not, nothing is working on the task.
+		if !s.handOffUnread(d.ItemID) {
+			s.st.DeliveryDropped(d.ID, "the session ended before it went out")
+			return
+		}
+		s.mailbox(ctx, m, d)
+		return
+	}
+	if retry && d.Kind == "answer" {
+		// An answer to an item closed since it went out: sending it again
+		// would only restart work that's over (a hand-off Cole did himself).
+		if it, ok, _ := s.st.GetItem(d.ItemID); ok && closedStatus(it.Status) {
+			return
+		}
+	}
 	// Another agent's message is for a running session: docket never resumes
 	// one for it.
 	if d.Kind == messageKind && (sess.ID == "" || sess.State == "ended") {
@@ -683,12 +903,15 @@ func (s *Server) mailbox(ctx context.Context, m Machine, d store.Delivery) {
 	if !s.st.DeliveryTrying(d.ID) {
 		return // withdrawn, or it got there
 	}
+	if mailboxTrying != nil {
+		mailboxTrying()
+	}
 	body, _ := json.Marshal(mailbox.Delivery{ID: d.ID, ItemID: d.ItemID, SessionID: d.SessionID, Nonce: d.Nonce, Text: d.Text, Quiet: d.Quiet})
 	if _, err := s.remote(ctx, m, strings.NewReader(string(body)), "mailbox", "put"); err != nil {
 		s.st.DeliveryFailed(d.ID, err.Error(), refused(m, err))
 		return
 	}
-	s.st.DeliverySent(d.ID, "mailbox")
+	s.markSent(d, "mailbox")
 }
 
 func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d store.Delivery) {
@@ -701,7 +924,7 @@ func (s *Server) paste(ctx context.Context, m Machine, sess store.Session, d sto
 		s.st.DeliveryFailed(d.ID, err.Error(), false)
 		return
 	}
-	s.st.DeliverySent(d.ID, "tmux")
+	s.markSent(d, "tmux")
 }
 
 // resume restarts a finished session in tmux with the answer as its prompt.
@@ -845,6 +1068,6 @@ func (s *Server) resume(ctx context.Context, m Machine, sess store.Session, d st
 	}
 	// (A helper's run that's already up, after a try whose result got lost,
 	// not one its machine refused: that one worked.)
-	s.st.DeliverySent(d.ID, "resume")
+	s.markSent(d, "resume")
 	s.st.PatchSession(d.SessionID, store.SessionPatch{State: store.Str("busy")})
 }

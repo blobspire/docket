@@ -351,10 +351,10 @@
     switch (action) {
       case "answer": return `Sent “${clip(extra.text)}” to the agent`;
       case "ask-retry": return "Trying again. The answer comes back to the item";
-      case "choose": { const b = $(`.sheet [data-option="${extra.option}"] span`); return b ? `Sent “${clip(b.textContent)}” to the agent` : "Sent to the agent"; }
-      case "approve": return "Approved";
+      case "choose": { const b = $(`.sheet [data-option="${extra.option}"] span`); return (b ? `Sent “${clip(b.textContent)}” to the agent` : "Sent to the agent") + (extra.text ? ", with your note" : ""); }
+      case "approve": return extra.text ? "Approved, with your note" : "Approved";
       case "handoff": return extra.text ? "Handed to the agent, with your note" : "Handed to the agent";
-      case "decline": return "Declined";
+      case "decline": return extra.text ? "Declined, with your note" : "Declined";
       case "done": return "Marked done";
       case "dismiss": return "Dismissed";
       case "noise": {

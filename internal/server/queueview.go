@@ -197,25 +197,54 @@ func (v itemView) MoreImages() int {
 // Answered describes the human's answer in their own terms: "You chose" and
 // the option, "You replied" and the words, "You approved".
 func (v itemView) Answered() (verb, what string) {
+	verb, what, _ = v.answerParts()
+	return verb, what
+}
+
+// StashNote is what a stashed item's banner says of a close since the
+// stash: one the agent made after the human stashed it while it waited on
+// the agent ("" otherwise).
+func (v itemView) StashNote() string {
+	if !v.Closed() || v.LastAction != store.StashKept {
+		return ""
+	}
+	return v.ClosedHow()
+}
+
+// AnswerNote is the note the human typed with a choice, an approval or a
+// decline ("" if none).
+func (v itemView) AnswerNote() string {
+	_, _, note := v.answerParts()
+	return clip(note, 80)
+}
+
+func (v itemView) answerParts() (verb, what, note string) {
 	a := strings.TrimSpace(v.Answer)
 	switch {
 	case a == "":
-		return "", ""
+		return "", "", ""
 	case strings.HasPrefix(a, "Chose: "):
+		// The longest option that fits: "v1.2" is a prefix of "v1.2.1".
+		best, note := "", ""
 		for _, o := range v.Options {
-			if strings.HasPrefix(a, "Chose: "+o+".") {
-				return "You chose", o
+			if rest, ok := strings.CutPrefix(a, "Chose: "+o+"."); ok && len(o) >= len(best) {
+				best, note = o, strings.TrimSpace(rest)
 			}
 		}
-		return "You chose", strings.TrimSuffix(strings.TrimPrefix(a, "Chose: "), ".")
+		if best != "" {
+			return "You chose", best, note
+		}
+		return "You chose", strings.TrimSuffix(strings.TrimPrefix(a, "Chose: "), "."), ""
 	case strings.HasPrefix(a, "Approved."):
-		return "You approved it", ""
+		return "You approved it", "", strings.TrimSpace(strings.TrimPrefix(a, "Approved."))
+	case strings.HasPrefix(a, "Declined: don't do this."):
+		return "You declined it", "", strings.TrimSpace(strings.TrimPrefix(a, "Declined: don't do this."))
 	case strings.HasPrefix(a, "Declined: "):
-		return "You declined it", ""
+		return "You declined it", "", ""
 	case strings.HasPrefix(a, handOffMark):
-		return "You handed it back", clip(handOffNote(a), 80)
+		return "You handed it back", clip(handOffNote(a), 80), ""
 	}
-	return "You replied", clip(a, 80)
+	return "You replied", clip(a, 80), ""
 }
 
 // DeliveryNote says where a waiting item's answer is, and whether it's stuck.
@@ -232,6 +261,10 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 	if e := strings.TrimSpace(v.Delivery.Error); e != "" && v.Delivery.Status == "pending" {
 		return "Not delivered yet: " + clip(e, 90), true
 	}
+	// A session without docket's hooks can't confirm it (nor is it retried).
+	if v.Delivery.Status == "sent" && v.Session.ID != "" && !v.Session.HasPlugin {
+		return "Sent; this session has no docket hooks to confirm it", false
+	}
 	// Sent, retried, and still never confirmed: it may never have arrived.
 	if v.Delivery.Status == "sent" && v.Delivery.Attempts >= 4 && time.Since(time.Unix(v.Delivery.SentAt, 0)) > 15*time.Minute {
 		return "Sent, but the agent never confirmed it", true
@@ -242,12 +275,38 @@ func (v itemView) DeliveryNote() (note string, stuck bool) {
 // ClosedHow says how a closed (or stashed) item got that way.
 func (v itemView) ClosedHow() string {
 	res := strings.TrimRight(strings.TrimSpace(v.Resolution), ".")
-	if verb, what := v.Answered(); verb != "" && (v.Waiting() || v.LastAction == "answer" || v.LastAction == "choose" || v.LastAction == "approve" || v.LastAction == "decline") {
+	how := v.closedHow(res)
+	// The agent closed it after the human's close (not a record an older
+	// docket's reopen left behind).
+	if agentToo := v.AgentClosedAt > 0 && v.AgentClosedAt >= v.ResolvedAt && v.Closed(); !agentToo {
+	} else if n := strings.TrimRight(strings.TrimSpace(v.AgentNote), "."); n != "" {
+		how += "; the agent's note: " + n
+	} else {
+		how += "; the agent closed it too"
+	}
+	return how
+}
+
+func (v itemView) closedHow(res string) string {
+	// A stash that kept an item waiting on its agent (stashKept) closed
+	// nothing: if it's closed now, the agent closed it.
+	if verb, what := v.Answered(); verb != "" && (v.Waiting() || v.LastAction == "answer" || v.LastAction == "choose" || v.LastAction == "approve" || v.LastAction == "decline" ||
+		v.LastAction == store.StashKept) {
 		if what != "" {
 			verb += " “" + what + "”"
 		}
-		if v.Status == "done" && res != "" && res != "resolved by the agent" && res != "Stashed" {
-			verb += "; the agent closed it: " + res
+		if n := v.AnswerNote(); n != "" {
+			verb += ", with the note “" + n + "”"
+		}
+		if v.Delivery.Status == "dropped" && v.Delivery.CreatedAt >= v.AnsweredAt {
+			verb += " (it never went out)"
+		}
+		if v.Status == "done" && res != "Stashed" {
+			if res != "" && res != "resolved by the agent" {
+				verb += "; the agent closed it: " + res
+			} else {
+				verb += "; the agent closed it"
+			}
 		}
 		return verb
 	}
@@ -416,10 +475,7 @@ func (s *Server) rows(rs []Ranked, list string, showProject bool, projects []str
 		ids[i] = r.ID
 	}
 	ev := s.st.EvidenceFor(ids)
-	var ds map[string]store.Delivery
-	if list == "docket" {
-		ds = s.st.LatestDeliveries(ids)
-	}
+	ds := s.st.LatestDeliveries(ids) // a closed item's too: one that never went out says so
 	var last map[string]string
 	if list != "docket" {
 		last = s.st.LastDecisions(ids)

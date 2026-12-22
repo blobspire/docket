@@ -106,3 +106,23 @@ func TestUndoingAPutAwayOfABuildAgain(t *testing.T) {
 		})
 	}
 }
+
+// You close an approved build's proposal, then the agent closes it too;
+// Undo of your close leaves it closed by the agent, so nothing is built.
+func TestUndoingACloseTheAgentClosedTooDoesntBuild(t *testing.T) {
+	e, live, _, idea, item, ev := emailBuild(t, "box")
+	ev("SessionStart", record.Record{})
+	if err := e.s.Decide(item, Action{Kind: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.st.AgentClose(item, "", "", func(string, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Decide(item, Action{Kind: "undo"}); err != nil {
+		t.Fatal(err)
+	}
+	settle(e)
+	if it, now := mustItem(t, e, item), mustIdea(t, e, idea); it.Status != "done" || now.Status != store.IdeaDismissed || len(liveSessions(live)) != 0 {
+		t.Errorf("item %s, idea %s, live %v", it.Status, now.Status, liveSessions(live))
+	}
+}

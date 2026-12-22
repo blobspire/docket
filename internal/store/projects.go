@@ -382,7 +382,9 @@ func (s *Store) ActiveByKey(key string) (Item, bool) {
 // project) by the given session, or failing that from the given machine.
 func (s *Store) ActiveByAgentKey(k, session, machine string) (Item, bool) {
 	find := func(col, val string) (Item, bool) {
-		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND `+col+`=? AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC`, val)
+		// Newest first; filed in the same second, the higher id (as
+		// agentctx.KeyTarget picks it for docket list).
+		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND `+col+`=? AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC, id DESC`, val)
 		if err != nil {
 			return Item{}, false
 		}
@@ -488,7 +490,7 @@ func (s *Store) Reclassify(id, project, urgency string) error {
 		return err
 	}
 	b, _ := json.Marshal(prev)
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'reclassify',?,?)`, id, t, string(b), status); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, answer, prev_status) VALUES (?,?,'reclassify',?,?)`, id, t, string(b), status); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -644,7 +646,7 @@ func (s *Store) MovedByKey(k, project, session, machine string) (Item, bool) {
 			continue
 		}
 		rows, err := s.DB.Query(`SELECT `+itemCols+` FROM items WHERE dedupe_key LIKE 'key:%' AND instr(pinned,'project')>0 AND project=? AND `+q.col+`=?
-			AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC`, project, q.val)
+			AND status IN ('maybe','open','snoozed','answered') ORDER BY created_at DESC, id DESC`, project, q.val)
 		if err != nil {
 			return Item{}, false
 		}
@@ -662,9 +664,20 @@ func (s *Store) MovedByKey(k, project, session, machine string) (Item, bool) {
 
 // LastDecision is the most recent logged action on an item ("" if none).
 func (s *Store) LastDecision(itemID string) string {
-	var a string
-	s.DB.QueryRow(`SELECT action FROM decisions WHERE item_id=? ORDER BY id DESC LIMIT 1`, itemID).Scan(&a)
-	return a
+	var a, prev string
+	s.DB.QueryRow(`SELECT action, prev_status FROM decisions WHERE item_id=? ORDER BY id DESC LIMIT 1`, itemID).Scan(&a, &prev)
+	return lastAction(a, prev)
+}
+
+// StashKept is the last action of an item stashed while it waited on its
+// agent: the stash closed nothing, so a close since was the agent's.
+const StashKept = "stash-kept"
+
+func lastAction(action, prev string) string {
+	if action == "stash" && (prev == "answered" || prev == "delivered") {
+		return StashKept
+	}
+	return action
 }
 
 // Reopen brings back an item closed without a logged decision (an agent's
@@ -680,13 +693,13 @@ func (s *Store) Reopen(id string) error {
 		return err
 	}
 	t := now()
-	if _, err := tx.Exec(`UPDATE items SET status='open', resolution='', resolved_at=NULL, expires_at=0, stashed_at=0, updated_at=? WHERE id=?`, t, id); err != nil {
+	if _, err := tx.Exec(`UPDATE items SET status='open', resolution='', agent_note='', agent_closed_at=0, resolved_at=NULL, expires_at=0, stashed_at=0, updated_at=? WHERE id=?`, t, id); err != nil {
 		if isDedupeConflict(err) {
 			return errors.New("can't reopen: an open item with the same key has been filed since")
 		}
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO decisions(item_id, ts, action, prev_status) VALUES (?,?,'reopen',?)`, id, t, prev); err != nil {
+	if err := s.logDecision(tx, `INSERT INTO decisions(item_id, ts, action, prev_status) VALUES (?,?,'reopen',?)`, id, t, prev); err != nil {
 		return err
 	}
 	return tx.Commit()
