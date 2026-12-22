@@ -386,7 +386,7 @@ func Done(args []string, stdout io.Writer, getenv func(string) string) error {
 	}
 	if progress {
 		// With a note: the answer to a question about it, if one was asked.
-		fmt.Fprintf(stdout, "docket: %s is a progress entry, so there's nothing to close. If %s asked about it, your note is added as the answer (docket add %s --why \"<answer>\" does that too).\n", d.ItemID, capitalize(Person()), d.ItemID)
+		fmt.Fprintf(stdout, "docket: %s is a progress entry, so there's nothing to close. If %s asked about it, your note is added as the answer (docket add %s --why \"<answer>\" does that too).\n", d.ItemID, Person(), d.ItemID)
 		return nil
 	}
 	rememberErr := agentctx.Remember(func(o *agentctx.Overlay) { o.Closed = append(o.Closed, closing) })

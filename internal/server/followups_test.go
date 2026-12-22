@@ -309,14 +309,15 @@ func TestStashThenAgentCloseShowsTheNote(t *testing.T) {
 	}
 }
 
-// #11: the note typed with a choice, an approval or a decline shows with it.
+// #11: the note typed with a choice, an approval or a decline shows with it
+// (these items were closed by their agent since).
 func TestAnsweredShowsTheNote(t *testing.T) {
 	for a, want := range map[string]string{
-		"Approved. after 5pm only":                "You approved it, with the note “after 5pm only”",
-		"Declined: don't do this. after 5pm only": "You declined it, with the note “after 5pm only”",
-		"Chose: A100. after 5pm only":             "You chose “A100”, with the note “after 5pm only”",
-		"Chose: A100.":                            "You chose “A100”",
-		"Approved.":                               "You approved it",
+		"Approved. after 5pm only":                "You approved it, with the note “after 5pm only”; the agent closed it",
+		"Declined: don't do this. after 5pm only": "You declined it, with the note “after 5pm only”; the agent closed it",
+		"Chose: A100. after 5pm only":             "You chose “A100”, with the note “after 5pm only”; the agent closed it",
+		"Chose: A100.":                            "You chose “A100”; the agent closed it",
+		"Approved.":                               "You approved it; the agent closed it",
 	} {
 		v := itemView{Ranked: Ranked{Item: store.Item{Status: "done", Answer: a, Options: []string{"A100", "H100"}}}, LastAction: "approve"}
 		if got := v.ClosedHow(); got != want {
@@ -660,9 +661,9 @@ func TestAnsweredDetails(t *testing.T) {
 		opts   []string
 		want   string
 	}{
-		{"Chose: Use v1.5.", []string{"Use v1", "Use v1.5"}, "You chose “Use v1.5”"},
-		{"Chose: v1.2.1. staging only", []string{"v1.2", "v1.2.1"}, "You chose “v1.2.1”, with the note “staging only”"},
-		{"Chose: Yes. But only on staging.", []string{"Yes", "Yes. But only on staging"}, "You chose “Yes. But only on staging”"},
+		{"Chose: Use v1.5.", []string{"Use v1", "Use v1.5"}, "You chose “Use v1.5”; the agent closed it"},
+		{"Chose: v1.2.1. staging only", []string{"v1.2", "v1.2.1"}, "You chose “v1.2.1”, with the note “staging only”; the agent closed it"},
+		{"Chose: Yes. But only on staging.", []string{"Yes", "Yes. But only on staging"}, "You chose “Yes. But only on staging”; the agent closed it"},
 	} {
 		v := itemView{Ranked: Ranked{Item: store.Item{Status: "done", Answer: c.answer, Options: c.opts}}, LastAction: "choose"}
 		if got := v.ClosedHow(); got != c.want {

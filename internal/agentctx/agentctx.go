@@ -140,9 +140,16 @@ type Item struct {
 	UpdatedAt int64    `json:"updated_at,omitempty"` // Delivered only: when its answer arrived
 	Aliases   []string `json:"aliases,omitempty"`    // other ids agents were told for it (re-filings)
 	Record    string   `json:"record,omitempty"`     // overlay only: the filing's record id
-	// Seq is an older docket's place for an overlay entry (before record
-	// ids ordered them): read, never written.
-	Seq int64 `json:"seq,omitempty"`
+	// Seq numbers overlay entries in the order they were written, which is
+	// how docket before v0.10.3 replays them (kept so a rollback within a
+	// day and a half still reads them right). ByRecord marks an entry this
+	// docket wrote, replayed by its record id instead.
+	Seq      int64 `json:"seq,omitempty"`
+	ByRecord bool  `json:"by_record,omitempty"`
+	// Open only, for an item moved to another project since: the project
+	// its key was filed in, and that it was moved (docket done --key).
+	KeyProject string `json:"key_project,omitempty"`
+	Moved      bool   `json:"moved,omitempty"`
 	// Delivered only: the folder it was filed from, and whether the session
 	// that filed it has ended (docket done --key with no project).
 	Dir   string `json:"dir,omitempty"`
@@ -248,6 +255,8 @@ type Overlay struct {
 	// Progress is the progress entries this machine posted: there's
 	// nothing to close on one (docket done says so).
 	Progress []NewThing `json:"progress,omitempty"`
+	// Seq is the last entry's number (Item.Seq).
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // Closed is an item this machine closed with `docket done`: the item's id
@@ -258,7 +267,8 @@ type Closed struct {
 	Project  string `json:"project,omitempty"`
 	RecordID string `json:"record"` // the done record; once seen, the server's copy is the truth
 	At       int64  `json:"at"`
-	Seq      int64  `json:"seq,omitempty"` // an older docket's order (Item.Seq)
+	Seq      int64  `json:"seq,omitempty"`       // as Item.Seq
+	ByRecord bool   `json:"by_record,omitempty"` // as Item.ByRecord
 }
 
 // Retention is how long overlay entries count. It is shorter than the window
@@ -315,7 +325,16 @@ func Remember(f func(*Overlay)) error {
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 
 	o := LoadOverlay()
+	nf, nc := len(o.Filed), len(o.Closed)
 	f(&o)
+	for i := nf; i < len(o.Filed); i++ {
+		o.Seq++
+		o.Filed[i].Seq, o.Filed[i].ByRecord = o.Seq, true
+	}
+	for i := nc; i < len(o.Closed); i++ {
+		o.Seq++
+		o.Closed[i].Seq, o.Closed[i].ByRecord = o.Seq, true
+	}
 	cut := time.Now().Add(-Retention).Unix()
 	o.Filed = keep(o.Filed, func(it Item) bool { return it.CreatedAt >= cut })
 	o.Closed = keep(o.Closed, func(c Closed) bool { return c.At >= cut })
@@ -403,6 +422,7 @@ func (c Context) Merged(o Overlay) Context {
 	type event struct {
 		rec     string // its record's id
 		seq     int64  // an older docket's order
+		mine    bool   // written by this docket: by record id
 		at      int64
 		filing  *Item
 		closing *Closed
@@ -411,13 +431,13 @@ func (c Context) Merged(o Overlay) Context {
 	for i := range o.Filed {
 		it := &o.Filed[i]
 		if it.CreatedAt >= cut && !seen[it.ID] && !have[it.ID] {
-			events = append(events, event{rec: it.Record, seq: it.Seq, at: it.CreatedAt, filing: it})
+			events = append(events, event{rec: it.Record, seq: it.Seq, mine: it.ByRecord, at: it.CreatedAt, filing: it})
 		}
 	}
 	for i := range o.Closed {
 		x := &o.Closed[i]
 		if x.At >= cut && (x.RecordID == "" || !seen[x.RecordID]) {
-			events = append(events, event{rec: x.RecordID, seq: x.Seq, at: x.At, closing: x})
+			events = append(events, event{rec: x.RecordID, seq: x.Seq, mine: x.ByRecord, at: x.At, closing: x})
 		}
 	}
 	// In the order the server applies them: by record id (a ULID, so in
@@ -428,6 +448,8 @@ func (c Context) Merged(o Overlay) Context {
 	// (seq; their filings had no record id).
 	era := func(e event) int {
 		switch {
+		case e.mine && e.rec != "":
+			return 2
 		case e.seq > 0:
 			return 1
 		case e.rec == "":
@@ -440,7 +462,7 @@ func (c Context) Merged(o Overlay) Context {
 		if era(ea) != era(eb) {
 			return era(ea) < era(eb)
 		}
-		if ea.seq != eb.seq {
+		if era(ea) == 1 && ea.seq != eb.seq {
 			return ea.seq < eb.seq
 		}
 		if era(ea) == 2 && ea.rec != eb.rec {
@@ -494,7 +516,7 @@ func (c Context) Merged(o Overlay) Context {
 	var open []Item
 	for _, e := range entries {
 		if !e.gone {
-			e.Item.Record, e.Item.Seq = "", 0
+			e.Item.Record, e.Item.Seq, e.Item.ByRecord = "", 0, false
 			open = append(open, e.Item)
 		}
 	}
@@ -567,7 +589,17 @@ func (c Context) KeyTarget(k, project string, explicit bool, session, dir string
 	inProject := func(it Item) bool { return it.Project == project }
 	mine := func(it Item) bool { return session != "" && it.SessionID == session }
 	if project != "" {
-		if it, ok := newest(c.Open, created, inProject); ok {
+		// Its key's project (where it was filed, wherever it is now), then
+		// one moved into the project: this session's, then the machine's.
+		keyProject := func(it Item) bool { return firstNonEmpty(it.KeyProject, it.Project) == project }
+		if it, ok := newest(c.Open, created, keyProject); ok {
+			return it, true
+		}
+		moved := func(it Item) bool { return it.Moved && it.Project == project && project != unsorted }
+		if it, ok := newest(c.Open, created, func(it Item) bool { return moved(it) && mine(it) }); ok {
+			return it, true
+		}
+		if it, ok := newest(c.Open, created, moved); ok {
 			return it, true
 		}
 	}
@@ -712,4 +744,16 @@ func Match(peers []Peer, machines []string, to string) []Peer {
 		}
 	}
 	return append(byName, byID...)
+}
+
+// unsorted is the server's project for items with none (store.Unsorted).
+const unsorted = "unsorted"
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

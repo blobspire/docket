@@ -293,8 +293,12 @@ func (v itemView) closedHow(res string) string {
 		if v.Delivery.Status == "dropped" && v.Delivery.CreatedAt >= v.AnsweredAt {
 			verb += " (it never went out)"
 		}
-		if v.Status == "done" && res != "" && res != "resolved by the agent" && res != "Stashed" {
-			verb += "; the agent closed it: " + res
+		if v.Status == "done" && res != "Stashed" {
+			if res != "" && res != "resolved by the agent" {
+				verb += "; the agent closed it: " + res
+			} else {
+				verb += "; the agent closed it"
+			}
 		}
 		return verb
 	}
